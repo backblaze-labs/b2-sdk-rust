@@ -1,0 +1,101 @@
+# AGENTS.md
+
+Single source of truth for AI agents working on the Backblaze B2 SDK for Rust.
+`CLAUDE.md` points here: **edit this file, not that one**.
+
+This is a map, not a manual. Follow the pointers to the real source of truth.
+
+## Repository map
+
+| Where | What |
+|---|---|
+| [`intent/`](intent/README.md) | AI-native SDLC artifact chain per change (`intent.md` -> `spec.md` -> `plan.md`), with templates. Start with [`intent/initial-rust-sdk/`](intent/initial-rust-sdk/intent.md). |
+| [`.claude/skills/`](.claude/skills/ai-native-sdlc/SKILL.md) | The AI-native SDLC plays; start with `ai-native-sdlc`. |
+| [`REVIEW.md`](REVIEW.md) | Review passes, the AI reviewer contract, how to answer findings, who approves. |
+| [`docs/review-process.md`](docs/review-process.md) | Review layers, risk tiers ([`.github/review-policy.json`](.github/review-policy.json)), metrics, admin setup. [`docs/review-lessons.md`](docs/review-lessons.md) holds recurring findings. |
+| [`evals/reviewer/`](evals/reviewer/README.md) | Reviewer eval cases from past bugs and clean PRs. |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contributor setup, contribution license grant, changelog entries. |
+| [`RELEASE.md`](RELEASE.md) | Release steps and the `make release-check` security gate. |
+| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting and the security-relevant areas. |
+| `.changes/` | changie fragments; `CHANGELOG.md` is generated from them, never hand-edited. |
+| [`src/`](src/lib.rs) | The `b2-sdk` library crate (placeholder until `intent/initial-rust-sdk` has an approved plan). |
+| [`../b2-sdk-typescript`](https://github.com/backblaze-labs/b2-sdk-typescript) | Sibling SDK. Reference for API surface, simulator-based testing and wire shapes; not a template to copy line by line. |
+
+## AI-native SDLC
+
+Larger changes follow the artifact chain `intent/<slug>/intent.md` (problem, in
+the originator's words) -> `spec.md` (numbered requirements R1..) -> `plan.md`
+(files, order, proof), with a human approving each hand-off. Never mark an
+artifact approved on someone's behalf. Start with the `ai-native-sdlc` skill,
+which routes to the next `sdlc-*` play from what exists. Small, low-blast-radius
+changes can go straight to a planned PR.
+
+## Commands
+
+The toolchain lives in the `b2-sdk-rust` conda env locally
+(`conda run -n b2-sdk-rust <cmd>`); CI uses rustup stable.
+
+```bash
+make verify   # the one gate: fmt check, clippy -D warnings, tests, docs, review-tooling tests (mirrors CI)
+make fmt      # cargo fmt --all
+make test     # cargo test --all-targets
+make clippy   # cargo clippy --all-targets -- -D warnings
+make doc      # RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+make changelog-new     # add a changie fragment (needs Go; in the conda env)
+make changelog-check   # what the changelog workflow runs (BASE_REF=origin/main)
+make release-check     # release security gate (gh, jq, cargo-audit); see RELEASE.md
+make zizmor            # audit .github/workflows/ (run after any workflow edit)
+make review-metrics    # review-health report (DAYS=30)
+```
+
+Every PR that changes `src/` or `Cargo.toml` adds a `.changes/unreleased` fragment
+(see [CONTRIBUTING.md](CONTRIBUTING.md#changelog-entries)).
+
+Run `make verify` before reporting any task complete and paste its output. A
+healthy run ends with `verify: OK`. If a test fails, fix the code, not the test.
+
+## Conventions
+
+- Rust edition 2024, stable toolchain. No `unsafe` (`#![forbid(unsafe_code)]`).
+- Public items carry rustdoc (`#![warn(missing_docs)]`; `make doc` denies warnings).
+- Never log, `Debug`-print, or include in errors an application key, master key
+  or authorization token. Wrap secrets in a type whose `Debug` redacts.
+- Credentials come from `B2_APPLICATION_KEY_ID` / `B2_APPLICATION_KEY`
+  (master-key-only flows: `B2_MASTER_KEY_ID` / `B2_MASTER_KEY`), matching the
+  sibling SDKs.
+- Unit tests run offline. Live B2 integration tests skip cleanly when those env
+  vars are absent.
+- Wire shapes cite the Backblaze B2 API docs, not assumptions.
+- Keep PRs small enough to review, debug and revert. Large or risky new behavior
+  goes behind an off-by-default `unstable-<name>` Cargo feature (RELEASE.md).
+
+## Things agents get wrong
+
+<!-- Add each mistake the team has corrected twice, in the PR that corrects it. -->
+- None recorded yet.
+
+## CI
+
+Every `pull_request`-triggered job carries the Dependabot guard
+`if: ${{ github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}`.
+Keep it on every job you add. Pin third-party actions to a commit SHA. Every
+required workflow also triggers on `merge_group` (the merge queue); PR-only jobs
+skip there. Run `make zizmor` after editing a workflow.
+
+## Git and commit policy
+
+- Commit subject: one line, under 72 chars, Conventional-Commits prefix
+  (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, `ci:`).
+- Never add AI attribution: no `Co-Authored-By` trailer, no tool name in the
+  subject or body.
+- Before opening a PR, run a fresh-context review of the diff (`/code-review`,
+  `/security-review`, or the `reviewer` then `verifier` subagents) and fix or
+  answer each finding. Fill the PR template, including `Directed by: @login`,
+  Testing, Risk and How to revert.
+- Answer every review finding starting with `Fixed`, `Wrong`, `Intentional` or
+  `Didn't matter`, then resolve the thread (REVIEW.md, "Answering findings").
+- Agents never approve or merge their own PRs. Human approvals follow the risk
+  tier from the `review-risk` check (docs/review-process.md). The person directing
+  an agent owns its PR: they approve it and fix what it breaks.
+- `cargo publish` is gated by a hook (`.claude/hooks/publish-gate.sh`):
+  releases follow [RELEASE.md](RELEASE.md), never an agent session.

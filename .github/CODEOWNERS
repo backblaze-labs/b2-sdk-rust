@@ -1,0 +1,19 @@
+# Paths that always need a person (docs/review-process.md, layer 5), enforced once the
+# ruleset requires code-owner review. No catch-all: other paths follow the review-risk tiers.
+
+# CI, review policy, agent gates and release tooling
+/.github/                           @goanpeca @ffumero2003 @sophiecarreras
+/.claude/hooks/                     @goanpeca @ffumero2003
+/.claude/settings.json              @goanpeca @ffumero2003
+/scripts/                           @goanpeca @ffumero2003
+/evals/                             @goanpeca @ffumero2003
+/Cargo.toml                         @goanpeca @ffumero2003
+/.changie.yaml                      @goanpeca @ffumero2003
+/REVIEW.md                          @goanpeca @ffumero2003
+
+# Credentials, transport and wire protocol
+/src/auth/                          @goanpeca @ffumero2003
+/src/http/                          @goanpeca @ffumero2003
+/src/raw/                           @goanpeca @ffumero2003
+/src/s3/                            @goanpeca @ffumero2003
+/src/partner/                       @goanpeca @ffumero2003

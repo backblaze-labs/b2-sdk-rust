@@ -1,0 +1,11 @@
+This is the Backblaze B2 SDK for Rust. Check each changed file against these areas:
+
+- Secret exposure: application keys, master keys, authorization tokens and SSE-C keys must never reach logs, tracing spans, error messages, panic messages or `Debug`/`Display` output. Types holding secrets redact them in `Debug`; a derived `Debug` on a struct with a secret field is a finding.
+- Credential-bearing URLs: any URL that receives an authorization token must be absolute HTTPS (plain HTTP only for loopback), with no userinfo, query or fragment. Cached authorization must pass the same realm checks as fresh authorization. URLs placed in errors have userinfo redacted.
+- Header injection: caller strings placed in HTTP headers (Authorization, X-Bz-*, Content-Disposition, file info) must reject CR, LF and other control bytes on every entry point.
+- Panics on server input: `unwrap`, `expect`, slicing, indexing and unchecked `as` casts on values from B2 responses are denial-of-service findings.
+- Resource exhaustion: unbounded retries, unbounded buffering of response bodies, and tasks or streams that never end on a malicious server response.
+- Local filesystem (sync, download-to-path): B2 keys mapped to local paths must not escape the root (leading /, .., drive prefixes, backslashes, symlinks, check-then-open races). Writes use create-new; deletes fail closed.
+- TLS: certificate verification is never disabled, and verification failures are never retried.
+- Unsafe code: the crate forbids `unsafe`; a dependency added for unsafe functionality needs justification.
+- CI workflows: no PR-head checkout under pull_request_target, no secrets on fork PRs, pinned action SHAs, minimal permissions.

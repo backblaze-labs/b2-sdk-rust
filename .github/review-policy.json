@@ -1,0 +1,63 @@
+{
+  "$comment": "Risk tiers for human approval, enforced by scripts/review_risk.py. The first matching rule wins per file; a PR takes its highest file tier. See docs/review-process.md.",
+  "approvals": { "low": 0, "medium": 1, "high": 2 },
+  "untrustedAuthorExtraApprovals": 1,
+  "needsHumanLabel": "needs-human-review",
+  "circuitBreaker": {
+    "$comment": "review_metrics.py fails when the revert share over the window exceeds revertShareMax. A code owner then sets tightened to true, which adds one approval to every tier, until the share is back under the limit.",
+    "revertShareMax": 0.05,
+    "tightened": false
+  },
+  "trustedAuthors": ["EduPav", "ffumero2003", "goanpeca", "jeronimodeleon", "sophiecarreras"],
+  "rules": [
+    {
+      "tier": "high",
+      "why": "CI, review policy, agent gates and release tooling",
+      "paths": [
+        ".github/workflows/**",
+        ".github/actions/**",
+        ".github/rulesets/**",
+        ".github/CODEOWNERS",
+        ".github/review-policy.json",
+        ".github/security-review-instructions.txt",
+        ".github/dependabot.yml",
+        ".claude/hooks/**",
+        ".claude/settings.json",
+        "scripts/**",
+        "evals/**",
+        ".changie.yaml",
+        "Cargo.toml",
+        "build.rs"
+      ]
+    },
+    {
+      "tier": "low",
+      "why": "tests only",
+      "paths": ["tests/**", "src/**/tests.rs", "src/**/tests/**"]
+    },
+    {
+      "tier": "high",
+      "why": "credentials, transport and wire protocol",
+      "paths": ["src/auth/**", "src/http/**", "src/raw/**", "src/s3/**", "src/partner/**"]
+    },
+    {
+      "tier": "low",
+      "why": "docs, examples and changelog fragments",
+      "paths": [
+        "docs/**",
+        "intent/**",
+        "examples/**",
+        ".changes/**",
+        "README.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "CODE_OF_CONDUCT.md",
+        "CHANGELOG.md",
+        "RELEASE.md",
+        ".github/ISSUE_TEMPLATE/**",
+        ".github/pull_request_template.md"
+      ]
+    },
+    { "tier": "medium", "why": "SDK source, tooling and agent configuration", "paths": ["**"] }
+  ]
+}

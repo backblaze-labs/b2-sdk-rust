@@ -1,0 +1,56 @@
+name: Nightly review
+
+# Review agents over existing code, not just new diffs (docs/review-process.md):
+# most bugs flagged in late review rounds were already there on the first pass.
+# Opens at most three issues per night, one per bug class, labelled nightly-review.
+# Security findings are out of scope here (public issues would disclose them);
+# CodeQL, cargo-audit and the PR security review cover those. No pull_request
+# trigger, so Dependabot never invokes it. No-op until ANTHROPIC_API_KEY is set.
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  nightly-review:
+    name: nightly-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read # read the checkout
+      issues: write # open one issue per bug class
+      id-token: write # claude-code-action GitHub App token exchange
+    env:
+      HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - if: env.HAS_ANTHROPIC_KEY != 'true'
+        run: echo "ANTHROPIC_API_KEY is not configured; skipping the nightly review." >> "$GITHUB_STEP_SUMMARY"
+      - if: env.HAS_ANTHROPIC_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: env.HAS_ANTHROPIC_KEY == 'true'
+        uses: anthropics/claude-code-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc # v1.0.248
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            REPO: ${{ github.repository }}
+
+            Hunt for real bugs in the existing code under src/, as the reviewer in
+            REVIEW.md would (Bugs, Wire and Compatibility passes; read AGENTS.md first).
+            Pick the area least recently reviewed (git log) and read it in full with its
+            callers and tests. Report only bugs with a concrete failing input and
+            path:line evidence. Never report security vulnerabilities, style or nits.
+            First list open issues labelled nightly-review and skip anything already
+            reported. Open at most three issues, one per bug class listing every site,
+            each titled "nightly-review: <class>" with the label nightly-review. If you
+            find nothing solid, open nothing and say so.
+          claude_args: |
+            --allowedTools "Read,Grep,Glob,Bash(git log:*),Bash(git blame:*),Bash(gh issue list:*),Bash(gh issue create:*)"

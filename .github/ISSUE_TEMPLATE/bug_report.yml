@@ -1,0 +1,39 @@
+name: Bug report
+description: Something in the B2 SDK for Rust behaves incorrectly.
+labels: [bug]
+type: Bug
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Crate version
+      description: From `cargo tree -i b2-sdk`, or a commit SHA.
+    validations:
+      required: true
+  - type: input
+    id: rust
+    attributes:
+      label: Rust version and OS
+      placeholder: rustc 1.99.1, aarch64-apple-darwin
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Code and steps. Never paste application keys or auth tokens.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors or logs
+      description: Redact keys, tokens and bucket names you consider private.
+      render: text

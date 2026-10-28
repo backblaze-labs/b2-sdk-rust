@@ -1,0 +1,43 @@
+name: Reviewer evals
+
+# Scores the automated reviewer on known bug and clean PRs (evals/reviewer/README.md)
+# daily and when its configuration changes. A PR fails if the score drops below
+# evals/reviewer/baseline.json. Fork PRs are skipped (no secrets). No-op until
+# ANTHROPIC_API_KEY is set or while there are no cases.
+on:
+  pull_request:
+    branches: [main]
+    paths: ['REVIEW.md', 'AGENTS.md', 'CLAUDE.md', '.github/workflows/ai-review.yml', 'evals/reviewer/**', 'scripts/reviewer_evals.py']
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  reviewer-evals:
+    name: reviewer-evals
+    if: ${{ github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - if: env.HAS_ANTHROPIC_KEY != 'true'
+        run: echo "ANTHROPIC_API_KEY is not configured; skipping the reviewer evals." >> "$GITHUB_STEP_SUMMARY"
+      - if: env.HAS_ANTHROPIC_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # cases start from older commits
+          persist-credentials: false
+      - if: env.HAS_ANTHROPIC_KEY == 'true'
+        run: npm install -g @anthropic-ai/claude-code@2.1.312 # zizmor: ignore[adhoc-packages] -- version pinned; bump deliberately and rescore
+      - if: env.HAS_ANTHROPIC_KEY == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python3 scripts/reviewer_evals.py --check-baseline
