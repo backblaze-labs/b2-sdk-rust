@@ -3,7 +3,7 @@
 CHANGIE := go run github.com/miniscruff/changie@v1.24.0
 BASE_REF ?= origin/main
 
-.PHONY: verify fmt fmt-check clippy test doc review-test zizmor review-metrics changelog-check changelog-new release-check release-tag-check
+.PHONY: verify fmt fmt-check clippy test doc review-test release-test zizmor review-metrics changelog-check changelog-new release-check release-tag-check
 
 verify: fmt-check clippy test doc review-test
 	@echo "verify: OK"
@@ -26,6 +26,10 @@ doc:
 # Review/release tooling tests (Python 3.11+ stdlib, Git and OpenSSH; no installs).
 review-test:
 	python3 -m unittest discover -s scripts/tests
+
+# Integration checks: install scripts/release-tests dependencies and pinned Changie first.
+release-test:
+	npm --prefix scripts/release-tests test
 
 zizmor:
 	zizmor --persona pedantic .github/workflows/

@@ -1,4 +1,5 @@
 /target/
+/scripts/release-tests/node_modules/
 .DS_Store
 .env
 .claude/settings.local.json

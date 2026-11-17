@@ -31,3 +31,25 @@ jobs:
       - run: make changelog-check
         env:
           BASE_REF: origin/${{ github.base_ref }}
+
+  release_tests:
+    name: release-tests
+    # Release guards still run when the fragment-only check is explicitly skipped.
+    if: ${{ github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install release-test tools
+        run: |
+          npm ci --prefix scripts/release-tests --ignore-scripts --no-audit --no-fund
+          GOBIN="$RUNNER_TEMP/release-tools" go install github.com/miniscruff/changie@v1.24.0
+      - run: make release-test
+        env:
+          CHANGIE_BIN: ${{ runner.temp }}/release-tools/changie

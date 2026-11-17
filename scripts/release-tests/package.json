@@ -1,0 +1,11 @@
+{
+  "name": "b2-sdk-release-tests",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test --test-reporter=spec --test-concurrency=1 *.test.mjs" },
+  "devDependencies": {
+    "@actions/expressions": "0.3.61",
+    "yaml": "2.9.1"
+  }
+}

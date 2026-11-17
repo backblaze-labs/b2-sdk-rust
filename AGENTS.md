@@ -43,6 +43,7 @@ make clippy   # cargo clippy --all-targets -- -D warnings
 make doc      # RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 make changelog-new     # add a changie fragment (needs Go; in the conda env)
 make changelog-check   # what the changelog workflow runs (BASE_REF=origin/main)
+make release-test      # workflow/Changie regression tests; setup in CONTRIBUTING.md
 make release-check     # release security gate (gh, jq, cargo-audit); see RELEASE.md
 make release-tag-check TAG=vX.Y.Z # verify a signed tag from a trusted main checkout
 make zizmor            # audit .github/workflows/ (run after any workflow edit)

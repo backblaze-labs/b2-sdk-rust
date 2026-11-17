@@ -1,5 +1,8 @@
 """Exercise the release gate with real Git repositories and SSH signatures."""
 
+import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -8,6 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from release_tag import ReleaseTagError, verify_release_tag  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class ReleaseTags(unittest.TestCase):
@@ -71,6 +76,53 @@ class ReleaseTags(unittest.TestCase):
         result = verify_release_tag(self.repo, "v0.1.0", self.git("rev-parse", "v0.1.0"))
         self.assertEqual(result, {"commit": self.git("rev-parse", "HEAD"), "version": "0.1.0"})
 
+    def test_pushed_signed_annotated_tag_accepts_event_commit_and_emits_outputs(self):
+        self.sign()
+        remote_work = tempfile.TemporaryDirectory(prefix="release-test-remote-")
+        self.addCleanup(remote_work.cleanup)
+        remote = Path(remote_work.name) / "remote.git"
+        subprocess.run(
+            ["git", "init", "--bare", "--initial-branch=main", str(remote)],
+            check=True, capture_output=True, text=True,
+        )
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "origin", "main", "refs/tags/v0.1.0")
+        checkout = Path(remote_work.name) / "trusted-checkout"
+        subprocess.run(
+            ["git", "clone", "--branch", "main", str(remote), str(checkout)],
+            check=True, capture_output=True, text=True,
+        )
+        commit = self.git("rev-parse", "refs/tags/v0.1.0^{commit}")
+        self.assertNotEqual(commit, self.git("rev-parse", "refs/tags/v0.1.0"))
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/release_tag.py"), "v0.1.0", commit],
+            cwd=checkout, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [f"commit={commit}", "version=0.1.0"])
+
+    def test_documented_signing_command_works_without_an_ssh_agent(self):
+        example = re.search(
+            r'git -c gpg.format=ssh -c user.signingkey=\S+ \\\n\s+tag -s vX.Y.Z "\$sha" -m "vX.Y.Z"',
+            (ROOT / "RELEASE.md").read_text(),
+        )
+        self.assertIsNotNone(example, "Release documentation must contain the signing command")
+        command = shlex.split(example[0].replace("\\\n", ""))
+        for i, arg in enumerate(command):
+            if arg.startswith("user.signingkey="):
+                self.assertFalse(arg.endswith(".pub"), "Document the private signing key path")
+                fixture = self.trusted.with_suffix(".pub") if arg.endswith(".pub") else self.trusted
+                command[i] = f"user.signingkey={fixture}"
+            elif arg == "vX.Y.Z":
+                command[i] = "v0.1.0"
+            elif arg == "$sha":
+                command[i] = self.git("rev-parse", "HEAD")
+        env = dict(os.environ)
+        env.pop("SSH_AUTH_SOCK", None)
+        result = subprocess.run(command, cwd=self.repo, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(verify_release_tag(self.repo, "v0.1.0")["version"], "0.1.0")
+
     def test_rejects_lightweight_tag(self):
         self.git("tag", "v0.1.0")
         with self.assertRaisesRegex(ReleaseTagError, "annotated"):
@@ -104,6 +156,16 @@ class ReleaseTags(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseTagError, "event"):
             verify_release_tag(self.repo, "v0.1.0", "0" * 40)
 
+    def test_rejects_replacement_tag_object_even_when_the_commit_matches(self):
+        self.sign()
+        original = self.git("rev-parse", "refs/tags/v0.1.0")
+        self.git(
+            "-c", "gpg.format=ssh", "-c", f"user.signingkey={self.trusted}",
+            "tag", "-f", "-s", "v0.1.0", "-m", "replacement signed message",
+        )
+        with self.assertRaisesRegex(ReleaseTagError, "event"):
+            verify_release_tag(self.repo, "v0.1.0", original)
+
     def test_rejects_signed_tag_aliased_under_another_name(self):
         self.sign()
         self.git("update-ref", "refs/tags/v0.2.0", "refs/tags/v0.1.0")
@@ -124,11 +186,13 @@ class ReleaseTags(unittest.TestCase):
             verify_release_tag(self.repo, "v0.2.0")
 
     def test_rejects_placeholder_version(self):
-        self.manifest("0.0.0")
-        self.commit()
-        self.sign("v0.0.0")
-        with self.assertRaisesRegex(ReleaseTagError, "0.0.0"):
-            verify_release_tag(self.repo, "v0.0.0")
+        for version in ("0.0.0", "0.0.0-rc.1"):
+            with self.subTest(version=version):
+                self.manifest(version)
+                self.commit()
+                self.sign(f"v{version}")
+                with self.assertRaisesRegex(ReleaseTagError, "0.0.0"):
+                    verify_release_tag(self.repo, f"v{version}")
 
     def test_rejects_missing_release_notes(self):
         (self.repo / ".changes/v0.1.0.md").unlink()
@@ -143,6 +207,59 @@ class ReleaseTags(unittest.TestCase):
         self.commit()
         self.sign("v0.1.0-rc.1")
         self.assertEqual(verify_release_tag(self.repo, "v0.1.0-rc.1")["version"], "0.1.0-rc.1")
+
+    def test_older_tag_uses_its_manifest_after_main_advances(self):
+        self.sign()
+        tagged_commit = self.git("rev-parse", "HEAD")
+        self.manifest("0.2.0")
+        self.commit()
+        self.assertNotEqual(tagged_commit, self.git("rev-parse", "HEAD"))
+        self.assertEqual(
+            verify_release_tag(self.repo, "v0.1.0"),
+            {"commit": tagged_commit, "version": "0.1.0"},
+        )
+
+    def test_main_manifest_cannot_rescue_a_mismatched_tag(self):
+        self.manifest("0.2.0")
+        self.commit()
+        self.sign()
+        self.manifest("0.1.0")
+        self.commit()
+        with self.assertRaisesRegex(ReleaseTagError, "version"):
+            verify_release_tag(self.repo, "v0.1.0")
+
+    def test_older_tag_keeps_notes_removed_from_main(self):
+        self.sign()
+        (self.repo / ".changes/v0.1.0.md").unlink()
+        self.commit()
+        self.assertEqual(verify_release_tag(self.repo, "v0.1.0")["version"], "0.1.0")
+
+    def test_main_notes_cannot_rescue_a_tag_without_notes(self):
+        notes = self.repo / ".changes/v0.1.0.md"
+        notes.unlink()
+        self.commit()
+        self.sign()
+        notes.write_text("Notes added only after the tag\n")
+        self.commit()
+        with self.assertRaisesRegex(ReleaseTagError, "release notes"):
+            verify_release_tag(self.repo, "v0.1.0")
+
+    def test_main_trust_list_revokes_a_key_trusted_by_the_tag(self):
+        self.sign()
+        (self.repo / ".github/release/allowed_signers").write_text(
+            'test-maintainer namespaces="git" ' + self.unknown.with_suffix(".pub").read_text()
+        )
+        self.commit()
+        with self.assertRaisesRegex(ReleaseTagError, "signature"):
+            verify_release_tag(self.repo, "v0.1.0")
+
+    def test_main_trust_list_accepts_a_key_not_trusted_by_the_tag(self):
+        self.sign(key=self.unknown)
+        (self.repo / ".github/release/allowed_signers").write_text(
+            'test-maintainer namespaces="git" ' + self.unknown.with_suffix(".pub").read_text()
+        )
+        self.commit()
+        self.assertEqual(verify_release_tag(self.repo, "v0.1.0")["version"], "0.1.0")
 
     def test_rejects_invalid_semver_names(self):
         for tag in ("v1", "v01.2.3", "v1.2.3-01", "v1.2.3/other", "--help"):

@@ -29,8 +29,8 @@ jobs:
         id: verify
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-          EXPECTED_TAG_OBJECT: ${{ github.event.after }}
-        run: python3 scripts/release_tag.py "$RELEASE_TAG" "$EXPECTED_TAG_OBJECT" >> "$GITHUB_OUTPUT"
+          EXPECTED_RELEASE_REVISION: ${{ github.event.after }}
+        run: python3 scripts/release_tag.py "$RELEASE_TAG" "$EXPECTED_RELEASE_REVISION" >> "$GITHUB_OUTPUT"
 
   dry_run:
     name: test-and-publish-dry-run

@@ -28,7 +28,7 @@ def git(repo, *args):
         raise ReleaseTagError(error.stderr.strip() or "Git release check failed") from error
 
 
-def verify_release_tag(repo, tag, expected_object=None):
+def verify_release_tag(repo, tag, expected_revision=None):
     """Return the immutable commit/version only after every release check passes."""
     repo = Path(repo).resolve()
     match = VERSION_TAG.fullmatch(tag)
@@ -40,9 +40,20 @@ def verify_release_tag(repo, tag, expected_object=None):
     ref = f"refs/tags/{tag}"
     if git(repo, "cat-file", "-t", ref) != "tag":
         raise ReleaseTagError("Release requires an annotated, signed tag")
-    if expected_object is not None and git(repo, "rev-parse", ref) != expected_object:
-        raise ReleaseTagError("Tag object differs from the push event; refusing a moved tag")
-    contents = git(repo, "cat-file", "tag", ref)
+    tag_object = git(repo, "rev-parse", ref)
+    commit = git(repo, "rev-parse", f"{tag_object}^{{commit}}")
+    if expected_revision is not None:
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected_revision):
+            raise ReleaseTagError("Push event must contain a full Git object ID")
+        try:
+            event_commit = git(repo, "rev-parse", f"{expected_revision}^{{commit}}")
+            event_type = git(repo, "cat-file", "-t", expected_revision)
+        except ReleaseTagError as error:
+            raise ReleaseTagError("Cannot resolve the push event's release revision") from error
+        if event_commit != commit or (event_type == "tag" and expected_revision != tag_object):
+            raise ReleaseTagError("Release target differs from the push event; refusing a moved tag")
+    # All remaining checks use the captured object, even if its ref changes later.
+    contents = git(repo, "cat-file", "tag", tag_object)
     header, _, body = contents.partition("\n\n")
     fields = dict(line.split(" ", 1) for line in header.splitlines())
     if fields.get("tag") != tag or fields.get("type") != "commit":
@@ -52,9 +63,8 @@ def verify_release_tag(repo, tag, expected_object=None):
     signers = repo / ".github/release/allowed_signers"
     git(
         repo, "-c", f"gpg.ssh.allowedSignersFile={signers}",
-        "verify-tag", "--", tag,
+        "verify-tag", "--", tag_object,
     )
-    commit = git(repo, "rev-parse", f"{ref}^{{commit}}")
     try:
         git(repo, "merge-base", "--is-ancestor", commit, "refs/remotes/origin/main")
     except ReleaseTagError as error:
@@ -75,10 +85,10 @@ def verify_release_tag(repo, tag, expected_object=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
-    parser.add_argument("expected_object", nargs="?")
+    parser.add_argument("expected_revision", nargs="?")
     args = parser.parse_args()
     try:
-        result = verify_release_tag(Path.cwd(), args.tag, args.expected_object)
+        result = verify_release_tag(Path.cwd(), args.tag, args.expected_revision)
     except (ReleaseTagError, KeyError, tomllib.TOMLDecodeError) as error:
         sys.exit(f"Release blocked: {error}")
     print("Verified maintainer SSH signature, main ancestry, version and release notes.", file=sys.stderr)
