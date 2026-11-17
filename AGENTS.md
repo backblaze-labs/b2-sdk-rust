@@ -44,6 +44,7 @@ make doc      # RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 make changelog-new     # add a changie fragment (needs Go; in the conda env)
 make changelog-check   # what the changelog workflow runs (BASE_REF=origin/main)
 make release-check     # release security gate (gh, jq, cargo-audit); see RELEASE.md
+make release-tag-check TAG=vX.Y.Z # verify a signed tag from a trusted main checkout
 make zizmor            # audit .github/workflows/ (run after any workflow edit)
 make review-metrics    # review-health report (DAYS=30)
 ```
@@ -98,4 +99,6 @@ skip there. Run `make zizmor` after editing a workflow.
   tier from the `review-risk` check (docs/review-process.md). The person directing
   an agent owns its PR: they approve it and fix what it breaks.
 - `cargo publish` is gated by a hook (`.claude/hooks/publish-gate.sh`):
-  releases follow [RELEASE.md](RELEASE.md), never an agent session.
+  releases follow [RELEASE.md](RELEASE.md), never an agent session. The tag workflow
+  stays in rehearsal mode until a human enables `CARGO_PUBLISH_ENABLED`; a private
+  repository cannot publish through it. Never change those controls to verify setup.

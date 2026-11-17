@@ -1,3 +1,4 @@
+# Follows Backblaze/blazer's Changie layout; Cargo.toml is the Rust version source.
 changesDir: .changes
 unreleasedDir: unreleased
 headerPath: header.tpl.md
@@ -7,7 +8,7 @@ versionFormat: '## [{{.VersionNoPrefix}}] - {{.Time.Format "2006-01-02"}}'
 kindFormat: '### {{.Kind}}'
 changeFormat: '- {{.Body}}'
 footerFormat: |-
-  [{{.VersionNoPrefix}}]: https://github.com/backblaze-labs/b2-sdk-rust/compare/{{.PreviousVersion}}...{{.Version}}
+  [{{.VersionNoPrefix}}]: https://github.com/backblaze-labs/b2-sdk-rust/{{if or (not .PreviousVersion) (eq .PreviousVersion "v0.0.0")}}releases/tag/{{.Version}}{{else}}compare/{{.PreviousVersion}}...{{.Version}}{{end}}
 # Breaking kinds stay `minor`: pre-1.0 semver bumps the minor, and 1.0 is an explicit `changie batch v1.0.0`.
 kinds:
   - label: Added

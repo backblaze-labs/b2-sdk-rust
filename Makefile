@@ -3,7 +3,7 @@
 CHANGIE := go run github.com/miniscruff/changie@v1.24.0
 BASE_REF ?= origin/main
 
-.PHONY: verify fmt fmt-check clippy test doc review-test zizmor review-metrics changelog-check changelog-new release-check
+.PHONY: verify fmt fmt-check clippy test doc review-test zizmor review-metrics changelog-check changelog-new release-check release-tag-check
 
 verify: fmt-check clippy test doc review-test
 	@echo "verify: OK"
@@ -23,7 +23,7 @@ test:
 doc:
 	RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
-# Unit tests for the review tooling in scripts/ (stdlib Python, no installs).
+# Review/release tooling tests (Python 3.11+ stdlib, Git and OpenSSH; no installs).
 review-test:
 	python3 -m unittest discover -s scripts/tests
 
@@ -48,3 +48,7 @@ changelog-new:
 # Holds a release while solvable security or quality findings are open (see RELEASE.md).
 release-check:
 	scripts/release-check.sh
+
+# Run from a trusted main checkout; TAG must already exist locally.
+release-tag-check:
+	python3 scripts/release_tag.py "$(TAG)"

@@ -1,0 +1,5 @@
+# Release-signing keys, reviewed through a PR; never fetched during verification.
+# GitHub SSH signing key 921659 (goanpeca, signkey-backblaze), retrieved 2026-11-17:
+# https://api.github.com/users/goanpeca/ssh_signing_keys
+# SHA256:HcjVHuvR9pE+31GiX3U1zSt7Xv+ymkRI4xAjw/dx5s0
+goanpeca namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBNLjV/RR1Hm4upwirHzwobYfSD7d/2xPeszPy9Yklwd
