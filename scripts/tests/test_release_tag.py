@@ -39,6 +39,10 @@ class CheckedInMaintainerKey(unittest.TestCase):
             self.assert_documented_signers(signers, documentation + f"\nfingerprint `{fingerprint}`")
             for label, additional, docs in [
                 ("undocumented key", entry, documentation),
+                ("missing namespace", entry.replace('namespaces="git" ', ''),
+                 documentation + f"\nfingerprint `{fingerprint}`"),
+                ("wrong namespace", entry.replace('namespaces="git"', 'namespaces="file"'),
+                 documentation + f"\nfingerprint `{fingerprint}`"),
                 ("malformed entry", entry.replace('namespaces="git"', 'invalid-option'),
                  documentation + f"\nfingerprint `{fingerprint}`"),
                 ("invalid key", entry.replace(key.with_suffix(".pub").read_text().split()[1], "INVALID"),
@@ -59,9 +63,9 @@ class CheckedInMaintainerKey(unittest.TestCase):
         for entry in entries:
             fields = shlex.split(entry)
             self.assertGreaterEqual(len(fields), 3, "The signer must include a principal and public key")
-            # OpenSSH permits an options field between the principals and public key.
-            has_options = "=" in fields[1] or fields[1].split(",")[0] == "cert-authority"
-            key_index = 2 if has_options else 1
+            self.assertIn("namespaces=git", fields[1].split(","),
+                          "Restrict each enrolled maintainer key to Git signatures")
+            key_index = 2
             self.assertGreaterEqual(len(fields), key_index + 2, "The signer must include public-key data")
             with tempfile.TemporaryDirectory(prefix="release-signer-entry-") as directory:
                 isolated = Path(directory) / "allowed_signers"
