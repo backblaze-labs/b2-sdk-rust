@@ -166,6 +166,20 @@ class ReleaseTags(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseTagError, "event"):
             verify_release_tag(self.repo, "v0.1.0", original)
 
+    def test_rejects_push_event_naming_a_different_commit(self):
+        # The tag signs the first commit; the push event names a *different*,
+        # fully resolvable commit. This pins the `event_commit != commit` half
+        # of the guard: a tag moved onto another commit (event still naming the
+        # old one) must be refused, not silently accepted.
+        self.sign()
+        tagged_commit = self.git("rev-parse", "refs/tags/v0.1.0^{commit}")
+        (self.repo / "later.txt").write_text("a second commit advances main\n")
+        self.commit()
+        other_commit = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(other_commit, tagged_commit)
+        with self.assertRaisesRegex(ReleaseTagError, "differs from the push event"):
+            verify_release_tag(self.repo, "v0.1.0", other_commit)
+
     def test_rejects_signed_tag_aliased_under_another_name(self):
         self.sign()
         self.git("update-ref", "refs/tags/v0.2.0", "refs/tags/v0.1.0")

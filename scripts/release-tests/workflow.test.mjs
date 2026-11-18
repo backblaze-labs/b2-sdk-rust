@@ -101,7 +101,7 @@ test('checkout authentication is distinct from crates.io/OIDC publishing authent
   for (const [name, job] of Object.entries(jobs)) {
     if (name === 'publish') continue;
     assert.notEqual(job.permissions?.['id-token'], 'write');
-    assert.doesNotMatch(JSON.stringify(job), /CARGO_REGISTRY_TOKEN|crates-io-auth-action/);
+    assert.doesNotMatch(JSON.stringify(job), /secrets\.|CARGO_REGISTR(Y|IES)_|CRATES_IO|crates-io-auth-action/i);
     for (const step of job.steps) {
       for (const line of (step.run ?? '').split('\n')) {
         if (/\bcargo\s+publish\b/.test(line)) assert.match(line, /--dry-run\b/);
@@ -118,4 +118,13 @@ test('release-process regressions run in CI independently of the skip-changelog 
   assert.match(job.if, /dependabot/);
   assert.ok(job.steps.some(step => step.run === 'make release-test'));
   assert.ok(job.steps.some(step => step.run?.includes('npm ci --prefix scripts/release-tests')));
+});
+
+test('the main ruleset requires the release-tests status check to block merges', () => {
+  const ruleset = JSON.parse(readFileSync(new URL('.github/rulesets/main.json', root), 'utf8'));
+  const statusRule = ruleset.rules.find(rule => rule.type === 'required_status_checks');
+  assert.ok(statusRule, 'the main ruleset must enforce required status checks');
+  const contexts = statusRule.parameters.required_status_checks.map(check => check.context);
+  assert.ok(contexts.includes('release-tests'),
+    'a passing release-tests job is worthless unless the ruleset requires it: failing release-process checks must block merging');
 });
