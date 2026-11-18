@@ -271,9 +271,10 @@ class ReleaseTags(unittest.TestCase):
         for version in ("0.0.0", "0.0.0-rc.1"):
             with self.subTest(version=version):
                 self.manifest(version)
+                (self.repo / f".changes/v{version}.md").write_text(f"## [{version}]\n")
                 self.commit()
                 self.sign(f"v{version}")
-                with self.assertRaisesRegex(ReleaseTagError, "0.0.0"):
+                with self.assertRaisesRegex(ReleaseTagError, "placeholder"):
                     verify_release_tag(self.repo, f"v{version}")
 
     def test_rejects_missing_release_notes(self):
