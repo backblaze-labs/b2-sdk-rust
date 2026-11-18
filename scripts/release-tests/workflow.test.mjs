@@ -114,6 +114,7 @@ test('release-process regressions run in CI independently of the skip-changelog 
   const ci = parse(readFileSync(new URL('.github/workflows/changelog.yml', root), 'utf8'));
   const job = ci.jobs.release_tests;
   assert.ok(job, 'the permanent release-process tests need a CI job');
+  assert.equal(job.name, 'release-tests', 'the job must report the required status context');
   assert.doesNotMatch(job.if, /skip-changelog/);
   assert.match(job.if, /dependabot/);
   assert.ok(job.steps.some(step => step.run === 'make release-test'));

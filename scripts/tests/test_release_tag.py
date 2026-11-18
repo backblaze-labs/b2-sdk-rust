@@ -15,6 +15,31 @@ from release_tag import ReleaseTagError, verify_release_tag  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 
 
+class CheckedInMaintainerKey(unittest.TestCase):
+    def test_enrolled_key_has_git_signer_format_and_documented_fingerprint(self):
+        signers = ROOT / ".github/release/allowed_signers"
+        entries = [
+            line for line in signers.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        self.assertEqual(len(entries), 1, "Validate and document each enrolled maintainer key")
+        fields = shlex.split(entries[0])
+        self.assertEqual(fields[:3], ["goanpeca", "namespaces=git", "ssh-ed25519"])
+        self.assertGreaterEqual(len(fields), 4, "The signer must include public-key data")
+        principal = subprocess.run(
+            ["ssh-keygen", "-Y", "match-principals", "-I", "goanpeca", "-f", str(signers)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(principal.stdout.strip(), "goanpeca")
+        fingerprint = subprocess.run(
+            ["ssh-keygen", "-l", "-f", "-"], input=" ".join(fields[2:4]) + "\n",
+            capture_output=True, text=True, check=True,
+        ).stdout.split()[1]
+        documented = re.search(r"fingerprint\s+`(SHA256:[^`]+)`", (ROOT / "RELEASE.md").read_text())
+        self.assertIsNotNone(documented, "Document the enrolled maintainer's fingerprint")
+        self.assertEqual(fingerprint, documented[1])
+
+
 class ReleaseTags(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
