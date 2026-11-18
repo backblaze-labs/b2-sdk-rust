@@ -219,9 +219,9 @@ class ReleaseTags(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseTagError, "signature"):
             verify_release_tag(self.repo, "v0.1.0")
 
-    def test_rejects_tag_object_changed_after_push(self):
+    def test_rejects_unresolvable_push_event_revision(self):
         self.sign()
-        with self.assertRaisesRegex(ReleaseTagError, "event"):
+        with self.assertRaisesRegex(ReleaseTagError, "Cannot resolve the push event's release revision"):
             verify_release_tag(self.repo, "v0.1.0", "0" * 40)
 
     def test_rejects_replacement_tag_object_even_when_the_commit_matches(self):
