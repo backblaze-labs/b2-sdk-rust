@@ -27,6 +27,7 @@
         "required_status_checks": [
           { "context": "verify" },
           { "context": "changelog" },
+          { "context": "release-tests" },
           { "context": "review-risk" },
           { "context": "security-review" },
           { "context": "cargo-audit" },

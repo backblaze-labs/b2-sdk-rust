@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify_tag:
+    name: verify-release-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+    steps:
+      # Trust the verifier and maintainer keys on main, never those in the candidate tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify signed tag and release metadata
+        id: verify
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          EXPECTED_RELEASE_REVISION: ${{ github.event.after }}
+        run: python3 scripts/release_tag.py "$RELEASE_TAG" "$EXPECTED_RELEASE_REVISION" >> "$GITHUB_OUTPUT"
+
+  dry_run:
+    name: test-and-publish-dry-run
+    needs: verify_tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify_tag.outputs.commit }}
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal -c clippy && rustup default stable
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # No registry credential is exposed to this job. publish = false intentionally blocks it.
+      - run: cargo publish --dry-run --locked --registry crates-io
+
+  publish:
+    name: publish-to-crates-io
+    needs: [verify_tag, dry_run]
+    # A human must complete RELEASE.md, make the repository public, and explicitly opt in.
+    if: ${{ vars.CARGO_PUBLISH_ENABLED == 'true' && github.event.repository.private == false }}
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write # exchange this job's identity for a temporary crates.io token
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify_tag.outputs.commit }}
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish verified release
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --registry crates-io

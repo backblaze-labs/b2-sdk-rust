@@ -35,8 +35,11 @@ issues.
 
 ### Setup
 
-You need a stable Rust toolchain (`rustup`, with `rustfmt` and `clippy`) and, for changelog entries,
-Go (changie runs through `go run`). Fork the repository, clone your fork and work on a branch:
+You need a stable Rust toolchain (`rustup`, with `rustfmt` and `clippy`), Python 3.11 or later,
+Git with SSH signing support (2.34 or later), OpenSSH, and, for changelog entries, Go (changie
+runs through `go run`). Release-tooling tests generate temporary test keys and tags locally;
+they do not use a maintainer's private key or push tags. Fork the repository, clone your fork
+and work on a branch:
 
 ```shell
 git clone git@github.com:<github-username>/b2-sdk-rust.git
@@ -53,6 +56,19 @@ rustdoc with warnings denied. Run it before pushing and paste the tail of its ou
 make verify
 cargo test some_test_name -- --nocapture   # one test, with output
 ```
+
+Changes to release tooling also run `make release-test`. These integration tests need Node.js
+20 or later and the pinned Changie binary, in addition to the Rust/Python checks above:
+
+```shell
+npm ci --prefix scripts/release-tests --ignore-scripts --no-audit --no-fund
+go install github.com/miniscruff/changie@v1.24.0
+make release-test   # set CHANGIE_BIN=/path/to/changie if it is not on PATH
+```
+
+The required `release-tests` CI job runs them even when `skip-changelog` skips the fragment
+check. They evaluate the actual workflow guards with GitHub's expression library and smoke-test
+Changie in disposable directories; they never upload a crate or push a tag to GitHub.
 
 Unit tests run offline. Live tests against Backblaze B2 need an application key and skip cleanly
 without one:
