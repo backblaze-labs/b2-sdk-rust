@@ -17,27 +17,66 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class CheckedInMaintainerKey(unittest.TestCase):
     def test_enrolled_key_has_git_signer_format_and_documented_fingerprint(self):
-        signers = ROOT / ".github/release/allowed_signers"
+        self.assert_documented_signers(
+            ROOT / ".github/release/allowed_signers", (ROOT / "RELEASE.md").read_text(),
+        )
+
+    def test_additional_documented_maintainer_can_be_enrolled(self):
+        with tempfile.TemporaryDirectory(prefix="release-enrollment-") as directory:
+            key = Path(directory) / "another-maintainer"
+            subprocess.run(
+                ["ssh-keygen", "-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f", str(key)],
+                check=True,
+            )
+            fingerprint = subprocess.check_output(
+                ["ssh-keygen", "-l", "-f", str(key) + ".pub"], text=True,
+            ).split()[1]
+            existing = (ROOT / ".github/release/allowed_signers").read_text()
+            documentation = (ROOT / "RELEASE.md").read_text()
+            entry = f'another-maintainer namespaces="git" {key.with_suffix(".pub").read_text()}'
+            signers = Path(directory) / "allowed_signers"
+            signers.write_text(existing + "\n" + entry)
+            self.assert_documented_signers(signers, documentation + f"\nfingerprint `{fingerprint}`")
+            for label, additional, docs in [
+                ("undocumented key", entry, documentation),
+                ("malformed entry", entry.replace('namespaces="git"', 'invalid-option'),
+                 documentation + f"\nfingerprint `{fingerprint}`"),
+                ("invalid key", entry.replace(key.with_suffix(".pub").read_text().split()[1], "INVALID"),
+                 documentation + f"\nfingerprint `{fingerprint}`"),
+            ]:
+                with self.subTest(label=label):
+                    signers.write_text(existing + "\n" + additional)
+                    with self.assertRaises((AssertionError, subprocess.CalledProcessError)):
+                        self.assert_documented_signers(signers, docs)
+
+    def assert_documented_signers(self, signers, documentation):
         entries = [
             line for line in signers.read_text().splitlines()
             if line.strip() and not line.lstrip().startswith("#")
         ]
-        self.assertEqual(len(entries), 1, "Validate and document each enrolled maintainer key")
-        fields = shlex.split(entries[0])
-        self.assertEqual(fields[:3], ["goanpeca", "namespaces=git", "ssh-ed25519"])
-        self.assertGreaterEqual(len(fields), 4, "The signer must include public-key data")
-        principal = subprocess.run(
-            ["ssh-keygen", "-Y", "match-principals", "-I", "goanpeca", "-f", str(signers)],
-            capture_output=True, text=True, check=True,
-        )
-        self.assertEqual(principal.stdout.strip(), "goanpeca")
-        fingerprint = subprocess.run(
-            ["ssh-keygen", "-l", "-f", "-"], input=" ".join(fields[2:4]) + "\n",
-            capture_output=True, text=True, check=True,
-        ).stdout.split()[1]
-        documented = re.search(r"fingerprint\s+`(SHA256:[^`]+)`", (ROOT / "RELEASE.md").read_text())
-        self.assertIsNotNone(documented, "Document the enrolled maintainer's fingerprint")
-        self.assertEqual(fingerprint, documented[1])
+        self.assertTrue(entries, "Enroll at least one maintainer signing key")
+        documented = set(re.findall(r"`(SHA256:[^`]+)`", documentation))
+        for entry in entries:
+            fields = shlex.split(entry)
+            self.assertGreaterEqual(len(fields), 3, "The signer must include a principal and public key")
+            # OpenSSH permits an options field between the principals and public key.
+            has_options = "=" in fields[1] or fields[1].split(",")[0] == "cert-authority"
+            key_index = 2 if has_options else 1
+            self.assertGreaterEqual(len(fields), key_index + 2, "The signer must include public-key data")
+            with tempfile.TemporaryDirectory(prefix="release-signer-entry-") as directory:
+                isolated = Path(directory) / "allowed_signers"
+                isolated.write_text(entry + "\n")
+                principal = subprocess.run(
+                    ["ssh-keygen", "-Y", "match-principals", "-I", fields[0].split(",")[0],
+                     "-f", str(isolated)], capture_output=True, text=True, check=True,
+                )
+                self.assertTrue(principal.stdout.strip(), "OpenSSH must recognize the signer entry")
+            fingerprint = subprocess.run(
+                ["ssh-keygen", "-l", "-E", "sha256", "-f", "-"],
+                input=" ".join(fields[key_index:key_index + 2]) + "\n",
+                capture_output=True, text=True, check=True,
+            ).stdout.split()[1]
+            self.assertIn(fingerprint, documented, "Document each enrolled maintainer's fingerprint")
 
 
 class ReleaseTags(unittest.TestCase):
