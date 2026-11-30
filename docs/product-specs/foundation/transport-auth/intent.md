@@ -34,7 +34,7 @@ host before any token is sent to them.
 - Every user of the SDK: this is the entry point.
 - Every feature module: they receive a `Client` and an authorized session.
 - `b2_authorize_account`; the `apiInfo.storageApi` block (`apiUrl`, `downloadUrl`, `recommendedPartSize`,
-  `absoluteMinimumPartSize`) and `allowed`.
+  `absoluteMinimumPartSize`, `allowed`), verified against blazer `internal/b2types/b2types.go`.
 
 ## Constraints
 - Credentials (`B2_APPLICATION_KEY_ID`, `B2_APPLICATION_KEY`) are never logged, `Debug`-printed, or placed
@@ -45,6 +45,8 @@ host before any token is sent to them.
 - Defaults follow the Core SDKs page §9 (timeouts: none on the whole call; the caller sets a deadline).
 
 ## Open questions
-- Session persistence format and location for the file store (JSON; a documented path). Carried into the spec.
+- Session persistence format and location for the file store. Resolved: JSON, caller supplies the path,
+  1 MiB cap, never the key (blazer `b2/accountinfo.go`); spec R8.
 - Whether a host-allowlist override (for the local simulator) is a `danger_`-prefixed builder method or a
-  cargo feature. Recommended: a `danger_`-prefixed builder method, resolved in the spec.
+  cargo feature. Resolved: a `danger_`-prefixed builder method (blazer analogue: `InsecureAPIBase`,
+  `b2/b2.go`); the host allowlist itself is a recommendation, blazer silent; spec R6.

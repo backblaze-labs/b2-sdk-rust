@@ -34,8 +34,9 @@ the upload; the finish call still receives the ordered `partSha1Array`.
 - Cancellation safe: dropping the future aborts in-flight parts and cancels the large file.
 - Result must be identical to the sequential upload (same ordered SHA-1 array and file).
 
-## Open questions
-- Whether the default adapts to part size to cap memory. Recommended: no; a fixed default of 4 with the
-  memory formula documented. Resolved in the spec.
-- `JoinSet` versus a stream with `buffer_unordered`. Recommended: `JoinSet` with a semaphore for explicit
-  abort control. Resolved in the spec.
+## Decisions on open questions
+- Adaptive default: decided, no; a fixed default of 4 with the memory formula documented. The 4 comes from the
+  Core SDKs page ("a small pool, e.g. 4"); blazer's `ConcurrentUploads` defaults to 1 when unset
+  (`b2/writer.go:638-641`), so the default of 4 is a deliberate deviation. Requirement: spec R1, R3.
+- `JoinSet` versus `buffer_unordered`: decided, `JoinSet` with a semaphore, for explicit abort control. Blazer
+  (Go goroutines and a channel, `b2/writer.go:638-650`) is silent on the Rust primitive. Requirement: spec R6, R7.

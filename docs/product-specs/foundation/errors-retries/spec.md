@@ -33,9 +33,19 @@ for API calls and 20 for uploads and downloads, counted per operation, and the e
 non-retryable error. The reconciliation for `b2_finish_large_file` only reports success when
 `b2_get_file_info` shows the file finalized; otherwise the original error is returned.
 
-Sources: Core SDKs page §9 (defaults) and the Go SDK retry behavior; the B2 error-code table; the
-agent-readiness research §3.4–3.5. Where the research disagrees (base 500ms, cap 32s, fail-fast on a large
-`Retry-After`), the Core SDKs page wins: 1s base, 64s cap, clamp.
+Sources: Core SDKs page §9 (defaults) and the Go SDK retry behavior (blazer `base/base.go`
+`Action`/`MaxRetries`/`Backoff`/`parseRetryAfterSeconds`, `b2/backend.go` `withBackoff`/`withReauth`,
+`internal/retry/retry.go`); the B2 error-code table; the agent-readiness research §3.4–3.5. Where the
+research disagrees (base 500ms, cap 32s, fail-fast on a large `Retry-After`), the Core SDKs page wins: 1s
+base, 64s cap, clamp.
+
+Deliberate divergences from blazer, all following Core SDKs §9 (the stated parity target for defaults, and
+the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/base.go`
+`parseRetryAfterSeconds`, `Backoff`; `internal/retry` `Backoff` also caps at 30s); this SDK clamps at 64s.
+(2) Blazer's base delay is 500ms doubling, with +/-1% jitter (`internal/retry/retry.go` `Backoff`,
+`Jitter`); this SDK starts at 1s with the jitter in R5. (3) Blazer's `MaxRetries` is 5 (API) / 20
+(upload, download) retries after the first attempt, i.e. 6 / 21 attempts; this SDK counts total tries
+(5 / 20) per Core SDKs §9.
 
 ## Requirements
 
@@ -45,37 +55,64 @@ agent-readiness research §3.4–3.5. Where the research disagrees (base 500ms, 
   test asserting `size_of::<Error>() <= 16` and a compile-time `Send + Sync` check, plus an external-crate
   `match` on `ErrorKind` that must include a wildcard arm.
 - **R2.** `Error` MUST expose `status()`, `b2_code()`, `request_id()` and `retry_after()`, parsed from the
-  B2 error JSON (`status`, `code`, `message`) and the `Retry-After` (integer seconds or HTTP-date) and
-  `X-Bz-Request-Id` headers. A missing field MUST yield `None`, not a default. — Verify: a table test over
+  B2 error JSON (`status`, `code`, `message`; blazer `internal/b2types/b2types.go` `ErrorMessage`) and
+  the `Retry-After` and `X-Bz-Request-Id` headers. `Retry-After` is parsed as integer seconds (blazer,
+  `parseRetryAfterSeconds`: non-integer ignored, value <= 0 treated as absent); HTTP-date support is a
+  recommendation (blazer ignores a date and falls back to backoff). `X-Bz-Request-Id` is a recommendation
+  (blazer silent). A non-JSON body becomes the message text, as in blazer `mkErr`. A missing field MUST yield `None`, not a default. — Verify: a table test over
   synthetic payloads (full, missing code, non-JSON body, HTTP-date `Retry-After`) asserting each accessor.
 - **R3.** `is_retryable()` MUST be true for 408, 429, 500, 502, 503, 504 and transient network failures
   (DNS, connect, reset, timeout), and false for 400, 403, `cap_exceeded`, `unauthorized`,
-  `ChecksumMismatch` and `InvalidUrlHost`. 401 `expired_auth_token`/`bad_auth_token` are not retried by
-  this executor (they trigger the single re-auth in `foundation/transport-auth`). — Verify: a table test
+  `ChecksumMismatch` and `InvalidUrlHost`. The retry set matches blazer `Action` (`base/base.go`: 408, 429,
+  500, 502, 503, 504, plus transport failures with status 0); non-idempotent calls narrow it per R8. 401
+  `expired_auth_token`/`bad_auth_token` are not retried by this executor (they trigger the single re-auth
+  in `foundation/transport-auth`). — Verify: a table test
   mapping every row of the B2 error-code table to its expected `is_retryable()` and re-auth outcome.
 - **R4.** `Error::source()` MUST preserve the underlying cause chain (I/O, TLS, serde) without exposing
   `reqwest::Error` in the public API, and no error string MAY contain credential or token material. —
   Verify: a test walks `source()` on a wrapped I/O error and asserts the root cause type; the shared
   secret-canary test from `foundation/transport-auth` R5 runs over every `ErrorKind`.
 - **R5.** The executor MUST retry up to 5 tries for API calls and 20 for uploads and downloads, with
-  exponential backoff starting at 1s, growing each try, capped at 64s, plus jitter. — Verify: a
-  mock-clock test scripts a failure sequence and asserts the exact try counts (5 and 20) and that each
-  sleep lies within `[0, min(64s, 1s * 2^n)]` plus jitter bound.
+  exponential backoff starting at 1s, doubling each try, capped at 64s, with +/-10% multiplicative jitter
+  (the final sleep never exceeds 64s). The jitter width is a recommendation: blazer uses +/-1%
+  (`internal/retry/retry.go` `Jitter`), too narrow to spread a thundering herd; Core SDKs says only
+  "small jitter". Try counts follow Core SDKs (see divergence note above). — Verify: a
+  mock-clock test scripts a failure sequence and asserts the exact try counts (5 and 20) and that the
+  sleep before retry n lies within `[0.9, 1.1] * min(64s, 1s * 2^(n-1))`, capped at 64s.
 - **R6.** When a response carries `Retry-After`, the executor MUST sleep that duration instead of the
-  computed backoff, clamped to 64s (`Retry-After: 3` sleeps 3s; `Retry-After: 3600` sleeps 64s). —
+  computed backoff, clamped to 64s (`Retry-After: 3` sleeps 3s; `Retry-After: 3600` sleeps 64s). The 64s
+  clamp is the deliberate choice per Core SDKs §9 (blazer clamps at 30s, `base/base.go`
+  `parseRetryAfterSeconds`). A `Retry-After` is honored only on 408, 429 and 5xx responses; blazer treats a
+  positive `Retry-After` on any status as retryable (`Action`, `e.retry > 0`), which this SDK narrows so a
+  4xx stays permanent. —
   Verify: a mock-clock test for 3s, 3600s and an HTTP-date value, asserting the recorded sleep durations.
-- **R7.** On an upload failure (401 on the upload token, 408, 429, 5xx, broken pipe or reset) the executor
-  MUST discard the upload URL and call `b2_get_upload_url` / `b2_get_upload_part_url` (up to 5 attempts)
-  and MUST NOT call `b2_authorize_account` in response. A 401 from `b2_get_upload_url` itself follows the
+- **R7.** On an upload failure (401 on the upload token, 408, 5xx, broken pipe or reset, or a 400 whose
+  message starts with `more than one upload using auth token`) the executor MUST discard the upload URL
+  and call `b2_get_upload_url` / `b2_get_upload_part_url` (up to 5 attempts) and MUST NOT call
+  `b2_authorize_account` in response. A 429, or any response carrying a positive `Retry-After`, instead
+  sleeps and retries the same upload URL. Verified against blazer `base/base.go` `Action` and
+  `MaxReuploads` (5 re-uploads for `b2_upload_file`/`b2_upload_part`); the `Retry-After`-before-status
+  ordering is blazer's. A 401 from `b2_get_upload_url` itself follows the
   non-upload refresh path. — Verify: a mock-transport test fails an upload with 503 and asserts a new
   upload-URL call, zero authorize calls, and a different upload URL on the retry.
 - **R8.** The executor MUST retry a single upload only when its body is replayable (`Bytes`, a slice, or a
   rewindable file range) and otherwise return a clear non-retryable error. Calls marked non-idempotent
-  (`b2_create_key`, `b2_hide_file`) MUST be retried only on pre-transmission failures (DNS, connect, TLS
-  handshake) or an explicit 429/503, never after a read timeout. — Verify: one test with a
+  MUST be retried only on pre-transmission failures (DNS, connect, TLS handshake) or an explicit
+  408/429/503, never after a read timeout, 500, 502 or 504 (outcome unknown). The idempotent set is
+  blazer's `Idempotent` (`base/base.go`): `b2_authorize_account`, `b2_list_buckets`, `b2_list_keys`,
+  `b2_list_file_names`, `b2_list_file_versions`, `b2_list_unfinished_large_files`, `b2_list_parts`,
+  `b2_get_file_info`, `b2_download_file_by_id`, `b2_download_file_by_name`, `b2_get_upload_url`,
+  `b2_get_upload_part_url`, `b2_get_download_authorization`, `b2_get_bucket_notification_rules`,
+  `b2_set_bucket_notification_rules`, `b2_copy_part`, `b2_update_file_legal_hold`,
+  `b2_update_file_retention`; uploads follow the upload rules (R7). Every other call, including
+  `b2_create_key`, `b2_hide_file`, `b2_create_bucket`, `b2_update_bucket`, `b2_delete_*`,
+  `b2_start_large_file`, `b2_cancel_large_file` and `b2_copy_file`, is non-idempotent; an unknown method
+  defaults to non-idempotent. The one exception is `b2_finish_large_file` (R9, recommendation: blazer
+  treats it as non-idempotent and has no reconciliation). — Verify: one test with a
   single-pass stream asserts exactly one attempt and the non-retryable error; one asserts zero retries of
   `b2_create_key` after a read timeout and one retry after a 429.
-- **R9.** On a timeout from `b2_finish_large_file` followed by a 400 on retry, the executor MUST call
+- **R9.** (Recommendation, blazer silent; rule from the Core SDKs retry notes.) On a timeout from
+  `b2_finish_large_file` followed by a 400 on retry, the executor MUST call
   `b2_get_file_info` and return success when the file exists with `action == "upload"`; otherwise it MUST
   return the original error. — Verify: a mock sequence (timeout, then 400, then a finalized file-info
   response) asserts `Ok(FileInfo)`; a variant with no such file asserts the original `Err`.
@@ -112,9 +149,17 @@ deterministic tests.
 
 ## Open questions from the intent
 
-- `Retry-After` above the cap: resolved — clamp to 64s. (R6)
+- `Retry-After` above the cap: resolved — clamp to 64s, the deliberate Core SDKs §9 choice; blazer clamps
+  at 30s (`base/base.go` `parseRetryAfterSeconds`), and the Go guide says 30s. (R6)
 - Non-idempotent calls after a read timeout: resolved — not retried; only pre-transmission failures or an
-  explicit 429/503. (R8)
+  explicit 408/429/503; idempotent set copied from blazer `Idempotent` (`base/base.go`), which treats
+  status 0/500/502/504 as outcome-unknown for the rest. (R8)
+- Retry-After format: resolved — integer seconds as blazer; HTTP-date accepted as a recommendation. (R2)
+- Jitter width and exact try counting: resolved — +/-10%, total tries 5/20; recommendation where blazer
+  differs (+/-1%, 6/21 attempts). (R5)
+- `b2_finish_large_file` reconciliation: resolved — implemented as R9, recommendation (blazer silent). (R9)
+- Upload 429: resolved — sleep and retry the same upload URL; new URL only for 401/408/5xx/transport and
+  the `more than one upload` 400 (blazer `Action`). (R7)
 
 ## Areas of concern
 

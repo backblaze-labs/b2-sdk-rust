@@ -13,14 +13,15 @@ Author: Felipe Fumero, Applied AI. Issue: #19. Status: draft.
 ## Problem
 A file under governance retention cannot be deleted, and its retention cannot be shortened or removed,
 unless the caller explicitly asks for a bypass and its key holds the `bypassGovernance` capability. The Go
-SDK expresses this as `b2.BypassGovernance()` on `Object.Delete` and a bypass argument on
-`UpdateFileRetention`. Without it in Rust a caller cannot lawfully clean up governance-retained data, and a
+SDK expresses this as the `b2.BypassGovernance()` `DeleteOption` on `Object.Delete` and a plain `bool`
+argument on `UpdateFileRetention` (blazer `b2/b2.go`, `b2/lock.go`). Without it in Rust a caller cannot lawfully clean up governance-retained data, and a
 bypass that is implicit would be a dangerous default.
 
 ## Proposed outcome
-An explicit, opt-in `BypassGovernance` option accepted by `files().delete_version` and
-`files().update_retention`, which sends `bypassGovernance: true`, never defaults on, and never claims to
-override compliance retention or a legal hold.
+An explicit, opt-in `BypassGovernance` marker carried by `DeleteVersionOptions` (for
+`files().delete_version`) and `UpdateRetentionOptions` (for `files().update_retention`), which sends
+`bypassGovernance: true`, never defaults on, and never claims to override compliance retention or a legal
+hold.
 
 ## Affected users and APIs
 - Callers that clean up or shorten governance-retained data under a documented policy.
@@ -34,5 +35,11 @@ override compliance retention or a legal hold.
 - Async (tokio + reqwest), Native API `/b2api/v4/`, no new dependencies.
 
 ## Open questions
-- Whether the option is a bool parameter or a typed `DeleteOption`. Recommended: a typed option value,
-  as the Go SDK, so call sites are self-describing. Resolved in the spec.
+All resolved; each is restated as a decision in the spec.
+- Bool parameter or typed option. Resolved: a typed `BypassGovernance` marker held in a per-call options
+  struct for both calls. Blazer uses a typed `DeleteOption` for delete (`b2/b2.go` `BypassGovernance`) but a
+  bare `bool` for `UpdateFileRetention`; the typed form on retention is a Rust recommendation (blazer
+  silent), chosen so call sites are self-describing and a bypass cannot be passed by accident.
+- Wire form when not requested. Resolved: `b2_delete_file_version` omits `bypassGovernance`;
+  `b2_update_file_retention` always sends it (`false` by default), matching blazer
+  (`internal/b2types/b2types.go`).

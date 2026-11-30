@@ -24,7 +24,8 @@ the newest version is a marker; it never deletes an uploaded version.
 
 ## Affected users and APIs
 - Callers implementing soft-delete or recoverable removal.
-- `b2_hide_file`; reveal is composed from the listing and `b2_delete_file_version` on the marker.
+- `b2_hide_file` (`/b2api/v4/`, blazer `base.HideFile`); reveal is composed from `b2_list_file_versions` and
+  `b2_delete_file_version` on the marker (blazer `b2.Bucket.Reveal`).
 - Related siblings: `files-list` (see markers), `files-delete-version` (permanent deletion).
 
 ## Constraints
@@ -34,5 +35,7 @@ the newest version is a marker; it never deletes an uploaded version.
 - Unit-testable offline.
 
 ## Open questions
-- Reveal on a name whose newest version is an upload: no-op versus error. Resolved in the spec.
-- Idempotency of hiding an already-hidden name. Resolved in the spec.
+- Reveal on a name whose newest version is an upload: no-op versus error. Resolved in the spec: no-op,
+  `Revealed::NotHidden` (blazer `Reveal` returns nil). A name with no versions at all is a not-found error.
+- Idempotency of hiding an already-hidden name. Resolved in the spec: not idempotent, each call adds a
+  marker (recommendation, blazer silent).

@@ -46,7 +46,8 @@ calls, and reconciles `b2_finish_large_file` through `b2_get_file_info`.
 - Defaults follow the Core SDKs page §9; where the external research differs, the Core SDKs page wins.
 
 ## Open questions
-- Whether `Retry-After` above the 64s cap is clamped or fails fast. Recommended: clamp to 64s, per the
-  Core SDKs page; resolved in the spec.
-- Whether non-idempotent calls (`b2_create_key`, `b2_hide_file`) are retried after a read timeout.
-  Recommended: no, only on pre-transmission failure or an explicit 429/503; resolved in the spec.
+- Whether `Retry-After` above the 64s cap is clamped or fails fast. Resolved: clamp to 64s, the deliberate
+  Core SDKs §9 choice (blazer clamps at 30s, `base/base.go` `parseRetryAfterSeconds`); spec R6.
+- Whether non-idempotent calls (`b2_create_key`, `b2_hide_file`, and every call outside blazer's
+  `Idempotent` set in `base/base.go`) are retried after a read timeout. Resolved: no, only on
+  pre-transmission failure or an explicit 408/429/503; spec R8.

@@ -33,6 +33,12 @@ Sources: Core SDKs page §9 (parts at once, a small pool such as 4), the Go SDK 
 (`ConcurrentUploads`), Gemini §3.2 (bounded concurrency, cancellation safety). Where the research and the
 Core SDKs page disagree, the Core SDKs page wins.
 
+Verified against blazer: each worker holds its own part URL (`b2/writer.go:638-650`, `uploadChunk`); results are
+recorded by part index so finish is ordered (`base/base.go` `FinishLargeFile`); a failed part gets a fresh part URL
+that later parts keep (`b2/writer.go:1076-1115`, `docs/b2-contracts.md` Retries). Corrected: blazer's
+`ConcurrentUploads` default is 1, not 4 (`b2/writer.go:638-641`); 4 is the Core SDKs recommendation. Blazer has no
+upper cap; the 1..=32 range is a recommendation (blazer silent).
+
 ## Requirements
 
 - **R1.** The upload options MUST expose `concurrency` with default 4; a value of 0 or above 32 MUST fail
@@ -87,8 +93,10 @@ indexed by part number. Code lives in `src/large/concurrent.rs`.
 
 ## Open questions from the intent
 
-- Adaptive default: resolved — no; fixed default 4, memory formula documented. (R1, R3)
-- `JoinSet` versus `buffer_unordered`: resolved — `JoinSet` plus semaphore for explicit abort. (R6, R7)
+- Adaptive default: resolved, no; fixed default 4, memory formula documented (R1, R3). Default 4 follows the Core
+  SDKs page; blazer defaults to 1, a documented deviation.
+- `JoinSet` versus `buffer_unordered`: resolved, `JoinSet` plus semaphore for explicit abort (R6, R7). Blazer
+  silent on the Rust primitive.
 
 ## Areas of concern
 

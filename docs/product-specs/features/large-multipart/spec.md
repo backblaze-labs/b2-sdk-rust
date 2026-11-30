@@ -28,11 +28,22 @@ Large file size is 5 MB to 10 TB, with 2 to 10,000 parts and no gaps. Every part
 least 5 MB and at most 5 GB. B2 returns `contentSha1: none` for a large file, so downloads verify with
 `large_file_sha1` from file info. Part size defaults to the recommended part size from authorize (100 MB
 if unknown). Peak memory for this sequential capability is one part. A file of exactly the part size is a
-single upload, not a one-part large file. Uncancelled unfinished large files keep billable parts.
+single upload, not a one-part large file. File info is limited to 10 entries, and `large_file_sha1` counts toward them. Uncancelled unfinished large files keep billable parts.
 
 Sources: Core SDKs page §9 (part sizes, checksums, retries), the Go SDK usage guide "Upload files" and
 compose limits, wire rules "Sizes" and "Large-file checksum". Where the research and the Core SDKs page
 disagree, the Core SDKs page wins.
+
+Verified against blazer: start body `bucketId`, `fileName`, `contentType`, `fileInfo` and finish body `fileId`,
+`partSha1Array` (`internal/b2types/b2types.go:321-370`); `X-Bz-Part-Number`, exact `Content-Length`,
+`X-Bz-Content-Sha1` on parts (`base/base.go:1749-1790`); part ceiling 5e9 (`base/base.go:1583`), minimum 5e6 and
+numbers 1 to 10000 (`docs/b2-contracts.md` Large files; `b2/compose.go:125`); 10 TB (`b2/compose.go:205`); file of
+exactly `ChunkSize` is a single upload (`b2/writer.go:63-70`); finish orders hashes by part index
+(`base/base.go` `FinishLargeFile`); `large_file_sha1` is written to start info from caller `Attrs.SHA1`
+(`b2/writer.go:906`) and read back in place of `none` on download (`base/base.go:2233`). Recommendations where
+blazer is silent or differs: default part size from authorize (blazer fixes 1e8); cancel on every failure by default
+(blazer cancels only with the opt-in `WithCancelOnError`, `b2/writer.go:1039`); finish reconciliation (R9); computing
+`large_file_sha1` for the caller.
 
 ## Requirements
 
@@ -57,14 +68,17 @@ disagree, the Core SDKs page wins.
   `large_part_503_gets_new_part_url_no_reauthorize`.
 - **R7.** `b2_finish_large_file` MUST receive `partSha1Array` in part-number order, equal in length to the
   part count. — Verify: `large_finish_orders_part_sha1s` with parts completed out of order in the mock.
-- **R8.** The whole-file SHA-1 MUST be sent as `large_file_sha1` in the file info at start, and the
+- **R8.** The whole-file SHA-1 (computed in one pass over a seekable source, or supplied by the caller) MUST be
+  sent as `large_file_sha1` in the file info at start, counted toward the 10-entry limit and rejected with
+  `InvalidConfig` if it would exceed it (blazer silently drops it, `b2/writer.go:896-908`, recommendation), and the
   result's `contentSha1` of `none` MUST be exposed as absent, not as a valid digest. — Verify:
   `large_file_sha1_in_info` and `large_none_content_sha1_is_absent` against a v4 fixture.
 - **R9.** If `b2_finish_large_file` times out and the retry returns 400, the SDK MUST call
-  `b2_get_file_info` and return success if the file is finalized. — Verify:
+  MUST call `b2_get_file_info` and return success if the file is finalized (rule owned by errors-retries;
+  blazer silent). — Verify:
   `large_finish_timeout_reconciles_via_get_file_info`.
 - **R10.** On an unrecoverable error or caller cancellation the SDK MUST call `b2_cancel_large_file`
-  best-effort and report the original error; the cancel failure MUST NOT mask it. — Verify:
+  best-effort and report the original error; the cancel failure MUST NOT mask it (default on; blazer makes it opt-in). — Verify:
   `large_failure_cancels_upload` and `large_cancel_failure_does_not_mask_error`.
 
 ## Design
@@ -93,9 +107,11 @@ guard that spawns a best-effort cancel if the future is dropped before finish. C
 
 ## Open questions from the intent
 
-- Whole-file SHA-1 timing: resolved — a seekable source is hashed in one pass before start; unknown-length
-  sources are in `large-unbound-incremental`. (R8)
-- Finish reconciliation: resolved — the rule is in errors-retries and this spec requires the behavior. (R9)
+- Whole-file SHA-1 timing: resolved, a seekable source is hashed in one pass before start; unknown-length
+  sources are in `large-unbound-incremental`. Source: blazer takes the digest from the caller (`b2/writer.go:906`),
+  so the one-pass hash is a Rust recommendation. (R8)
+- Finish reconciliation: resolved, the rule is in errors-retries and this spec requires the behavior (R9).
+  Blazer silent; source is the Core SDKs page.
 
 ## Areas of concern
 

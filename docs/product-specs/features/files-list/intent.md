@@ -25,16 +25,19 @@ prefix, delimiter and page size (default 1,000).
 
 ## Affected users and APIs
 - Anyone enumerating a bucket: inventory, cleanup, sync, audit.
-- `b2_list_file_names`, `b2_list_file_versions` under `/b2api/v4/`.
+- `b2_list_file_names`, `b2_list_file_versions` under `/b2api/v4/` (blazer `base/base.go` `ListFileNames`,
+  `ListFileVersions`).
 - Consumers inside the SDK: `client-sync`, and the prefix-cleanup flows over `files-delete-version`.
 
 ## Constraints
 - Constant memory: pages are fetched on demand, not collected.
 - Termination is decided by a null cursor only, never by page length.
-- Default page size 1,000 (Core SDKs §9); the server caps `maxFileCount`.
+- Default page size 1,000 (Core SDKs §9; blazer's own default is 100); the SDK clamps to 10,000 (blazer
+  `b2/iterator.go`); B2 caps `maxFileCount` itself.
 - Delimiter results include virtual folder entries that are not stored files.
 - Unit-testable offline.
 
 ## Open questions
-- Whether entries are one enum (file, folder, hide marker) or separate types. Resolved in the spec.
-- Behavior when a stream is dropped mid-page. Resolved in the spec.
+- Whether entries are one enum (file, folder, hide marker) or separate types. Resolved in the spec: one
+  `FileEntry` enum (file, hide marker, started, folder, unknown).
+- Behavior when a stream is dropped mid-page. Resolved in the spec: dropping stops requests; no server state.

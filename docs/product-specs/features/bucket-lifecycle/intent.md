@@ -25,7 +25,9 @@ A typed `LifecycleRule` accepted by `BucketCreate` and `BucketUpdate` and parsed
 ## Constraints
 - Unit-testable offline through the injected `HttpTransport` mock; no live account needed for the default suite.
 - Async-only (tokio); every public future is `Send`. Reuses the `Client` session, retries and error type from `foundation/transport-auth` and `foundation/errors-retries`.
-- Fields follow v4: `fileNamePrefix`, `daysFromUploadingToHiding`, `daysFromHidingToDeleting`, `daysFromStartingToCancelingUnfinishedLargeFiles`; day counts are optional per rule and are JSON `null` when unused.
+- Fields follow v4 as blazer serializes them (`internal/b2types/b2types.go:80-84`; unset day counts are omitted, not sent as `null`): `fileNamePrefix`, `daysFromUploadingToHiding`, `daysFromHidingToDeleting`, `daysFromStartingToCancelingUnfinishedLargeFiles`; day counts are optional per rule; responses may carry `null` for an unused count and the SDK accepts it.
 
 ## Open questions
-- Whether to offer a helper that appends one rule to the existing list. Recommended: no, keep read-modify-write explicit.
+All resolved; decisions are normative in `spec.md`.
+- Append helper: resolved. None is offered; read-modify-write stays explicit, as blazer's `BucketAttrs.LifecycleRules` doc describes (`b2/b2.go:312-317`). Spec R7.
+- Unknown rule fields: resolved. Blazer round-trips lifecycle fields it does not know when the list is unchanged (`b2/b2.go:312-317`, `base/base.go:1112-1126`); the Rust type keeps unknown fields on a read-then-write of an unchanged list (recommendation, blazer parity in intent). Spec R9.

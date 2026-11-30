@@ -25,8 +25,9 @@ A typed `CorsRule` accepted by `BucketCreate` and `BucketUpdate`, and parsed bac
 ## Constraints
 - Unit-testable offline through the injected `HttpTransport` mock; no live account needed for the default suite.
 - Async-only (tokio); every public future is `Send`. Reuses the `Client` session, retries and error type from `foundation/transport-auth` and `foundation/errors-retries`.
-- Rule fields follow the v4 schema: `corsRuleName`, `allowedOrigins`, `allowedOperations`, `allowedHeaders`, `exposeHeaders`, `maxAgeSeconds`.
+- Rule fields follow the v4 schema, as blazer serializes it (`internal/b2types/b2types.go:578-585`): `corsRuleName`, `allowedOrigins`, `allowedHeaders`, `allowedOperations`, `exposeHeaders`, `maxAgeSeconds`; blazer omits each when empty or zero.
 - Operation names are an extensible enum (`b2_download_file_by_id`, `b2_download_file_by_name`, `b2_upload_file`, `b2_upload_part`, plus the S3 operation names the service accepts).
 
 ## Open questions
-- Whether the SDK validates `allowedOrigins` patterns locally or leaves it to the service. Recommended: validate only non-empty lists and non-empty rule names, resolved in the spec.
+All resolved; decisions are normative in `spec.md`.
+- Local validation scope: resolved. Blazer validates nothing locally for CORS rules (`b2/baseline.go:304-319` only converts them). The SDK checks non-empty rule name, non-empty `allowedOrigins`, non-empty `allowedOperations` and unique names before sending; recommendation (blazer silent), because the service rejects those requests anyway and no request blazer can send is blocked. Origin patterns and operation names are not validated. Spec R5.

@@ -39,13 +39,17 @@ source of truth when memory or documentation of v1 to v3 shapes conflicts with v
 
 - **R1.** The SDK MUST provide the newtypes `AccountId`, `BucketId`, `FileId`, `ApplicationKeyId` (each a
   validated string wrapper) and `B2TimestampMillis(i64)`, none of which convert implicitly from each other
-  or from `&str`. — Verify: a `trybuild` compile-fail test showing a `BucketName` or `FileId` cannot be
+  or from `&str`. Wire field names (blazer `internal/b2types/b2types.go`): `accountId`, `bucketId`, `fileId`,
+  `applicationKeyId`; timestamps are `uploadTimestamp` and `applicationKeyExpirationTimestamp`, integer
+  milliseconds. — Verify: a `trybuild` compile-fail test showing a `BucketName` or `FileId` cannot be
   passed where a `BucketId` is required.
 - **R2.** `Sha1Digest([u8; 20])` MUST parse from and format to 40 lowercase hex characters, reject other
   lengths and non-hex input with `Serialization`, and be `Copy + Eq + Hash`. It MUST distinguish a real
   digest from the `none` value B2 returns for a large file's `contentSha1`. — Verify: a known-answer test
   for the SHA-1 of `"abc"` and of empty input, a bad-length and non-hex rejection test, and a `none`
-  fixture parse.
+  fixture parse. The sentinel states are `none` (a large file's `contentSha1`; blazer `base/base.go`
+  falls back to the `Large_file_sha1` file-info entry, wire key `large_file_sha1`) and `hex_digits_at_end`
+  (an upload-side marker, `base/base.go` `UploadPart`; never a response value).
 - **R3.** Wire request and response structs MUST be `#[non_exhaustive]`, use `serde` camelCase renaming,
   and MUST ignore unknown fields on deserialize. — Verify: a forward-compat test injects
   `"futureField2027": {"nested": true}` into every fixture and asserts deserialization succeeds with the
@@ -55,25 +59,44 @@ source of truth when memory or documentation of v1 to v3 shapes conflicts with v
   test injects the capability `"writeQuantumBuckets"` into the authorize fixture, asserts
   `Capability::Unknown("writeQuantumBuckets")`, and asserts the re-serialized JSON equals the input.
 - **R5.** The codec MUST percent-encode `X-Bz-File-Name` as UTF-8 with a space as `%20` (never `+`), decode
-  it back, reject a decoded name over 1,024 bytes, and apply the same encoding to `X-Bz-Info-*` values. —
-  Verify: a proptest asserts `decode(encode(name)) == name` for arbitrary valid UTF-8 names up to 1,024
-  bytes, that no encoded output contains a raw space or `+` for a space, and a named-vector test for
-  `a b/ü.txt`.
+  it back, reject a decoded name over 1,024 bytes, and apply the same encoding to `X-Bz-Info-*` names and
+  values. Pinned safe set (left unescaped): ASCII `A-Z a-z 0-9 - _ . ~` (RFC 3986 unreserved), plus `/`
+  in a file name (and in the download URL path) but NOT in an info name or value, where `/` is encoded as
+  `%2F`. Every other byte, including `+`, `%`, `#`, `?`, space and every non-ASCII byte, becomes `%XX`
+  with uppercase hex. Decode accepts any `%XX` (either hex case) and rejects a truncated or non-hex
+  escape; it also maps a literal `+` to a space, for parity with blazer's decoder. Verified against blazer
+  `base/strings.go` (`escape` = `url.QueryEscape` with `%2F` restored to `/`, `unescape` =
+  `url.QueryUnescape`) and `base/filename_escaping_wire_test.go` (`dir/a%b+c#d?e.txt` encodes to
+  `dir/a%25b%2Bc%23d%3Fe.txt`). One deliberate divergence: blazer's `QueryEscape` emits `+` for a space,
+  whereas this SDK emits `%20` per Core SDKs / B2 docs, which is unambiguous and decodes identically.
+  Blazer applies the same `escape` (so `/` stays raw) to info names and values (`base/base.go` upload
+  headers, download info parsing); this SDK encodes `/` as `%2F` there, which decodes identically
+  (recommendation). — Verify: a proptest asserts `decode(encode(name)) == name` for arbitrary valid UTF-8 names up to 1,024
+  bytes, that no encoded output contains a raw space or `+` for a space, a named-vector test for
+  `a b/ü.txt` (expect `a%20b/%C3%BC.txt`), and the blazer vector `dir/a%b+c#d?e.txt` (expect
+  `dir/a%25b%2Bc%23d%3Fe.txt`).
 - **R6.** The codec MUST return a typed `InvalidConfig` error for an over-length name, an empty name, and
   a malformed escape (`%zz`), and MUST NOT panic on any input. — Verify: boundary tests at 1,024 and 1,025
   bytes, an invalid-escape test, and a proptest over arbitrary byte strings asserting no panic.
 - **R7.** The repository MUST ship verbatim v4 fixtures under `tests/fixtures/v4/`:
   `authorize_account` for a master key, a single-bucket key, a multi-bucket key and a deleted-bucket key
-  (`name: null`), plus `upload_url`, `upload_file`, `list_file_names`, `list_buckets` and a B2 error body.
+  (`name: null`), plus `upload_url` (`uploadUrl`, `authorizationToken`, `bucketId`), `upload_file` (`fileId`, `fileName`,
+  `uploadTimestamp`, `action`, `contentSha1`, `contentLength`, `fileInfo`), `list_file_names` (`files`,
+  `nextFileName`), `list_buckets` (`buckets`) and a B2 error body; field names verified against blazer
+  `internal/b2types/b2types.go`.
   They MUST contain no real credentials. — Verify: a round-trip test deserializes every fixture and
   re-serializes it to JSON equal (after sorting keys) to the original, and a secret-scan check finds no
   `K00…` or `005…` credential pattern.
 - **R8.** The authorize types MUST parse the v4 nesting (`apiInfo.storageApi` with `apiUrl`,
-  `downloadUrl`, `recommendedPartSize`, `absoluteMinimumPartSize`, and `allowed` with `buckets`,
-  `capabilities`, `namePrefix`) and represent a deleted bucket as `name: None`. — Verify: assertions over
+  `downloadUrl`, `s3ApiUrl`, `recommendedPartSize`, `absoluteMinimumPartSize`, `capabilities`, and
+  `allowed` with `buckets[]` of `{id, name}`, `capabilities`, `namePrefix`; top-level `accountId`,
+  `authorizationToken`, `applicationKeyExpirationTimestamp`) and represent a deleted bucket as
+  `name: None` and a master key's null `buckets`/`namePrefix` as `None`. Verified against blazer
+  `internal/b2types/b2types.go` (`AuthorizeAccountResponse`, `StorageAPIInfo`, `Allowed`,
+  `AllowedBucket`). — Verify: assertions over
   the four authorize fixtures for each field, including the `None` name case and a multi-bucket list.
-- **R9.** The B2 error body MUST deserialize into `status`, `code` and `message` with every field optional
-  and unknown fields ignored. — Verify: a test over the error fixture and a body with an extra field,
+- **R9.** The B2 error body MUST deserialize into `status`, `code` and `message` (blazer
+  `internal/b2types/b2types.go` `ErrorMessage`) with every field optional and unknown fields ignored. — Verify: a test over the error fixture and a body with an extra field,
   asserting the parsed values and no failure.
 
 ## Design
@@ -104,9 +127,14 @@ CI while production stays lenient.
 
 ## Open questions from the intent
 
-- Unknown enum values: resolved — always `Unknown(String)`, with an opt-in drift test mode. (R4)
-- Characters left unescaped: resolved — ASCII unreserved plus the B2-documented safe set, `/` preserved
-  in names, space always `%20`. (R5)
+- Unknown enum values: resolved — always `Unknown(String)`, with an opt-in drift test mode. Blazer carries
+  capabilities and `bucketType` as plain strings (`internal/b2types/b2types.go`), which is consistent with
+  an open set; the typed `Unknown` variant is a recommendation (blazer silent). (R4)
+- Characters left unescaped: resolved — pinned to ASCII `A-Za-z0-9-_.~` plus `/` in file names only; every
+  other byte is `%XX`, space always `%20`; blazer `base/strings.go` `escape`/`unescape` is the reference
+  (it emits `+` for space; this SDK deliberately emits `%20`). (R5)
+- Fixture refresh source: resolved — fixtures are hand-verified against blazer's wire types now and
+  refreshed from a live account at release time (recommendation, blazer silent). (R7)
 
 ## Areas of concern
 

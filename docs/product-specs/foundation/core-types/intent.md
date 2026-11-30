@@ -45,7 +45,7 @@ limit. A committed set of verbatim v4 JSON fixtures under `tests/fixtures/v4/`.
 - No panics (`unwrap`, `expect`) in library paths.
 
 ## Open questions
-- Whether to wrap an unknown enum value as `Unknown(String)` or fail in a strict mode. Recommended:
-  always `Unknown(String)`, with an opt-in schema-drift test mode; resolved in the spec.
-- Which characters the codec leaves unescaped (for example `/`). Recommended: follow the B2 header rules
-  documented in the usage guide; resolved in the spec.
+- Whether to wrap an unknown enum value as `Unknown(String)` or fail in a strict mode. Resolved: always
+  `Unknown(String)`, with an opt-in schema-drift test mode (recommendation, blazer silent); spec R4.
+- Which characters the codec leaves unescaped (for example `/`). Resolved: ASCII `A-Za-z0-9-_.~` plus `/`
+  in file names only, everything else `%XX`, space `%20`; reference is blazer `base/strings.go`; spec R5.

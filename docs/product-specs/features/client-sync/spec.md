@@ -11,60 +11,95 @@ implements: docs/product-specs/features/client-sync/intent.md
 # Spec: Sync a local directory to a bucket prefix
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `client.sync`.
+Parity target: blazer `b2/sync/sync.go` (`Sync`, `CompareMode`, `shouldTransfer`, `Result`, `uploadFile`,
+`openWalkedFile`), `b2/sync/open_other.go` / `open_unix.go` / `open_windows.go` (`checkSyncPlatform`), `b2/writer.go`
+(`src_last_modified_millis`, `large_file_sha1`) and `b2/b2.go` (`Attrs` parsing). Items marked "recommendation"
+have no blazer counterpart.
 
 ## What it does
 Walks a local directory, lists the destination prefix, and uploads each file that differs under the chosen
-comparison mode. Returns a `SyncResult` with `uploaded`, `skipped` and `failed` entries plus an aggregate
-error. A dry run does the listing and any hashing but performs no uploads.
+comparison mode. Returns a `SyncResult` with `uploaded`, `skipped` and `failed` entries, the bytes uploaded, plus an
+aggregate error when any file failed. A dry run does the listing and any hashing but performs no uploads.
 
 ## What it does not do
 No remote delete: cloud-only objects are left alone. No resume of interrupted multipart uploads (an interrupted
-file is re-uploaded in full next run). No two-way or newer-wins merge. No symlink traversal below the root. No
-rename detection.
+file is re-uploaded in full next run). No two-way, skip-newer or replace-newer merge. No symlink traversal below the
+root. No rename detection. Directories, symlinks below the root and other non-regular files (FIFOs, devices) are
+not uploaded.
 
 ## Limits & caveats
 **Deferred build:** this spec is complete, but implementation is scheduled after the core client capabilities.
 One-way and destructive for the destination object: the local file replaces the remote one even when the remote is
-newer. Default comparison is mod-time at millisecond resolution; size compares length only; SHA-1 hashes local
-files (a dry run still hashes) and a missing destination checksum forces an upload; `None` skips any existing
-name. Large files use the multipart path and the SHA-1 compare reads `large_file_sha1` from file info. Check both
-`failed` and the returned error; a failure is not a skip. Supported on Linux, macOS and Windows; other targets
-return an `Unsupported` error. Conflicting option combinations return `InvalidConfig`.
+newer. Default comparison is mod-time at millisecond resolution (compares the local mtime with the object's
+`src_last_modified_millis`; a destination without that field counts as different); size compares length only;
+SHA-1 hashes local files (a dry run still hashes) and a missing or `none` destination checksum forces an upload;
+`None` skips any existing name. Uploads record the local mtime as `src_last_modified_millis` so the next run can
+skip; SHA-1 mode also records the checksum, and large files carry it as `large_file_sha1` file info. A destination
+object whose `src_last_modified_millis` is not a number fails only that file. A non-empty prefix gets a trailing
+`/` added if missing. Check both `failed` and the returned error; a failure is not a skip. Supported on Linux,
+macOS and Windows; other targets return an `Unsupported` error before any filesystem or network access. A cancelled
+call returns the partial result and the cancellation error, with cancelled files not listed in `failed`.
+Conflicting option values return `InvalidConfig`.
 
 ## Requirements
 
-- **R1.** `sync(client, bucket, prefix, root, options)` MUST upload local files whose destination object is
-  missing or differs under the chosen mode, and return their names in `uploaded`. — Verify:
-  `sync_uploads_new_and_changed_files` (simulator: 3 files, 1 existing identical).
-- **R2.** Compare modes MUST behave as follows: `ModTime` (default, ms resolution), `Size`, `Sha1` (missing
-  destination checksum → upload), `None` (skip any existing name). — Verify: `compare_modes_table_test`
-  (one case per mode, including mtime equal at ms but different at ns → skip).
-- **R3.** Files for which the comparison says "same" MUST be returned in `skipped` and not uploaded. —
-  Verify: `identical_files_are_skipped_with_no_upload_calls`.
-- **R4.** The SDK MUST NOT delete or modify any object under the prefix that has no local counterpart. —
-  Verify: `cloud_only_objects_untouched` (asserts zero delete/hide calls).
-- **R5.** `dry_run` MUST report the planned uploads and skips and issue no upload or write calls. — Verify:
+- **R1.** `sync(client, bucket, prefix, root, options)` MUST upload local regular files whose destination object is
+  missing or differs under the chosen mode, and return their names (relative paths) in `uploaded`, sorted, plus the
+  total `bytes_uploaded` (0 in a dry run). — Verify: `sync_uploads_new_and_changed_files` (simulator: 3 files, 1
+  existing identical).
+- **R2.** Compare modes MUST behave as follows: `ModTime` (default): upload unless local mtime and the destination
+  `src_last_modified_millis` are equal in whole milliseconds (a missing value differs); `Size`: upload when the
+  lengths differ; `Sha1`: upload when the destination checksum is absent or `none` or differs from the local
+  SHA-1; `None`: skip any existing name. A destination with no object is always uploaded. An upload MUST write the
+  local mtime as `src_last_modified_millis` (ms), and in `Sha1` mode the local SHA-1. — Verify:
+  `compare_modes_table_test` (one case per mode, including mtime equal at ms but different at ns → skip, a
+  destination lacking `src_last_modified_millis` → upload, and a large file whose checksum is read from
+  `large_file_sha1`).
+- **R3.** Files for which the comparison says "same" MUST be returned in `skipped` and not uploaded. — Verify:
+  `identical_files_are_skipped_with_no_upload_calls`.
+- **R4.** The SDK MUST NOT delete or modify any object under the prefix that has no local counterpart. — Verify:
+  `cloud_only_objects_untouched` (asserts zero delete/hide calls).
+- **R5.** `dry_run` MUST report the planned uploads (in `uploaded`) and skips and issue no upload or write calls;
+  hashing for `Sha1` still happens and a name over the limit is still a `failed` entry. — Verify:
   `dry_run_makes_no_write_calls`.
-- **R6.** A per-file failure MUST appear in `failed` with its error, MUST NOT stop other files unless
-  cancelled, and the returned aggregate error MUST be non-nil when `failed` is non-empty. — Verify:
-  `failure_is_reported_in_failed_and_aggregate_error`.
+- **R6.** A per-file failure (read error, name too long, a destination whose attributes cannot be read, a file that
+  changed or was replaced by a symlink or FIFO after the walk, a body that differs in length from the walked size or
+  whose SHA-1 differs in `Sha1` mode) MUST appear in `failed` with its error, MUST NOT stop other files, and the
+  returned aggregate error MUST be non-nil when `failed` is non-empty. A file that fails mid-upload MUST NOT be
+  finished (a started large file is cancelled). Cancellation is not a per-file failure. — Verify:
+  `failure_is_reported_in_failed_and_aggregate_error`, `file_changed_after_walk_is_failed_not_uploaded`.
 - **R7.** Local newer-vs-remote-newer MUST NOT matter: a differing file is overwritten. — Verify:
   `remote_newer_is_still_overwritten_when_compare_says_differs`.
-- **R8.** A symlinked root MUST be followed; symlinks below the root MUST NOT be followed or uploaded. —
-  Verify: `symlink_root_followed_inner_symlinks_ignored`.
-- **R9.** Remote names MUST be `prefix + relative path` with `/` separators on every platform, validated against
-  the 1,024-byte name limit. — Verify: `windows_style_paths_map_to_slash_keys` and `overlong_name_is_failed_not_truncated`.
-- **R10.** Concurrency MUST be bounded by `concurrency` (default 4); conflicting concurrency or compare options
-  in one call MUST return `InvalidConfig`. — Verify: `concurrency_bounded_and_conflicting_options_rejected`.
+- **R8.** A symlinked root MUST be resolved and followed; symlinks below the root MUST NOT be followed or uploaded;
+  a root that is not a directory MUST be an error before any B2 request. — Verify:
+  `symlink_root_followed_inner_symlinks_ignored`, `file_root_is_rejected`.
+- **R9.** Remote names MUST be `prefix + relative path` with `/` separators on every platform (a non-empty prefix
+  gets a trailing `/` if it lacks one), and a name over 1,024 bytes MUST be a `failed` entry, never truncated. —
+  Verify: `windows_style_paths_map_to_slash_keys`, `prefix_gets_trailing_slash`, `overlong_name_is_failed_not_truncated`.
+- **R10.** Concurrency MUST be bounded by `concurrency` (default 4; a value below 1 returns `InvalidConfig`);
+  setting the comparison mode or the concurrency twice to different values in one options value MUST return
+  `InvalidConfig` from `sync`, before any I/O. — Verify: `concurrency_bounded_and_conflicting_options_rejected`.
+- **R11.** On a target other than Linux, macOS or Windows, `sync` MUST return `SyncError::Unsupported` naming the
+  OS/arch before walking local files or making any request, and the crate MUST still build there. — Verify: a
+  `cfg`-gated unit test on the supported targets that the guard returns `Ok`, plus a compile check of the
+  unsupported stub (`cargo check --target` for one unsupported target if installed; otherwise documented as not
+  verifiable locally).
+- **R12.** The destination listing MUST use the file info returned by the listing (no per-object fetch)
+  (recommendation: blazer calls `Attrs` per object); a listing error aborts the sync with no uploads. — Verify:
+  `listing_error_aborts_without_uploads`, `no_per_object_info_calls`.
 
 ## Design
 
 `sync` is a composition layer in `src/sync/` over the public `files()` listing and upload APIs; it adds no wire
-types. Phase 1 lists the destination prefix lazily into a name-keyed map (using `files-list` cursor semantics).
-Phase 2 walks the root with `walkdir` (no symlink follow below the root) and, per file, decides upload or skip via
-a `Comparator` enum. Uploads run through a `tokio::sync::Semaphore` of `concurrency` permits; files above the
-part-size threshold take the multipart path. Results are collected in a `SyncResult`; the aggregate error is a
-`SyncError` wrapping the failed entries. The module is `cfg`-gated to supported platforms.
+types. Phase 1 lists the destination prefix into a name-keyed map (using `files-list` cursor semantics), keeping
+`contentLength`, `contentSha1`/`large_file_sha1` and `src_last_modified_millis`. Phase 2 resolves the root, walks it
+with `walkdir` (no symlink follow below the root) and, per regular file, builds a local record (size, mtime, SHA-1
+in `Sha1` mode) and decides upload or skip via a `Comparator` enum. Phase 3 uploads through a
+`tokio::sync::Semaphore` of `concurrency` permits; each upload reopens the file, rechecks it is the same regular
+file as the walk, and fails on a length or SHA-1 mismatch; files above the part-size threshold take the multipart
+path without resume. Results are collected in a `SyncResult`; the aggregate error is a `SyncError` wrapping the
+failed entries. The platform guard is a runtime `Unsupported` return from a `cfg`-selected stub so the module builds
+everywhere.
 
 ## How each constraint in the intent is met
 
@@ -72,19 +107,24 @@ part-size threshold take the multipart path. Results are collected in a `SyncRes
 | --- | --- |
 | One-way, local overwrites differing remote | R1, R7 |
 | Never deletes cloud-only files | R4 |
-| No multipart resume | Limits & caveats (no `list_parts` use) |
+| No multipart resume | Limits & caveats (no `list_parts` use); Design |
 | Failures never reported as skips | R6 |
 | No symlinks below the root | R8 |
 | Dry run does not write | R5 |
+| Unsupported platforms error early | R11 |
 
 ## Open questions from the intent
 
-- Default comparison mode: resolved — mod-time at millisecond resolution. (R2)
-- Opt-in delete: resolved — out of scope for this feature. (R4)
+All resolved.
+- Default comparison mode: mod-time at millisecond resolution (blazer `CompareModTime`). (R2)
+- Opt-in delete: out of scope for this feature and not planned. (R4)
+- Duplicate options: different values for compare mode or concurrency are `InvalidConfig`, as in blazer. (R10)
 
 ## Areas of concern
 
 1. Overwriting a newer remote object is destructive by design; the docs and the dry run are the safeguard. Owner:
    Applied AI. Covered by R5 and R7.
 2. Deferred build: the API shape must stay compatible with `files-upload` and `large-resume` as they land. Owner:
-   Applied AI; revisit before implementation.
+   Applied AI; revisit before implementation. Covered by the Design (composition over public APIs, no wire types).
+3. A file changing while it is uploaded could publish inconsistent content. Owner: Applied AI. Covered by R6
+   (reopen and recheck, length and SHA-1 verification).

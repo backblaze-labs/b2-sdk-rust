@@ -14,47 +14,68 @@ Covers capability: `enc.sse_b2`.
 
 ## What it does
 Lets a caller choose Backblaze-managed AES256 encryption for one upload (header
-`X-Bz-Server-Side-Encryption: AES256`) or as a bucket default (`defaultServerSideEncryption`
-`{ "mode": "SSE-B2", "algorithm": "AES256" }`), and reads the resulting encryption mode from file info.
-A per-upload choice overrides an inherited default.
+`X-Bz-Server-Side-Encryption: AES256` on `b2_upload_file`, body `serverSideEncryption`
+`{ "mode": "SSE-B2", "algorithm": "AES256" }` on `b2_start_large_file`) or as a bucket default
+(`defaultServerSideEncryption` `{ "mode": "SSE-B2", "algorithm": "AES256" }`), and reads the resulting
+encryption mode from file info. A per-upload choice overrides an inherited default.
 
 ## What it does not do
 No customer-key encryption (that is `enc-sse-c`); no key management (B2 holds the keys); no way to request
-"no encryption" (omission inherits the service or bucket default); no client-wide writer default of SSE-C;
-no S3-style SSE headers; no retry policy (that is `foundation/errors-retries`).
+"no encryption" or to clear a bucket default (omission inherits the service or bucket default); no
+client-wide writer default of SSE-C; no S3-style SSE headers; no retry policy (that is
+`foundation/errors-retries`).
 
 ## Limits & caveats
-AES256 is the only algorithm. SSE-B2 and SSE-C cannot be set in the same call, and a resumed large upload
-must match the mode and algorithm of the unfinished file. Custom file info plus name stays within the
-7,000-byte limit (2,048 with SSE-C or Object Lock). Reading an SSE-B2 file needs no key.
+AES256 is the only algorithm and SSE-B2/AES256 is the only value accepted as a bucket default. SSE-B2 and
+SSE-C cannot be set in the same call, and a resumed large upload must match the mode and algorithm of the
+unfinished file, or be refused when they cannot be verified. Custom file info plus name stays within the
+7,000-byte limit (2,048 with SSE-C or Object Lock). Reading an SSE-B2 file needs no key. Omitting encryption
+means "use the bucket default", not "no encryption".
 
-Sources: Go SDK usage guide, "Encrypt files server-side" (SSE-B2); B2 server-side encryption documentation.
+Sources: Go SDK usage guide, "Encrypt files server-side" (SSE-B2); B2 server-side encryption documentation;
+blazer `base/base.go`, `internal/b2types/b2types.go`, `b2/writer.go`, `docs/b2-contracts.md`.
 
 ## Requirements
 
 - **R1.** `EncryptionAlgorithm::Aes256` MUST serialize to exactly `AES256` and carry an `Unknown(String)`
-  catch-all. — Verify: `algorithm_wire_string` and `algorithm_unknown_roundtrip`.
-- **R2.** An upload with `SseB2` MUST send `X-Bz-Server-Side-Encryption: AES256` on `b2_upload_file`
-  and `b2_upload_part`-bearing large-file starts via the `b2_start_large_file` `serverSideEncryption`
-  field. — Verify: `upload_sends_sse_b2_header` and `start_large_file_body_has_sse_b2`.
-- **R3.** Bucket create and update MUST send `defaultServerSideEncryption` with
-  `{ "mode": "SSE-B2", "algorithm": "AES256" }` when set, and omit it when not supplied (omission keeps
-  the existing default on update). — Verify: `bucket_default_sse_b2_body` and
-  `bucket_update_omits_default_when_unset`.
+  catch-all that round-trips on read. Passing `Unknown` to any request MUST fail locally with
+  `InvalidArgument` and send no request. — Verify: `algorithm_wire_string`, `algorithm_unknown_roundtrip`
+  and `unknown_algorithm_rejected_without_request`.
+- **R2.** An upload with `SseB2` MUST send `X-Bz-Server-Side-Encryption: AES256` on `b2_upload_file`, and
+  MUST send `"serverSideEncryption": { "mode": "SSE-B2", "algorithm": "AES256" }` in the
+  `b2_start_large_file` body. It MUST NOT send the header on `b2_upload_part` (blazer sends it only on the
+  start request; `b2/lock_wire_test.go` `TestWriterSSEB2PerRequestWireAndMetadata`). With no `SseB2` the
+  header and body field MUST be absent. — Verify: `upload_sends_sse_b2_header`,
+  `start_large_file_body_has_sse_b2`, `upload_part_has_no_sse_b2_header` and
+  `no_option_sends_no_encryption`.
+- **R3.** Bucket create and update MUST send `defaultServerSideEncryption`
+  `{ "mode": "SSE-B2", "algorithm": "AES256" }` when set, and omit it when not supplied (omission keeps the
+  existing default on update). A value read back from the bucket MUST NOT be re-sent unless the caller
+  changed it. The only value that can be set is SSE-B2/AES256 (other modes are not constructible). — Verify:
+  `bucket_default_sse_b2_body` and `bucket_update_omits_default_when_unset`.
 - **R4.** Supplying both `SseB2` and an SSE-C key in the same upload, copy or start-large-file call MUST fail
   locally with `InvalidArgument` and send no request. — Verify: `sse_b2_and_sse_c_conflict_rejected`
   (mock counts zero requests).
 - **R5.** A per-upload `SseB2` MUST take precedence over an inherited writer or client default. — Verify:
   `explicit_encryption_overrides_default`.
 - **R6.** File-info and listing parsing MUST expose `serverSideEncryption` as
-  `Encryption::{ None, SseB2(alg), SseC(alg), Unknown(String) }`. — Verify:
-  `file_info_encryption_parsing` against a verbatim v4 fixture.
+  `Encryption::{ None, SseB2(alg), SseC(alg), Unknown(String) }`. A missing `serverSideEncryption`, or one
+  whose `mode` is null or empty, MUST map to `None`; `mode` `SSE-B2` and `SSE-C` map to their variants.
+  Bucket `defaultServerSideEncryption` is the envelope `{ isClientAuthorizedToRead, value }`; an
+  unauthorized read or `value: { mode: null, algorithm: null }` MUST map to no default. — Verify:
+  `file_info_encryption_parsing` and `bucket_default_encryption_envelope_parsing` against verbatim v4
+  fixtures (including the null-mode value).
 - **R7.** A resumed large upload MUST fail locally when the unfinished file's mode or algorithm differs from
-  the requested one. — Verify: `resume_mismatched_encryption_rejected`.
+  the requested one, and also when the unfinished file does not report them (cannot be verified), before
+  any part is reused. — Verify: `resume_mismatched_encryption_rejected` and
+  `resume_unverifiable_encryption_rejected`.
 - **R8.** A B2 error on an encryption-bearing request MUST surface as a classified `Error` with `b2_code`,
   status and `request_id`; the SDK MUST NOT retry with a different mode. — Verify:
   `encryption_error_classified_no_mode_fallback`.
 - **R9.** The option types MUST be `Clone + Debug + Send + Sync`. — Verify: `sse_b2_types_send_sync`.
+- **R10.** `b2_copy_file` with `SseB2` as the destination MUST send `"destinationServerSideEncryption":
+  { "mode": "SSE-B2", "algorithm": "AES256" }` in the body (recommendation, blazer silent: reuses its body
+  field name). — Verify: `copy_body_has_destination_sse_b2`.
 
 ## Design (Rust, async)
 
@@ -62,7 +83,24 @@ Sources: Go SDK usage guide, "Encrypt files server-side" (SSE-B2); B2 server-sid
 the `files-upload`, `large-multipart` and `files-server-side-copy` request builders; a shared
 `EncryptionRequest` enum (`SseB2 | SseC(SseCustomerKey)`) makes a mixed call unrepresentable at the type
 level, and the local conflict check (R4) covers the public builder path that accepts both options. Bucket
-create and update carry an `Option<DefaultServerSideEncryption>`.
+create and update carry an `Option<DefaultServerSideEncryption>` that is constructible only as SSE-B2/AES256.
+
+## Blazer parity (verified against /tmp/blazer-main)
+
+- Verified: header `X-Bz-Server-Side-Encryption: AES256` on `b2_upload_file` and none on `b2_upload_part`
+  (`base/base.go` `addServerSideEncryptionHeaders`, `UploadFileWithSSEC`; `b2/lock_wire_test.go`); JSON shape
+  `{ mode, algorithm }` with `mode` `SSE-B2` in `b2_start_large_file` (`internal/b2types/b2types.go`
+  `ServerSideEncryption`, `StartLargeFileRequest`); `AES256` only and SSE-B2 + SSE-C rejected before any
+  request (`base/base.go`); bucket default only SSE-B2/AES256, sent only when changed, nil omitted
+  (`b2/b2.go` `canBeUsedAsBucketDefault`, `b2/baseline.go` update path, `b2/bucket_default_encryption_wire_test.go`);
+  bucket response envelope and null-mode value (`b2types.go` `ServerSideEncryptionResponse`,
+  `b2/bucket_empty_sse_test.go`); omission means bucket default (`docs/b2-contracts.md` "Encryption defaults
+  and resume"); resume checks mode, algorithm and refuses when unverifiable (`b2/writer.go`
+  `checkResumedEncryption`).
+- Corrected: the earlier R2 described the large-file case ambiguously ("`b2_upload_part`-bearing starts"); the
+  field goes only in the `b2_start_large_file` body.
+- Blazer silent (recommendations): `Unknown` handling beyond rejection on write, SSE-B2 on `b2_copy_file`
+  (R10).
 
 ## How each constraint in the intent is met
 
@@ -74,7 +112,9 @@ create and update carry an `Option<DefaultServerSideEncryption>`.
 
 ## Open questions from the intent
 
-- Open algorithm enum: resolved, `Aes256` plus `Unknown(String)`. (R1)
+- Open algorithm enum: resolved, `Aes256` plus `Unknown(String)`, read-only (rejected on write). (R1)
+- SSE-B2 on copy: resolved, allowed via `destinationServerSideEncryption` (recommendation). (R10)
+- Clearing a bucket default: resolved, unsupported; omission keeps it. (R3)
 
 ## Areas of concern
 

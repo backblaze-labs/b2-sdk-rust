@@ -22,9 +22,10 @@ as the correct header or JSON field, and rejected locally when combined with an 
 
 ## Affected users and APIs
 - Callers uploading or configuring buckets that need managed-key encryption.
-- `b2_upload_file`, `b2_start_large_file`, `b2_copy_file` (header or body field) and
+- `b2_upload_file` (header `X-Bz-Server-Side-Encryption`), `b2_start_large_file` (body field
+  `serverSideEncryption`), `b2_copy_file` (body field `destinationServerSideEncryption`) and
   `b2_create_bucket` / `b2_update_bucket` (`defaultServerSideEncryption`).
-- Encryption fields on file-info responses.
+- Encryption fields on file-info responses (`serverSideEncryption`).
 
 ## Constraints
 - Omitting encryption does not mean "disable encryption": a bucket or service default can still apply.
@@ -32,5 +33,12 @@ as the correct header or JSON field, and rejected locally when combined with an 
 - Async (tokio + reqwest), Native API `/b2api/v4/`, no new dependencies.
 
 ## Open questions
-- Whether the algorithm is an open enum. Recommended: an extensible `EncryptionAlgorithm` with `Aes256`
-  and an `Unknown(String)` catch-all. Resolved in the spec.
+All resolved; each is restated as a decision in the spec.
+- Open algorithm enum. Resolved: an extensible `EncryptionAlgorithm` with `Aes256` and an `Unknown(String)`
+  catch-all on read; writing `Unknown` is rejected locally (blazer requires `AES256`, `base/base.go`
+  `addServerSideEncryptionHeaders`).
+- Whether `SseB2` is allowed on copy. Resolved: yes, as `destinationServerSideEncryption` in the
+  `b2_copy_file` body. Blazer's `Copy` only exposes SSE-C keys (`b2/copy.go`), so this is a recommendation
+  (blazer silent) that reuses blazer's copy body field names.
+- Clearing a bucket default. Resolved: not supported; omission keeps the default on update, and only
+  SSE-B2/AES256 is accepted as a default (blazer `b2/b2.go` `canBeUsedAsBucketDefault`).

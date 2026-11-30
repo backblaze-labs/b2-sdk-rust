@@ -37,6 +37,16 @@ Sources: Core SDKs page §9 (part size, checksums), Go SDK usage guide "Stream u
 (`Writer.Write`, `ReadFrom`, buffering), wire rules on exact length and large-file checksum. Where the
 research and the Core SDKs page disagree, the Core SDKs page wins.
 
+Verified against blazer: a non-seekable source is copied through a per-chunk buffer so the part SHA-1 and
+exact `Content-Length` are known before the request (`b2/writer.go` `ReadFrom` falls back to `copyContext`, buffers in
+`b2/buffer.go`); only seekable known-size sources stream with `hex_digits_at_end` (`b2/buffer.go:73-95`), so the
+unknown-length path never uses it; a stream of at most `ChunkSize` is a single upload and exactly the chunk size
+is not a large file (`b2/writer.go:63-70`, Go guide); `large_file_sha1` is written only from a caller-supplied
+`Attrs.SHA1` (`b2/writer.go:906-907`), which confirms omitting it for unknown length; a failed part retries from its
+buffer with a new part URL (`b2/writer.go:1076-1115`). Blazer silent, recommendations: the explicit 10,000-part
+failure (R9; blazer has no client-side check, B2 rejects part 10,001) and cancelling on a source error by default
+(blazer cancels only with `WithCancelOnError`, `b2/writer.go:1039`).
+
 ## Requirements
 
 - **R1.** `upload_stream(bucket_id, name, reader, options)` MUST accept an `AsyncRead + Send + Unpin` (or a
@@ -55,8 +65,9 @@ research and the Core SDKs page disagree, the Core SDKs page wins.
   encoding), and the final slab MAY be smaller than the part size. — Verify:
   `stream_part_headers_exact_length_and_sha1` and `stream_final_short_part_allowed`.
 - **R6.** `b2_finish_large_file` MUST receive `partSha1Array` in part order; `large_file_sha1` MUST NOT be
-  written, and the result MUST report the whole-file checksum as unavailable. — Verify:
-  `stream_finish_orders_part_sha1s` and `stream_has_no_large_file_sha1`.
+  written unless the caller supplied the whole-file SHA-1 in the options (then it is sent as given in the start
+  info), and the result MUST report the whole-file checksum as unavailable otherwise. — Verify:
+  `stream_finish_orders_part_sha1s` `stream_has_no_large_file_sha1` and `stream_caller_supplied_sha1_written_to_info`.
 - **R7.** Slab reading MUST be backpressured by the concurrency bound of `large.concurrent_parts`; at most
   `concurrency` slabs plus the one being filled MAY be buffered. — Verify:
   `stream_memory_bounded_by_concurrency` with a counting buffer gauge and a fast reader.
@@ -77,7 +88,7 @@ is full or EOF. The first slab decides the path: a short or exact-length-with-EO
 `files-upload` single-request path (a peek read of one byte distinguishes "exactly one part" from "more
 data"); otherwise a `LargeUpload` job starts and each slab is handed, with its part number and SHA-1, to
 the concurrent engine (`large-concurrent-parts`) after a permit is acquired. A fixed pool of
-`concurrency + 1` buffers provides the memory bound. File info carries no `large_file_sha1`. The slab
+`concurrency + 1` buffers provides the memory bound. File info carries `large_file_sha1` only if the caller supplied it. The slab
 pool and reader live in `src/large/stream.rs`.
 
 ## How each constraint in the intent is met
@@ -92,8 +103,10 @@ pool and reader live in `src/large/stream.rs`.
 
 ## Open questions from the intent
 
-- `large_file_sha1` for unknown length: resolved — omitted in this mode, documented. (R6)
-- File-backed slab buffer: resolved — not in the first version; in-memory only. (R7)
+- `large_file_sha1` for unknown length: resolved, omitted unless the caller supplies the digest (R6). Source:
+  blazer `b2/writer.go:906-907`.
+- File-backed slab buffer: resolved, not in the first version; in-memory only (R7). Blazer ships a file buffer; the
+  deferral is a recommendation.
 
 ## Areas of concern
 

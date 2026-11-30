@@ -28,15 +28,24 @@ degrades to a normal authorize, never to a crash or a stuck client.
 - `foundation/transport-auth` (the store trait and refresh gate this feature relies on).
 
 ## Constraints
-- The file stores the token, `apiUrl`, `downloadUrl` and part sizes only; never the application key or key ID secret.
-- Missing, corrupt, oversized or incomplete data triggers a fresh authorize; real I/O errors are observable.
+- The file stores the application key ID, account ID, token, `apiUrl`, `downloadUrl`, `s3ApiUrl`, part sizes and the
+  allowed buckets/prefix/capabilities only; never the application key secret (blazer `b2/accountinfo.go`
+  `AccountInfo` doc, `base/base.go` `AuthData`).
+- Missing, corrupt, oversized (over 1 MiB) or incomplete data triggers a fresh authorize; real I/O errors,
+  including a loose-permission file or parent directory, are returned, not swallowed (blazer
+  `b2/accountinfo.go` `AuthData`, `b2/backend.go` `authorizeAccount`).
 - Atomic replacement on write; private permissions (0600 file, 0700 directory) on POSIX. Windows mode bits do not
   establish a private ACL; the docs say so.
-- Cached endpoints pass the same host validation as freshly authorized ones before any token is sent.
+- Cached endpoints pass the same endpoint validation as freshly authorized ones before any token is sent
+  (blazer applies its scheme check to restored sessions; the host allowlist is a recommendation, blazer silent).
 - Safe under concurrent clients sharing one path (no torn reads).
 
 ## Open questions
-- Default path helper (a documented `dirs`-style config location) versus caller-supplied path only. Recommended:
-  caller supplies the path, as in Blazer.
-- Whether to bind the cache to the key ID so a different key never adopts another account's session. Recommended:
-  yes, store the (non-secret) key ID and compare.
+All resolved (decision, then source):
+- Default path helper versus caller-supplied path: caller supplies the path; no default location. Source: blazer
+  `b2/accountinfo.go` `NewAccountInfoFile(path)`, whose docs only suggest `os.UserConfigDir()`.
+- Bind the cache to the key ID: yes, and this is blazer behavior, not an addition: a cached session is adopted only
+  when its `ApplicationKeyID` equals the supplied key ID (`b2/backend.go` `usableCachedAuthData`; test
+  `TestAccountInfoDoesNotReuseAnotherKeyID`).
+- File size cap: 1 MiB, matching blazer (`maxAccountInfoFileBytes = 1 << 20`) and `foundation/transport-auth` R8.
+  A tighter 64 KiB cap was considered and rejected because it would contradict that foundation requirement.

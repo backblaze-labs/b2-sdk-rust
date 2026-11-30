@@ -12,7 +12,8 @@ Author: Felipe Fumero, Applied AI. Issue: #19. Status: draft.
 
 ## Problem
 Least-privilege access often spans a few buckets, not one and not all. The v4 `b2_create_key` accepts a
-`bucketIds` list, while the legacy form takes a single `bucketId`. Ambiguity at the edges is dangerous: an
+`bucketIds` list, while the legacy v3 form takes a single `bucketId`; a v4-minted key cannot authorize
+against v3, so one ID stays on v3 (blazer `b2/key.go` `Client.CreateKey`, `base/base.go` `CreateKey`). Ambiguity at the edges is dangerous: an
 empty list could silently mean "all buckets" and hand out an account-wide key. The Go SDK guards this with
 a client-only `BucketIDs` option that rejects empty scopes and empty IDs; the Rust SDK needs the same
 guard.
@@ -24,7 +25,7 @@ sent. Omitting the scope entirely is the only way to get an account-wide key.
 
 ## Affected users and APIs
 - Operators issuing least-privilege keys across several buckets.
-- `b2_create_key` (v4 `bucketIds`; legacy `bucketId`). Base create/list/delete is `keys-crud`.
+- `b2_create_key` (`/b2api/v4/` with `bucketIds` for two or more; `/b2api/v3/` with `bucketId` for one). Base create/list/delete is `keys-crud`.
 
 ## Constraints
 - An explicitly empty scope MUST NOT become an account-wide key.
@@ -34,4 +35,5 @@ sent. Omitting the scope entirely is the only way to get an account-wide key.
 - Unit-testable offline.
 
 ## Open questions
-- Whether duplicates in the ID list are rejected or deduplicated. Resolved in the spec.
+- Whether duplicates in the ID list are rejected or deduplicated. Resolved in the spec: rejected
+  (recommendation; blazer is silent and forwards duplicates unchanged).

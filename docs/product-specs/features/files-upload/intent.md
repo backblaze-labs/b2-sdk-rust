@@ -32,15 +32,19 @@ threshold, verifies integrity with SHA-1, renews the upload URL on retryable fai
 ## Constraints
 - Single request body at most 5 GB; the SDK threshold defaults to the recommended part size from authorize
   (100 MB if unknown) and is never above 5 GB.
-- Exact `Content-Length`; never chunked encoding. A single-pass stream uses `hex_digits_at_end`.
+- Exact `Content-Length`; never chunked encoding. A known-length source read in one pass may use
+  `hex_digits_at_end` (blazer `b2/buffer.go` `nonBuffer`); an unknown-length source cannot be sent here and
+  is handled by `large-unbound-incremental`, which buffers it.
 - File name UTF-8, at most 1,024 bytes, percent-encoded; name plus all file info at most 7,000 bytes
-  (2,048 with SSE-C or Object Lock).
+  (2,048 with SSE-C or Object Lock); at most 10 file info entries (blazer `b2/b2.go:704`, `b2/writer.go:552`).
 - An upload failure never calls `b2_authorize_account`; it fetches a new upload URL.
 - Retry only when the body is replayable.
 - Defaults follow the Core SDKs page §9 (20 tries for uploads, 5 upload-URL attempts, no whole-call timeout).
 
-## Open questions
-- Whether the body type is a trait (`UploadBody`) with `Bytes` and `File` implementations or a closed enum.
-  Recommended: a trait with a `replayable()` accessor. Resolved in the spec.
-- Whether the SDK buffers a non-replayable stream to disk to enable retry. Recommended: no; return a clear
-  non-retryable error. Resolved in the spec.
+## Decisions on open questions
+- Body type: decided, an `UploadBody` trait with `replayable()`, implemented for `Bytes` and `File`. Blazer
+  takes any `io.Reader` and probes seekability at runtime (`b2/writer.go` `ReadFrom`), so the trait is a Rust
+  recommendation (blazer silent on the type). Requirement: spec R7, Design.
+- Buffering a non-replayable stream: decided, `files-upload` never buffers; a non-replayable known-length body
+  gets one attempt and a non-retryable error. Unknown-length streams are buffered in `large-unbound-incremental`,
+  matching blazer's memory buffer (`b2/writer.go` `init`, `newBuffer`). Requirement: spec R7.

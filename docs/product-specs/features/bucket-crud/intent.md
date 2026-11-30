@@ -27,8 +27,10 @@ A `BucketsClient` reached through `Client::buckets()` with `create`, `get` (by n
 - Async-only (tokio); every public future is `Send`. Reuses the `Client` session, retries and error type from `foundation/transport-auth` and `foundation/errors-retries`.
 - On update, `None` keeps the stored value and an explicit empty collection clears it, mirroring the Go SDK; this is not true of every field, so each field's rule is stated in its spec.
 - Bucket names are 6 to 50 characters from letters, digits and hyphens, and cannot start with `b2-`; the service enforces this and the SDK surfaces its error rather than duplicating the rule.
-- A key restricted to one bucket sees only that bucket from `list`; this is service behaviour, not SDK filtering.
+- A restricted key sees only its allowed buckets; the service rejects an unfiltered list from such a key, so the SDK scopes the request to the allowed bucket IDs (blazer `base/base.go:1238-1261`), and does no client-side result filtering.
 
 ## Open questions
-- Whether `get` by name is a `list` with a name filter or a client-side scan. Recommended: `b2_list_buckets` with `bucketName`, resolved in the spec.
-- Whether `ifRevisionIs` is exposed on update in the first version. Recommended: yes, as an optional field.
+All resolved; the decisions are normative in `spec.md`.
+- `get` by name: resolved. `b2_list_buckets` with `bucketName`, then an exact-name match on the result, mirroring `Client.Bucket` (blazer `b2/b2.go:522-541`). Spec R4.
+- `ifRevisionIs` on update: resolved. The wire field is `ifRevisionIs` (blazer `internal/b2types/b2types.go:177`); it is an optional argument in the first version, and a service 409 `conflict` is the update-conflict error (blazer `b2/baseline.go:525-530`, `x/b2sim/sim.go:400-402`). Spec R7.
+- Whether `create` reports `existed`: resolved. Yes, as an additive return; recommendation (blazer silent). Spec R2.

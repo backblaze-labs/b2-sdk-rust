@@ -26,9 +26,10 @@ A typed `ReplicationConfiguration` accepted by `BucketCreate` and `BucketUpdate`
 ## Constraints
 - Unit-testable offline through the injected `HttpTransport` mock; no live account needed for the default suite.
 - Async-only (tokio); every public future is `Send`. Reuses the `Client` session, retries and error type from `foundation/transport-auth` and `foundation/errors-retries`.
-- Rule fields follow v4: `replicationRuleName`, `destinationBucketId`, `fileNamePrefix`, `includeExistingFiles`, `isEnabled`, `priority`; `sourceApplicationKeyId` and `sourceToDestinationKeyMapping` for the keys.
-- Reading the existing configuration needs `listBuckets` and `readBucketReplications`; writing needs `writeBuckets` and `writeBucketReplications`.
+- Rule fields follow v4 (blazer `internal/b2types/b2types.go:597-613`): `replicationRuleName`, `destinationBucketId`, `fileNamePrefix`, `includeExistingFiles`, `isEnabled`, `priority`; `sourceApplicationKeyId` and `sourceToDestinationKeyMapping` for the keys.
+- Reading the existing configuration needs `listBuckets` and `readBucketReplications`; writing needs `writeBuckets` and `writeBucketReplications` (blazer `b2/replication.go:92,120-122`, `b2/b2.go:349-351`). B2 also requires a verified email and payment history before a first replication configuration (`b2/b2.go:352`).
 - Not available through the Terraform provider; this SDK is the programmatic path.
 
 ## Open questions
-- How a partial update (source side only) preserves the destination side. Recommended: read the current configuration, merge the untouched side, and fail with a typed error if the read is not permitted; resolved in the spec.
+All resolved; decisions are normative in `spec.md`.
+- How a partial update (source side only, or destination side only) preserves the other side: resolved. As in blazer (`b2/baseline.go:336-368`), the unsupplied role is carried over from the bucket's last-read configuration; supplying both roles replaces both with no merge; `None` on update leaves replication untouched even if unreadable. The Rust update re-reads the bucket via `get` first (recommendation, blazer silent: blazer merges from the handle's cached state) and fails with a typed `ReplicationUnreadable` error, sending nothing, if the read comes back with `isClientAuthorizedToRead: false` (blazer `b2/baseline.go:433-436`, `docs/b2-contracts.md:61-63`). Spec R6, R7.

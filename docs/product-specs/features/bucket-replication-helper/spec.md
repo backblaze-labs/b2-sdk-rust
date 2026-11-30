@@ -13,39 +13,42 @@ From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `bucket.replication_helper`.
 
 ## What it does
-Reads both buckets' current configurations, adds or replaces one source rule (matched by rule name) and one destination key mapping, preserves every other rule and mapping, updates the destination bucket first and the source bucket second, and returns the resulting configuration. `replication_status` returns the source bucket's rules, including disabled ones.
+Reads both buckets' current configurations, adds one source rule and one destination key mapping (rules matched by name), preserves every other rule and mapping, updates the destination bucket first and the source bucket second, and is idempotent: an identical enabled rule and mapping already in place cause no update, and a rule present with a missing mapping causes a destination-only repair (blazer `b2/replication.go:194-208`). It returns the resulting configuration, a recommendation (blazer silent: `SetupReplication` returns only an error). `replication_status` returns the source bucket's rules, including disabled ones.
 
 ## What it does not do
 Does not create application keys or validate their permissions or that they belong to the right accounts. Does not scan objects or report live per-file replication progress. Does not rotate or remove keys and does not delete rules. Does not make the two updates atomic. Does not support more than two source rules.
 
 ## Limits & caveats
-The source and destination must be distinct buckets. A source holds at most two rules, so adding a third is rejected locally. The two updates are non-atomic and ordered destination-first, so a failure of the second leaves the destination changed. Both configurations must be readable or the helper errors rather than guessing. An empty configuration is never sent (see `bucket-replication-config`).
+The source and destination must be distinct buckets. A source holds at most two rules, so adding a third is rejected locally. The two updates are non-atomic and ordered destination-first, so a failure of the second leaves the destination changed. Both configurations must be readable or the helper errors rather than guessing (blazer `b2/replication.go:178-180`). Priority is 1 through 2147483647; the first rule defaults to 128, later rules to five above the highest existing priority, capped at 2147483647 (`b2/replication.go:20-27,238-253`). An empty configuration is never sent (see `bucket-replication-config`).
 
 Sources: Core SDKs page §9 (defaults); the Blazer usage guide ("Work with buckets" and the matching
 reference rows); the B2 Native API v4 bucket endpoints. Where the usage guide and the Core SDKs page
-disagree, the Core SDKs page wins.
+disagree, the Core SDKs page wins. Wire shapes and behavior were verified against blazer
+(`internal/b2types/b2types.go`, `b2/baseline.go`, `b2/replication.go`, `docs/b2-contracts.md`; path:line cited per
+requirement); anything blazer does not define is labeled "recommendation (blazer silent)".
 
 ## Requirements
 
 - **R1.** `setup_replication(source, destination, source_key_id, destination_key_id, options)` MUST read both buckets' current configurations before writing anything — Verify: mock transport records call order and the test asserts both list reads precede any update.
-- **R2.** The helper MUST add the new rule to the source's existing rules and MUST preserve every other rule unchanged; a rule with the same name MUST be replaced, not duplicated — Verify: test with two existing rules asserts the sent set has the other rule intact and one entry for the replaced name.
-- **R3.** The helper MUST add the `sourceKeyId -> destinationKeyId` entry to the destination's existing `sourceToDestinationKeyMapping` and MUST preserve the other entries — Verify: test asserts all prior mapping entries remain in the update body.
+- **R2.** The helper MUST add the new rule to the source's existing rules and MUST preserve every other rule unchanged. If a rule with the same name already exists with identical destination, prefix, include-existing and priority (when given) and is enabled, the helper MUST NOT add a duplicate and MUST NOT update the source; if the same-name rule differs in any option or is disabled, it MUST fail with `InvalidConfig` and send nothing (blazer `b2/replication.go:194-208`) — Verify: test with two existing rules asserts the other rule is intact; an identical-rule case asserts no source update; a differing same-name case asserts `InvalidConfig` and zero updates.
+- **R3.** The helper MUST add the `sourceKeyId -> destinationKeyId` entry to the destination's existing `sourceToDestinationKeyMapping` and MUST preserve the other entries. If the destination already maps that source key to a different destination key, or the source already uses a different `sourceApplicationKeyId`, it MUST fail with `InvalidConfig` and send nothing (blazer `b2/replication.go:181-192`); the source key ID is set only when the source has none (`:265-267`) — Verify: test asserts all prior mapping entries remain in the update body and that both conflict cases send zero updates.
 - **R4.** The helper MUST update the destination bucket before the source bucket — Verify: call-order assertion on the two `b2_update_bucket` requests.
-- **R5.** If the source update fails after the destination update succeeded, the helper MUST return an error that identifies the partial state and MUST NOT silently retry the destination or roll back — Verify: mock fails the second update and the test asserts the error variant names the destination as already updated and the call count is two.
-- **R6.** Source and destination bucket IDs MUST differ and the source MUST end with at most two rules; violations MUST fail locally with `InvalidConfig` — Verify: test with equal IDs and with a third rule asserts `InvalidConfig` and zero updates.
-- **R7.** Rule options MUST map to `replicationRuleName`, `priority`, `fileNamePrefix` and `includeExistingFiles`, and a default rule name MUST be generated deterministically if none is given — Verify: unit test on the option-to-rule mapping and the default name.
-- **R8.** `replication_status(bucket)` MUST return all configured rules including `isEnabled: false`, and MUST return an error if the configuration cannot be read — Verify: fixture with a disabled rule and a mock `unauthorized` read.
+- **R5.** If the source update fails after the destination update succeeded, the helper MUST return an error that identifies the partial state, states that retrying with the same key IDs and options completes setup, and MUST NOT silently retry the destination or roll back (blazer `b2/replication.go:140-142,226-229`) — Verify: mock fails the second update and the test asserts the error variant names the destination as already updated and the call count is two; a retry against the resulting state asserts the source is updated and the run succeeds.
+- **R6.** Source and destination bucket IDs MUST differ, both key IDs MUST be non-empty, a priority outside 1 through 2147483647 MUST be rejected, and the source MUST end with at most two rules; adding a rule to a source that already has two MUST fail; all fail locally with `InvalidConfig` (blazer `b2/replication.go:20-27,143-165,208-210`) — Verify: tests with equal IDs, an empty key ID, priority 0 and 2147483648, and a third rule assert `InvalidConfig` and zero updates.
+- **R7.** Rule options MUST map to `replicationRuleName`, `priority`, `fileNamePrefix` and `includeExistingFiles`; the new rule is `isEnabled: true`; the default rule name is `replicate-<destinationBucketId>-<first 4 bytes of SHA-1(fileNamePrefix) as 8 lowercase hex chars>` (blazer `b2/replication.go:233-236`); the default priority is 128 for the first rule and otherwise five above the highest existing priority, capped at 2147483647 (`:238-253`) — Verify: unit test on the option-to-rule mapping, the default name for an empty prefix (`replicate-<id>-da39a3ee`) and the priority defaults.
+- **R8.** `replication_status(bucket)` MUST return all configured source rules including `isEnabled: false`, an empty list when no configuration exists, and an error if the configuration is hidden or cannot be read (blazer `b2/replication.go:93-116`); it needs `listBuckets` and `readBucketReplications` — Verify: fixture with a disabled rule, a hidden-envelope fixture and a mock `unauthorized` read.
 - **R9.** The helper MUST NOT call `b2_create_key` or any key endpoint — Verify: transport mock panics on any `b2_*_key` call and the test passes.
+- **R10.** The helper MUST read both buckets through `b2_list_buckets` (`get`) and MUST rely on the replication-config merge and envelope rules in `bucket-replication-config` R6-R8 — Verify: covered by those requirements' tests plus R1 above.
 
 ## Design
 
-`src/buckets/replication_helper.rs` provides `setup_replication` and `replication_status` as `async fn`s taking two `Bucket` handles (each backed by its own `Client`, so cross-account works). The merge is a pure function over `ReplicationConfiguration` values from `bucket-replication-config` and is the main unit-test target; the async part only reads, calls the pure merge, and writes. Sequential awaits enforce the destination-first order; there is no concurrency between the two updates.
+`src/buckets/replication_helper.rs` provides `setup_replication` and `replication_status` as `async fn`s taking two `Bucket` handles (each backed by its own `Client`, so cross-account works). The merge is a pure function over `ReplicationConfiguration` values from `bucket-replication-config` and is the main unit-test target (names, priority and conflict rules mirror blazer `b2/replication.go`); the async part only reads, calls the pure merge, and writes. Sequential awaits enforce the destination-first order; there is no concurrency between the two updates.
 
 ## How each constraint in the intent is met
 
 | Constraint | Met by |
 | --- | --- |
-| Offline unit-testable | R1-R9 via the mock transport and a pure merge function |
+| Offline unit-testable | R1-R10 via the mock transport and a pure merge function |
 | Async, shared session | `bucket-crud` executor path per client |
 | No key provisioning | R9 |
 | Settings not discarded | R2, R3 |
@@ -53,7 +56,7 @@ disagree, the Core SDKs page wins.
 
 ## Open questions from the intent
 
-- Partial-failure policy: resolved, report and do not roll back. (R5)
+- Partial-failure policy: decided, report and do not roll back; setup is idempotent so retry completes it. (R2, R5)
 
 ## Areas of concern
 

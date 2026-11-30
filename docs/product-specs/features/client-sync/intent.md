@@ -25,13 +25,22 @@ result listing uploaded, skipped and failed paths. A dry run reports the plan wi
 - Composes `files-list` and `files-upload` (and `large-multipart` above the threshold); no new B2 endpoint.
 
 ## Constraints
+Parity target: blazer `b2/sync/sync.go` (`Sync`, `CompareMode`, `shouldTransfer`, `Result`), `b2/sync/open_*.go`
+(platform guard) and `docs/b2-contracts.md` ("File info written by SDKs").
 - Build is deferred; the spec is written now so the API is designed with the rest of the client.
 - One-way only: the local file replaces the destination when the comparison says it differs, even if the
-  destination is newer. Cloud-only files are never deleted.
-- No resume of interrupted multipart uploads.
+  destination is newer. There is no skip-newer or replace-newer mode. Cloud-only files are never deleted.
+- No resume of interrupted multipart uploads (blazer resumes only if the client's default writer options enable it).
 - Failures are reported per file; a failure is never reported as a skip.
-- Does not follow symlinks below the root (a symlinked root is followed).
+- Does not follow symlinks below the root (a symlinked root is resolved and followed).
+- Supported on Linux, macOS and Windows; any other target returns an `Unsupported` error before touching the
+  filesystem or the network.
 
 ## Open questions
-- Default comparison mode. Recommended: mod-time at millisecond resolution, matching Go.
-- Whether to include an opt-in delete in a later version. Recommended: out of scope here.
+All resolved (decision, then source):
+- Default comparison mode: mod-time at millisecond resolution; equal millisecond times are "same" even if sizes
+  differ. Source: blazer `b2/sync/sync.go` `CompareModTime` ("default"), `shouldTransfer` (`UnixMilli` equality).
+- Opt-in delete in a later version: out of scope for this feature and not planned here. Source: blazer `Sync`
+  package doc ("does not delete cloud-only files").
+- Whether a sync option may be given twice: a different second value for the comparison mode or the concurrency is
+  a configuration error, as in blazer (`WithCompare`, `WithConcurrency`: "conflicting ... options").

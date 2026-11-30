@@ -20,7 +20,7 @@ an equivalent with the same contract.
 ## Proposed outcome
 A `resume` option on the large-file upload. When set, the SDK looks for an unfinished large file with the
 same name, lists its parts with `b2_list_parts`, reuses the parts whose number, size and SHA-1 match the
-current layout and source, uploads only the missing or mismatching parts, and finishes. Resumed progress
+current layout and source, uploads only the missing parts (a mismatching listed part fails the resume), and finishes. Resumed progress
 credits the previously completed parts.
 
 ## Affected users and APIs
@@ -34,12 +34,16 @@ credits the previously completed parts.
 - SSE-C resume needs the original key and the same stable, non-empty caller key ID; never the secret or a
   key-derived fingerprint as the ID.
 - Applies to the large-file path only, not single-request uploads.
-- Not a changed-source reconciler: a source that changed since the original upload is not supported.
+- Not a changed-source reconciler: a source that changed since the original upload is not supported; a listed part
+  whose SHA-1 differs from the source fails the resume (blazer `b2/writer.go:243-247`).
 - Explicit retention and legal-hold options must match the unfinished upload; omitted lock options
   preserve its settings. Encryption mode and algorithm must match.
 
-## Open questions
-- Behavior when several unfinished uploads share the name. Recommended: pick the newest compatible one,
-  documented; do not cancel the others. Resolved in the spec.
-- Whether a local SHA-1 mismatch of a listed part forces re-upload or an error. Recommended: re-upload that
-  part. Resolved in the spec.
+## Decisions on open questions
+- Several unfinished uploads with the same name: decided, refuse. The SDK fails with `InvalidConfig` naming the
+  file IDs and asks the caller to cancel the extras; it picks none and cancels none. Corrected from the earlier
+  "newest compatible" draft to match blazer (`b2/writer.go:466-475`, doc at `:49-50`). Requirement: spec R3.
+- A listed part whose SHA-1 or length differs from the source: decided, fail, do not re-upload. The error is
+  `ChecksumMismatch` (non-retryable, `foundation/errors-retries` R1, R3). Corrected from the earlier "re-upload"
+  draft to match blazer ("resumable upload was requested, but chunks don't match", `b2/writer.go:243-247`).
+  Requirement: spec R5.

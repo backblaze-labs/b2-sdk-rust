@@ -13,62 +13,92 @@ From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `files.server_side_copy`.
 
 ## What it does
-Copies a source file version (optionally an inclusive byte range) to a new file name, in the receiver's bucket
-or a chosen destination bucket of the same account, through `b2_copy_file`. Metadata is copied from the source
-by default or replaced from caller values. SSE-C source keys and destination re-keying are supported. It also
-exposes the `b2_copy_part` primitive used to fill a large-file part.
+Copies a source file version (optionally an inclusive byte range) to a new file name in a chosen destination
+bucket of the same account, through `b2_copy_file`. Metadata is copied from the source by default or replaced
+from caller values. SSE-C source keys and destination re-keying are supported. It also exposes the
+`b2_copy_part` primitive used to fill a large-file part.
 
 ## What it does not do
 No copy across accounts, no copy of outputs of 5 GB or more (use `large-compose-mixed`), no per-copy Object
-Lock parameters, no automatic deduplication of lost-response retries, no listing or lookup of sources.
+Lock parameters, no SSE-C on `b2_copy_part`, no automatic deduplication of lost-response retries, no listing or
+lookup of sources.
 
 ## Limits & caveats
-Single-copy output is under 5 GB; B2 enforces it and the SDK maps the error. A lost response followed by a
-retry can leave an additional version. When metadata is replaced the caller supplies the content type and the
-complete info map; unspecified keys are not merged. For an SSE-C source with a re-key, the destination
-caller-supplied key ID replaces the source ID in metadata, or is removed when the destination key has no ID.
-The SSE-C re-key path is reference-only in the Go draft; here it is specified and must be verified against
-a live account before release.
+Single-copy output is under 5 GB; B2 enforces it with `source_too_large` and the SDK maps the error. A lost
+response followed by a retry can leave an additional version. When metadata is replaced the caller supplies the
+content type and the complete info map; unspecified keys are not merged. Supplying a content type or info with
+the copy directive is rejected locally (blazer `b2/copy.go` `validate`). When a destination SSE-C key is given
+(with `COPY` metadata) the SDK first reads the source's metadata and switches to `REPLACE` unless the source's
+`sse_c_key_id` already equals the destination's key ID; the destination key ID replaces the source ID, or the ID
+is removed when the destination key has none.
 
-Sources: Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in the fact sheet.
+Sources: blazer `b2/copy.go` (`Copy`, `CopyWithMetadata`, `validate`, `prepareCopySSECMetadata`,
+`copyInfoWithSSECKeyID`), `base/base.go` (`CopyFileWithSSEC`, `CopyPart`), `internal/b2types/b2types.go`
+(`CopyFileRequest`, `CopyPartRequest`, `ServerSideEncryption`), `docs/b2-contracts.md` "SSE-C keys and
+identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in the fact sheet.
 
 ## Requirements
 
-- **R1.** `copy` MUST call `b2_copy_file` with `sourceFileId`, `fileName` and `destinationBucketId`, where the
-  destination defaults to the receiver bucket and an explicit destination bucket overrides it; passing a
-  null/empty destination bucket explicitly MUST be rejected with `InvalidConfig`. — Verify:
-  `copy_default_and_explicit_destination` and `copy_empty_destination_rejected`.
-- **R2.** The destination file name MUST be validated as UTF-8 and at most 1,024 bytes; an invalid name MUST be
-  rejected locally. — Verify: `copy_name_validation`.
-- **R3.** A range option MUST send `range` as `bytes=a-b` (inclusive); malformed ranges MUST be rejected
-  locally. — Verify: `copy_range_inclusive_and_malformed`.
-- **R4.** The default `metadataDirective` MUST be `COPY` and send no content type or info; `ReplaceMetadata`
-  MUST send `REPLACE` with a required content type and the complete info map, and MUST reject replace without a
-  content type. — Verify: `copy_metadata_directive_copy_vs_replace` and `replace_requires_content_type`.
-- **R5.** Replacement info keys and values MUST be bounded: name plus all info at most 7,000 bytes (2,048 for
-  SSE-C or Object Lock). — Verify: `replace_info_size_limits`.
-- **R6.** For an SSE-C source, the SDK MUST send `sourceServerSideEncryption` (algorithm AES256, base64 key,
-  base64 key MD5); to re-key, it MUST also send `destinationServerSideEncryption`. Keys MUST be 32 bytes and
-  validated locally. — Verify: `copy_sse_c_source_and_rekey_bodies` and `copy_sse_c_wrong_key_length`.
-- **R7.** SSE-C keys MUST use the redacting wrapper and MUST NOT appear in `Debug`, `Display`, errors or
-  tracing. — Verify: `copy_sse_c_canary_not_leaked` asserting substring count 0.
+- **R1.** `copy` MUST call `b2_copy_file` with JSON `sourceFileId`, `fileName` and `destinationBucketId`, always
+  sending the destination bucket ID (B2 would otherwise copy into the source file's bucket); a null or empty
+  destination bucket MUST be rejected with `InvalidConfig` before any request. — Verify:
+  `copy_always_sends_destination_bucket` and `copy_empty_destination_rejected`.
+- **R2.** The destination file name MUST be validated as non-empty UTF-8 and at most 1,024 bytes; an invalid
+  name MUST be rejected locally. (Recommendation: blazer sends the name unchecked and lets B2 reject; the
+  limit comes from the fact-sheet file-name rule.) — Verify: `copy_name_validation`.
+- **R3.** A range option MUST send `range` as `bytes=a-b` (inclusive) from a typed byte range; a range with
+  `a > b` or an unparsable value MUST be rejected locally. (Recommendation for `copy_file`: blazer validates the
+  range only in Compose via `parseComposeRange`, and sends `CopyRange` as given.) — Verify:
+  `copy_range_inclusive_and_malformed`.
+- **R4.** The default `metadataDirective` MUST be `COPY` and send neither `contentType` nor `fileInfo`;
+  supplying a content type or info with `COPY` MUST be rejected with `InvalidConfig` before any request.
+  `Replace` MUST send `metadataDirective: REPLACE`, `contentType` (required, non-empty) and `fileInfo` (the
+  complete map, `{}` when empty), and MUST reject replace without a content type. An unknown directive is
+  `InvalidConfig`. — Verify: `copy_metadata_directive_copy_vs_replace`, `copy_with_copy_and_info_rejected`,
+  `replace_requires_content_type`, `replace_empty_info_sends_empty_object`.
+- **R5.** Replacement info is sent as given; name plus all info limits (7,000 bytes, 2,048 with SSE-C or Object
+  Lock) are enforced by the service, not locally, and its 400 is surfaced as `ErrorKind::Api` (blazer sets no
+  local limit; `ComposeWithAttrs` doc: "The server enforces file-info size limits"). — Verify:
+  `replace_info_oversize_surfaces_server_error`.
+- **R6.** For an SSE-C source the SDK MUST send `sourceServerSideEncryption` as the JSON object
+  `{ "mode": "SSE-C", "algorithm": "AES256", "customerKey": <base64 key>, "customerKeyMd5": <base64 key MD5> }`;
+  an SSE-C destination key MUST be sent the same way as `destinationServerSideEncryption`. Keys MUST be exactly
+  32 bytes (enforced by the `SseCKey` constructor; a nil or zero-value key is an error, not "no option"). When
+  a destination SSE-C key is supplied: with `Replace`, the info sent MUST have `sse_c_key_id` set to the
+  destination key ID (or removed when it has none); with `COPY`, the SDK MUST call `b2_get_file_info` for the
+  source, keep `COPY` only if the source `sse_c_key_id` already equals the destination ID, and otherwise MUST
+  switch to `REPLACE` with the source content type (an empty source content type is an error) and the source
+  info with `sse_c_key_id` swapped or removed (blazer `prepareCopySSECMetadata`, `copyInfoWithSSECKeyID`). —
+  Verify: `copy_sse_c_source_and_rekey_bodies`, `copy_sse_c_wrong_key_length`,
+  `copy_rekey_swaps_key_id_via_replace`, `copy_rekey_same_id_keeps_copy`,
+  `copy_rekey_empty_source_content_type_errors`; plus one `#[ignore]`d live test of re-key against a real
+  account (not a build blocker).
+- **R7.** SSE-C keys and their MD5 MUST use the redacting wrapper and MUST NOT appear in `Debug`, `Display`,
+  errors or tracing, including request-body logging. — Verify: `copy_sse_c_canary_not_leaked` asserting
+  substring count 0.
 - **R8.** `b2_copy_part` MUST be exposed as a primitive taking `sourceFileId`, `largeFileId`, `partNumber` and
-  an optional inclusive range, returning the part SHA-1; part numbers outside 1..=10,000 MUST be rejected. —
-  Verify: `copy_part_body_and_part_number_bounds`.
-- **R9.** A service error for an output of 5 GB or more MUST map to a typed error whose message points to
-  `large-compose-mixed`; no local pre-check is required. — Verify: `copy_too_large_maps_to_typed_error`.
-- **R10.** A 401 `expired_auth_token` MUST refresh once; a 404 source MUST map to `NotFound`; the copy MUST
-  retry only on retryable codes, and the docs MUST state that retried copies can leave another version. —
-  Verify: `copy_refreshes_once_on_401`, `copy_source_404_not_found`, `copy_retry_only_retryable`.
+  an optional inclusive range, with no SSE-C argument in v1, returning the part's `fileId`, `partNumber`,
+  `contentLength` and `contentSha1`; part numbers outside 1..=10,000 MUST be rejected locally (recommendation:
+  blazer does not check), and a response with a different `fileId` or `partNumber`, a non-positive or
+  over-5,000,000,000 `contentLength`, or an empty `contentSha1` MUST be an error (blazer `base/base.go`
+  `CopyPart`). — Verify: `copy_part_body_and_part_number_bounds` and `copy_part_inconsistent_response_errors`.
+- **R9.** A service error with `b2_code() == "source_too_large"` MUST surface as `ErrorKind::Api` whose message
+  is extended with a pointer to `large-compose-mixed` and the note that a range can select a smaller part; no
+  local pre-check exists (blazer `Copy` doc). — Verify: `copy_too_large_maps_to_typed_error`.
+- **R10.** A 401 `expired_auth_token` MUST refresh once; a 404 source MUST surface as `ErrorKind::Api` with
+  `status() == 404`; the copy MUST be retried only on retryable codes as an ordinary API call (5 tries), and
+  the docs MUST state that retried copies can leave another version. — Verify:
+  `copy_refreshes_once_on_401`, `copy_source_404_not_found`, `copy_retry_only_retryable`.
 
 ## Design
 
 `copy_file` and `copy_part` are two request builders over one `CopyOptions` struct (`range`, metadata
-directive, source and destination `SseCKey`). The SSE-C types and header/body derivation live with `enc-sse-c`.
-The metadata directive is an enum with `Copy` and `Replace { content_type, info }`, so the invalid combination
-(replace without a content type) is unrepresentable at the call site and validated at the boundary for
-deserialized input. Responses deserialize into the `core-types` file model. Retries use
-`foundation/errors-retries`.
+directive, source and destination `SseCKey`; `copy_part` ignores the metadata and SSE fields by construction).
+The SSE-C types and body derivation live with `enc-sse-c`. The metadata directive is an enum with `Copy` and
+`Replace { content_type, info }`, so replace without a content type is unrepresentable at the call site and
+validated at the boundary for deserialized input; `Copy` carries no content type or info. The re-key path is a
+pure function `prepare_rekey(source_info, dest_key_id) -> (directive, content_type, info)` tested without I/O.
+Responses deserialize into the `core-types` file model. Retries use `foundation/errors-retries`.
 
 ## How each constraint in the intent is met
 
@@ -82,11 +112,17 @@ deserialized input. Responses deserialize into the `core-types` file model. Retr
 
 ## Open questions from the intent
 
-- 5 GB pre-check: resolved — no local check, typed mapping only. (R9)
+All resolved (see the intent for sources):
+
+- 5 GB pre-check: none locally; `source_too_large` mapped with a hint. (R9)
+- Local validation scope: name and range locally; info size by the service. (R2, R3, R5)
+- SSE-C re-key key-ID handling: as blazer, with one source `b2_get_file_info`. (R6)
 
 ## Areas of concern
 
 1. Replace-metadata semantics are easy to misuse (omitted info keys are dropped, not merged). Owner: Applied AI.
    Covered by R4.
-2. SSE-C re-keying is untested against a live account in this draft. Owner: Applied AI / QA; a live check is a
-   release gate.
+2. SSE-C re-keying is not exercised against a live account in the offline suite. Owner: Applied AI / QA.
+   Covered by R6 (offline body tests plus the `#[ignore]`d live test).
+3. The extra `b2_get_file_info` on a re-key copy adds a call and a possible race with a changing source. Owner:
+   Applied AI. Covered by R6.

@@ -32,15 +32,18 @@ Concurrency is added by `large.concurrent_parts`; this capability defines correc
 
 ## Constraints
 - Large file 5 MB to 10 TB; 2 to 10,000 parts with no gaps; each part 5 MB to 5 GB except the last.
-- Part size defaults to the recommended part size from authorize (100 MB if unknown); minimum 5 MB.
+- Part size defaults to the recommended part size from authorize (100 MB if unknown; blazer's fixed default is
+  1e8, `b2/writer.go:276`); minimum 5 MB (`absoluteMinimumPartSize`, 5,000,000 bytes on B2).
 - `contentSha1` of a large file is `none`; the whole-file SHA-1 is stored as `large_file_sha1` in file info.
 - Every part is sent with its SHA-1 and an exact `Content-Length`; no chunked encoding.
 - Part failures renew the part upload URL; they never call `b2_authorize_account`.
 - A failed or cancelled upload must be cancelled so no orphan parts remain.
 
-## Open questions
-- Whether to compute the whole-file SHA-1 in a first pass (seekable sources) or incrementally while
-  uploading and write it at start. Recommended: for a seekable source, one pass before start; otherwise
-  see `large.unbound_incremental`. Resolved in the spec.
-- Whether `b2_finish_large_file` timeout reconciliation lives here or in errors-retries. Recommended: the
-  rule lives in errors-retries; this spec requires the behavior.
+## Decisions on open questions
+- Whole-file SHA-1 timing: decided, for a seekable source hash once before `b2_start_large_file` and send
+  `large_file_sha1` in the start `fileInfo`; unknown-length sources omit it (`large-unbound-incremental`).
+  Blazer takes `large_file_sha1` from the caller's `Attrs.SHA1` and writes it into start info
+  (`b2/writer.go:906-907`); it never computes it, so the first-pass hash is a Rust recommendation. Requirement: spec R8.
+- Finish timeout reconciliation: decided, the rule lives in `foundation/errors-retries` and this spec requires
+  the behavior. Blazer is silent on it (no `b2_get_file_info` call in `b2/writer.go` finish path, `:879`); the
+  source is the Core SDKs page. Requirement: spec R9.

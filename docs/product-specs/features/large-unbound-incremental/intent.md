@@ -35,11 +35,14 @@ with the ordered part SHA-1s. Peak memory is bounded by the part size and the co
 - EOF on the first read with fewer bytes than the part size means a single upload.
 - Exactly one part-size of bytes (EOF at the boundary) is a single upload, not a one-part large file.
 - Same limits as `large.multipart`: at most 10,000 parts, non-final parts at least 5 MB.
-- Memory is part size times in-flight slabs; an optional file-backed buffer trades RAM for disk.
+- Memory is part size times in-flight slabs; a file-backed buffer (blazer `UseFileBuffer`, `b2/writer.go`) trades
+  RAM for disk and is deferred.
 
-## Open questions
-- Whether `large_file_sha1` can be written when the length is unknown. B2 takes file info at start, before
-  the digest is known. Recommended: omit `large_file_sha1` in this mode and say so; per-part SHA-1s are
-  verified by B2. Resolved in the spec.
-- Whether to ship the file-backed slab buffer in the first version. Recommended: in-memory only, with the
-  disk option as a later option. Resolved in the spec.
+## Decisions on open questions
+- `large_file_sha1` for an unknown length: decided, omit it unless the caller supplies the digest up front in
+  the options, in which case it is written into the start info as given (blazer writes `large_file_sha1` only from
+  the caller's `Attrs.SHA1`, `b2/writer.go:906-907`; blazer never computes it). Per-part SHA-1s are verified by B2.
+  Requirement: spec R6.
+- File-backed slab buffer in the first version: decided, no; in-memory only. Blazer supports both a memory buffer
+  and `UseFileBuffer` with `FileBufferDir` (`b2/writer.go` `init`); the disk option is a deferred follow-up, a
+  recommendation (blazer ships both). Requirement: spec R7.

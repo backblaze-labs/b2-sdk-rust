@@ -13,8 +13,10 @@ Author: Felipe Fumero, Applied AI. Issue: #19. Status: draft.
 ## Problem
 Permanent removal in B2 is per version: `b2_delete_file_version` takes a file name and file ID and
 destroys exactly that version. Under Object Lock a governance-retained version refuses deletion unless the
-caller asks for a bypass and the key holds the `bypassGovernance` capability, while compliance retention
-and legal hold cannot be bypassed at all. Callers need a single delete that makes the intent explicit and
+caller asks for a bypass and the key holds the `bypassGovernance` capability (blazer `docs/delete-options.md`:
+live B2 returned `401/access_denied` without the bypass and succeeded with it), while compliance retention
+cannot be bypassed and legal hold is documented by B2 as not bypassable (compliance enforcement is
+unverified live in blazer by policy). Callers need a single delete that makes the intent explicit and
 surfaces the lock refusal clearly. The Go SDK has `Object.Delete` with `b2.BypassGovernance()`.
 
 ## Proposed outcome
@@ -24,7 +26,7 @@ refusal is returned as a distinct, classified error.
 
 ## Affected users and APIs
 - Callers doing permanent cleanup or retention-aware deletion.
-- `b2_delete_file_version` under `/b2api/v4/`.
+- `b2_delete_file_version` under `/b2api/v4/` (blazer `base.File.DeleteFileVersion`).
 - Siblings: `files-hide` (non-destructive removal), `files-list` (enumerate versions), and
   `lock-bypass-governance` (the bypass capability and its rules).
 
@@ -36,5 +38,7 @@ refusal is returned as a distinct, classified error.
 - Unit-testable offline.
 
 ## Open questions
-- Whether to accept a typed file handle or a name plus ID pair. Resolved in the spec.
-- Whether deleting an already-deleted version is success or error. Resolved in the spec.
+- Whether to accept a typed file handle or a name plus ID pair. Resolved in the spec: a `FileName` plus
+  `FileId` pair (blazer sends both, `b2types.DeleteFileVersionRequest`).
+- Whether deleting an already-deleted version is success or error. Resolved in the spec: classified
+  not-found error (recommendation, blazer silent).

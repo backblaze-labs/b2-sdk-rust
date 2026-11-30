@@ -13,7 +13,7 @@ From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `bucket.lifecycle`.
 
 ## What it does
-Serializes a list of `LifecycleRule` into `lifecycleRules` on create and update, parses them from list/get, and keeps or clears them per the `bucket-crud` rule. It validates each rule locally: a rule must set at least one day count, and day counts must be positive.
+Serializes a list of `LifecycleRule` into `lifecycleRules` on create and update, parses them from list/get, and keeps or clears them per the `bucket-crud` rule. It validates each rule locally: a rule must set at least one day count, and day counts must be positive (recommendation, blazer silent: blazer performs no local lifecycle validation and the service rejects these rules).
 
 ## What it does not do
 No evaluation of when a rule fires and no preview of which files it will delete; no per-file expiry; no Object Lock interaction (`bucket-default-lock` and the lock capabilities govern retention, and locked versions are not removed by a rule before retention ends). No helper that edits one rule in place.
@@ -23,18 +23,20 @@ A lifecycle rule deletes data irreversibly and the SDK cannot undo it, so an emp
 
 Sources: Core SDKs page §9 (defaults); the Blazer usage guide ("Work with buckets" and the matching
 reference rows); the B2 Native API v4 bucket endpoints. Where the usage guide and the Core SDKs page
-disagree, the Core SDKs page wins.
+disagree, the Core SDKs page wins. Wire shapes were verified against blazer `internal/b2types/b2types.go`
+(path:line cited per requirement); anything blazer does not define is labeled "recommendation (blazer silent)".
 
 ## Requirements
 
-- **R1.** `LifecycleRule` MUST serialize to `fileNamePrefix`, `daysFromUploadingToHiding`, `daysFromHidingToDeleting` and `daysFromStartingToCancelingUnfinishedLargeFiles`, with unused day counts serialized as `null` — Verify: serde round-trip test against a verbatim v4 `lifecycleRules` fixture including `null` counts.
+- **R1.** `LifecycleRule` MUST serialize `fileNamePrefix` always, and `daysFromUploadingToHiding`, `daysFromHidingToDeleting` and `daysFromStartingToCancelingUnfinishedLargeFiles` only when set; an unset count is omitted from the request, not sent as `null` (blazer `internal/b2types/b2types.go:80-84`, counts are `omitempty`, prefix is not) — Verify: serde round-trip test against a verbatim v4 `lifecycleRules` fixture, asserting unset counts are absent in the serialized output and `null` counts in responses are accepted (R6).
 - **R2.** `BucketCreate::lifecycle_rules` MUST send `lifecycleRules` on `b2_create_bucket` — Verify: unit test asserts the request body.
-- **R3.** `BucketUpdate::lifecycle_rules` of `None` MUST omit the key (keep) — Verify: serialization test asserts absence.
-- **R4.** `BucketUpdate::lifecycle_rules` of `Some(vec![])` MUST send `"lifecycleRules":[]` (clear) — Verify: serialization test asserts the empty array.
-- **R5.** A rule with all three day counts unset, or any day count of zero, MUST be rejected with `InvalidConfig` before sending — Verify: table test asserts `InvalidConfig` and zero transport calls.
-- **R6.** `list`/`get` MUST parse lifecycle rules, treating a JSON `null` day count as `None` — Verify: parse test with mixed `null` and numeric counts.
+- **R3.** `BucketUpdate::lifecycle_rules` of `None` MUST omit the key (keep) (blazer `b2types.go:173-175`, `b2/b2.go:312-317`) — Verify: serialization test asserts absence.
+- **R4.** `BucketUpdate::lifecycle_rules` of `Some(vec![])` MUST send `"lifecycleRules":[]` (clear) (blazer `internal/b2types/update_bucket_request_test.go`, case "pointer to an empty slice sends []") — Verify: serialization test asserts the empty array.
+- **R5.** A rule with all three day counts unset, or any day count of zero, MUST be rejected with `InvalidConfig` before sending. Recommendation (blazer silent: it never validates, and a zero count is indistinguishable from unset in its `omitempty` wire type); the service rejects these rules anyway — Verify: table test asserts `InvalidConfig` and zero transport calls.
+- **R6.** `list`/`get` MUST parse lifecycle rules, treating a JSON `null` or absent day count as `None` — Verify: parse test with mixed `null`, absent and numeric counts.
 - **R7.** Two rules with the same `fileNamePrefix` in one request SHOULD be passed through to the service, which owns overlap policy; the SDK MUST NOT silently dedupe or reorder rules — Verify: test asserts the order and count of rules in the serialized body equal the input.
 - **R8.** A service error on rules MUST surface with its B2 code and message — Verify: mock `bad_request` test via `b2_code()`.
+- **R9.** A read-then-write of an unchanged rule list MUST NOT drop fields the SDK does not model; the `LifecycleRule` type retains unknown JSON members and re-sends them, and a changed list is re-encoded from the known fields only (blazer `base/base.go:1112-1126`, `b2/baseline.go:451-466`) — Verify: parse a fixture with an extra rule member, update with the unchanged list, and assert the member is present in the request body.
 
 ## Design
 
@@ -51,7 +53,8 @@ disagree, the Core SDKs page wins.
 
 ## Open questions from the intent
 
-- Append helper: resolved, not provided. (R7)
+- Append helper: decided, not provided. (R7)
+- Unknown fields on round-trip: decided, preserved for an unchanged list per blazer. (R9)
 
 ## Areas of concern
 
