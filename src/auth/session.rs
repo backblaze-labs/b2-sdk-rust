@@ -1,0 +1,67 @@
+//! The cached authorization session (R3).
+//!
+//! An [`AuthSession`] holds everything an authorized request needs: the token, the validated API and
+//! download endpoints, the part sizes and the key's `allowed` scope. It is shared across cloned
+//! `Client` handles behind an `Arc`. The token is wrapped in a [`Secret`] so it never reaches a log,
+//! an error or `Debug` output (R5); it is reached only through [`AuthSession::token`].
+
+use crate::secret::Secret;
+use crate::types::AccountId;
+use crate::types::B2TimestampMillis;
+use crate::types::auth::Allowed;
+
+/// An authorized B2 session: the token plus the endpoints and limits from `b2_authorize_account`.
+#[derive(Debug, Clone)]
+pub struct AuthSession {
+    /// The authorized account ID.
+    pub account_id: AccountId,
+    /// The authorization token, redacted everywhere except [`AuthSession::token`].
+    authorization_token: Secret<String>,
+    /// Validated base URL for API calls.
+    pub api_url: String,
+    /// Validated base URL for downloads.
+    pub download_url: String,
+    /// S3-compatible endpoint (stored for completeness; this module makes no S3 calls).
+    pub s3_api_url: String,
+    /// Recommended large-file part size in bytes.
+    pub recommended_part_size: u64,
+    /// Smallest allowed part size in bytes.
+    pub absolute_minimum_part_size: u64,
+    /// The key's scope (allowed buckets, capabilities and name prefix).
+    pub allowed: Allowed,
+    /// Key expiry, if any.
+    pub application_key_expiration_timestamp: Option<B2TimestampMillis>,
+}
+
+impl AuthSession {
+    /// Assembles a session from already-validated endpoints.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        account_id: AccountId,
+        token: String,
+        api_url: String,
+        download_url: String,
+        s3_api_url: String,
+        recommended_part_size: u64,
+        absolute_minimum_part_size: u64,
+        allowed: Allowed,
+        application_key_expiration_timestamp: Option<B2TimestampMillis>,
+    ) -> Self {
+        Self {
+            account_id,
+            authorization_token: Secret::new(token),
+            api_url,
+            download_url,
+            s3_api_url,
+            recommended_part_size,
+            absolute_minimum_part_size,
+            allowed,
+            application_key_expiration_timestamp,
+        }
+    }
+
+    /// The authorization token. The one deliberate, auditable use of the secret.
+    pub(crate) fn token(&self) -> &str {
+        self.authorization_token.expose()
+    }
+}

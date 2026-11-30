@@ -1,0 +1,3 @@
+kind: Added
+body: Add the transport and authorization foundation - the async Client with b2_authorize_account, a shared cached session, the coalesced single-refresh 401 gate, https host validation, a redacting credential wrapper, the reqwest/rustls backend, and in-memory and file-backed session stores.
+time: 2026-11-30T14:00:00.000000-06:00

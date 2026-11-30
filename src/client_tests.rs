@@ -1,0 +1,788 @@
+//! Tests for `foundation/transport-auth` (R1–R9).
+//!
+//! These are in-crate unit tests so they can drive the `transport::Simulator` (available under
+//! `cfg(test)`) and the private construction helpers. The critical one is [`barrier`]'s coalesced
+//! refresh test (R4).
+
+use super::*;
+use crate::transport::{BoxFuture, ScriptedFailure, Simulator, TransportError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+const MASTER: &str = include_str!("../tests/fixtures/v4/authorize_account_master.json");
+const SINGLE: &str = include_str!("../tests/fixtures/v4/authorize_account_single_bucket.json");
+const MULTI: &str = include_str!("../tests/fixtures/v4/authorize_account_multi_bucket.json");
+const DELETED: &str = include_str!("../tests/fixtures/v4/authorize_account_deleted_bucket.json");
+
+// --- test transports -------------------------------------------------------
+
+/// A transport with fixed authorize and API responses, counting every call.
+#[derive(Debug)]
+struct Canned {
+    authorize: (u16, Bytes),
+    api: (u16, Bytes),
+    calls: Arc<AtomicUsize>,
+}
+
+impl Canned {
+    fn new(authorize: (u16, &str), api: (u16, &str)) -> Self {
+        Self {
+            authorize: (authorize.0, Bytes::copy_from_slice(authorize.1.as_bytes())),
+            api: (api.0, Bytes::copy_from_slice(api.1.as_bytes())),
+            calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl HttpTransport for Canned {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let (status, body) = if request.uri().path().ends_with("b2_authorize_account") {
+            self.authorize.clone()
+        } else {
+            self.api.clone()
+        };
+        Box::pin(async move { Ok(reply(status, body)) })
+    }
+}
+
+/// Always fails the exchange (connect-level failure).
+#[derive(Debug)]
+struct FailTransport;
+
+impl HttpTransport for FailTransport {
+    fn execute(
+        &self,
+        _request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        Box::pin(async { Err(TransportError::new("connection refused")) })
+    }
+}
+
+/// Wraps the simulator but adds a fixed delay to every exchange (R9).
+#[derive(Debug)]
+struct SlowTransport {
+    inner: Simulator,
+    delay: Duration,
+}
+
+impl HttpTransport for SlowTransport {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        let inner = self.inner.clone();
+        let delay = self.delay;
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            inner.execute(request).await
+        })
+    }
+}
+
+/// Gates the first `gate_n` `b2_list_buckets` calls behind a barrier, then returns an expired-token
+/// 401; later calls (the retries) and every authorize pass through to the inner simulator. This
+/// guarantees all `gate_n` operations capture the same generation and receive their 401 before any
+/// refresh runs, so the test truly exercises coalescing (R4).
+#[derive(Debug)]
+struct BarrierTransport {
+    inner: Simulator,
+    barrier: tokio::sync::Barrier,
+    seen: AtomicUsize,
+    gate_n: usize,
+}
+
+impl HttpTransport for BarrierTransport {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        if request.uri().path().ends_with("b2_list_buckets") {
+            let idx = self.seen.fetch_add(1, Ordering::SeqCst);
+            if idx < self.gate_n {
+                return Box::pin(async move {
+                    self.barrier.wait().await;
+                    Ok(reply(401, expired_401_body()))
+                });
+            }
+        }
+        self.inner.execute(request)
+    }
+}
+
+// --- helpers ---------------------------------------------------------------
+
+fn reply(status: u16, body: Bytes) -> Response<Bytes> {
+    let mut r = Response::new(body);
+    *r.status_mut() = StatusCode::from_u16(status).unwrap();
+    r
+}
+
+fn expired_401_body() -> Bytes {
+    Bytes::from_static(br#"{"status":401,"code":"expired_auth_token","message":"token expired"}"#)
+}
+
+/// An authorize body with the given endpoints and token (strict-valid unless the caller injects a
+/// bad host).
+fn auth_json(api_url: &str, download_url: &str, token: &str) -> String {
+    serde_json::json!({
+        "accountId": "0123456789ab",
+        "authorizationToken": token,
+        "applicationKeyExpirationTimestamp": null,
+        "apiInfo": {"storageApi": {
+            "storageApi": "storage",
+            "apiUrl": api_url,
+            "downloadUrl": download_url,
+            "s3ApiUrl": "https://s3.us-west-000.backblazeb2.com",
+            "recommendedPartSize": 100000000,
+            "absoluteMinimumPartSize": 5000000,
+            "capabilities": ["listBuckets"],
+            "allowed": {"buckets": null, "capabilities": ["listBuckets"], "namePrefix": null}
+        }}
+    })
+    .to_string()
+}
+
+/// A client wired to `sim` with host validation relaxed for the simulator's URLs.
+async fn sim_client(sim: &Simulator, key: &str) -> Client {
+    let transport: Arc<dyn HttpTransport> = Arc::new(sim.clone());
+    Client::new(
+        "000000000000000000000000",
+        key,
+        ClientOptions::new()
+            .transport(transport)
+            .danger_accept_any_host(),
+    )
+    .await
+    .expect("construct client")
+}
+
+fn empty_body() -> Bytes {
+    Bytes::from_static(b"{}")
+}
+
+// --- R1: authorize parses the v4 fixtures ----------------------------------
+
+async fn session_from_fixture(fixture: &str) -> Arc<AuthSession> {
+    // Fixtures carry real backblazeb2.com URLs, so strict validation applies (no danger override).
+    let transport: Arc<dyn HttpTransport> = Arc::new(Canned::new((200, fixture), (200, "{}")));
+    let client = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new().transport(transport),
+    )
+    .await
+    .expect("authorize should parse the fixture");
+    client.inner.current().0
+}
+
+#[tokio::test]
+async fn r1_authorize_parses_master_key() {
+    let s = session_from_fixture(MASTER).await;
+    assert_eq!(s.account_id.as_str(), "0123456789ab");
+    assert_eq!(s.api_url, "https://api000.backblazeb2.com");
+    assert!(s.allowed.buckets.is_none(), "master key: buckets null");
+    assert!(s.allowed.name_prefix.is_none(), "master key: prefix null");
+    assert_eq!(s.recommended_part_size, 100_000_000);
+}
+
+#[tokio::test]
+async fn r1_authorize_parses_single_bucket_key() {
+    let s = session_from_fixture(SINGLE).await;
+    let buckets = s.allowed.buckets.as_ref().unwrap();
+    assert_eq!(buckets.len(), 1);
+    assert_eq!(buckets[0].name.as_deref(), Some("example-bucket"));
+    assert_eq!(s.allowed.name_prefix.as_deref(), Some("photos/"));
+}
+
+#[tokio::test]
+async fn r1_authorize_parses_multi_bucket_key() {
+    let s = session_from_fixture(MULTI).await;
+    assert_eq!(s.allowed.buckets.as_ref().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn r1_authorize_parses_deleted_bucket_name_null() {
+    let s = session_from_fixture(DELETED).await;
+    let buckets = s.allowed.buckets.as_ref().unwrap();
+    assert_eq!(buckets.len(), 1);
+    assert!(buckets[0].name.is_none(), "deleted bucket has name: null");
+}
+
+// --- R2: every public async method's future is Send ------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r2_public_methods_are_send() {
+    // Each `tokio::spawn` requires a `Send` future; this fails to compile if any does not hold.
+    let sim = Simulator::new();
+    let client = sim_client(&sim, "app-key").await;
+
+    let a = client.clone();
+    tokio::spawn(async move {
+        let _ = a.post_json("b2_list_buckets", empty_body()).await;
+    })
+    .await
+    .unwrap();
+
+    let b = client.clone();
+    tokio::spawn(async move {
+        let _ = b.account_id();
+    })
+    .await
+    .unwrap();
+
+    // `Client::new`'s future is also Send.
+    let transport: Arc<dyn HttpTransport> = Arc::new(sim.clone());
+    tokio::spawn(async move {
+        let _ = Client::new(
+            "000000000000000000000000",
+            "app-key",
+            ClientOptions::new()
+                .transport(transport)
+                .danger_accept_any_host(),
+        )
+        .await;
+    })
+    .await
+    .unwrap();
+}
+
+// --- R3: a cloned client shares the session (no second authorize) -----------
+
+#[tokio::test]
+async fn r3_clone_shares_session() {
+    let sim = Simulator::new();
+    sim.seed("bucket-a");
+    let client = sim_client(&sim, "app-key").await;
+    let clone = client.clone();
+
+    client
+        .post_json("b2_list_buckets", empty_body())
+        .await
+        .unwrap();
+    clone
+        .post_json("b2_list_buckets", empty_body())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        sim.calls()
+            .get("b2_authorize_account")
+            .copied()
+            .unwrap_or(0),
+        1,
+        "only construction authorizes; the clone reuses the shared session"
+    );
+}
+
+// --- R4: the coalesced single-refresh 401 gate -----------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn r4_barrier_16_concurrent_401s_coalesce_to_one_refresh() {
+    const N: usize = 16;
+    let inner = Simulator::new();
+    inner.seed("bucket-a");
+    let transport: Arc<dyn HttpTransport> = Arc::new(BarrierTransport {
+        inner: inner.clone(),
+        barrier: tokio::sync::Barrier::new(N),
+        seen: AtomicUsize::new(0),
+        gate_n: N,
+    });
+    let client = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new()
+            .transport(transport)
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+
+    let mut handles = Vec::new();
+    for _ in 0..N {
+        let c = client.clone();
+        handles.push(tokio::spawn(async move {
+            c.post_json("b2_list_buckets", empty_body()).await
+        }));
+    }
+
+    let mut ok = 0;
+    for h in handles {
+        let resp = h.await.unwrap().expect("each op retries to success");
+        assert_eq!(resp.status(), StatusCode::OK);
+        ok += 1;
+    }
+    assert_eq!(ok, N, "all 16 operations succeed after the retry");
+
+    // 1 authorize at construction + exactly 1 coalesced refresh = 2. More than 2 is a refresh storm.
+    assert_eq!(
+        inner
+            .calls()
+            .get("b2_authorize_account")
+            .copied()
+            .unwrap_or(0),
+        2,
+        "exactly one refresh across 16 concurrent 401s"
+    );
+}
+
+#[tokio::test]
+async fn r4_second_consecutive_401_is_err() {
+    // Fail the first two list_buckets calls: the first attempt and the post-refresh retry.
+    let sim = Simulator::new().with_failures(vec![
+        ScriptedFailure::new("b2_list_buckets", 1, 401, "expired_auth_token", "expired"),
+        ScriptedFailure::new("b2_list_buckets", 2, 401, "expired_auth_token", "expired"),
+    ]);
+    sim.seed("bucket-a");
+    let client = sim_client(&sim, "app-key").await;
+
+    let err = client
+        .post_json("b2_list_buckets", empty_body())
+        .await
+        .expect_err("a second consecutive 401 is an error");
+    assert!(matches!(err, Error::Auth(_)), "got {err:?}");
+    assert_eq!(
+        sim.calls()
+            .get("b2_authorize_account")
+            .copied()
+            .unwrap_or(0),
+        2,
+        "exactly one refresh was attempted before giving up"
+    );
+}
+
+#[tokio::test]
+async fn r4_access_denied_401_does_not_reauthorize() {
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_list_buckets",
+        1,
+        401,
+        "access_denied",
+        "governance refusal",
+    )]);
+    sim.seed("bucket-a");
+    let client = sim_client(&sim, "app-key").await;
+
+    let resp = client
+        .post_json("b2_list_buckets", empty_body())
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "the error is surfaced"
+    );
+    assert_eq!(
+        super::b2_code(resp.body()).as_deref(),
+        Some("access_denied")
+    );
+    assert_eq!(
+        sim.calls()
+            .get("b2_authorize_account")
+            .copied()
+            .unwrap_or(0),
+        1,
+        "a permission refusal triggers no re-authorize"
+    );
+}
+
+#[tokio::test]
+async fn r4_authorize_itself_401_is_not_relogged() {
+    // Every list_buckets returns 401 expired, and the refresh authorize returns 401 too.
+    let sim = Simulator::new().with_failures(vec![
+        ScriptedFailure::new("b2_list_buckets", 1, 401, "expired_auth_token", "expired"),
+        ScriptedFailure::new(
+            "b2_authorize_account",
+            2,
+            401,
+            "expired_auth_token",
+            "expired",
+        ),
+    ]);
+    sim.seed("bucket-a");
+    let client = sim_client(&sim, "app-key").await;
+
+    let err = client
+        .post_json("b2_list_buckets", empty_body())
+        .await
+        .expect_err("a 401 from authorize surfaces, never a recursive relogin");
+    assert!(matches!(err, Error::Auth(_)), "got {err:?}");
+    // construction authorize (1) + the one refresh attempt that 401'd (2); never a third.
+    assert_eq!(
+        sim.calls()
+            .get("b2_authorize_account")
+            .copied()
+            .unwrap_or(0),
+        2
+    );
+}
+
+// --- R5: credentials never leak --------------------------------------------
+
+#[tokio::test]
+async fn r5_secret_canary_no_leak_in_errors_or_debug() {
+    const KEY: &str = "KEYMARKER_do_not_leak";
+    const TOKEN: &str = "TOKENMARKER_do_not_leak";
+    let mut sink = String::new();
+
+    // 1. A successful client holding the secret key, then an Auth error from a persistent 401.
+    let canned: Arc<dyn HttpTransport> = Arc::new(Canned::new(
+        (
+            200,
+            &auth_json(
+                "https://api000.backblazeb2.com",
+                "https://f000.backblazeb2.com",
+                TOKEN,
+            ),
+        ),
+        (
+            401,
+            r#"{"status":401,"code":"expired_auth_token","message":"x"}"#,
+        ),
+    ));
+    let client = Client::new(
+        "000000000000000000000000",
+        KEY,
+        ClientOptions::new().transport(canned),
+    )
+    .await
+    .unwrap();
+    let auth_err = client
+        .post_json("b2_list_buckets", empty_body())
+        .await
+        .unwrap_err();
+    sink.push_str(&format!("{auth_err} {auth_err:?}"));
+    // SDK-owned types that hold the token or key: their Debug must redact. (The injected test
+    // transport's own Debug can echo its canned body; that is a test artifact, not the SDK, so the
+    // whole-`Client` Debug is checked below against a simulator whose token carries no marker.)
+    sink.push_str(&format!("{:?}", client.inner.current().0)); // AuthSession Debug
+    sink.push_str(&format!(
+        "{:?}",
+        to_stored(&client.inner.credentials.key_id, &client.inner.current().0)
+    ));
+    sink.push_str(&format!("{:?}", client.inner.credentials));
+    sink.push_str(&format!("{:?} {}", Secret::new(KEY), Secret::new(KEY)));
+
+    // The real `Client` Debug (with a simulator backend) must not expose the live token.
+    let sim = Simulator::new();
+    let sim_client = sim_client(&sim, KEY).await;
+    let sim_debug = format!("{sim_client:?}");
+    assert_eq!(
+        sim_debug.matches("simulator-token").count(),
+        0,
+        "Client Debug leaked the token"
+    );
+    sink.push_str(&sim_debug);
+
+    // 2. Transport error at construction (key present in credentials, never in the error).
+    let fail: Arc<dyn HttpTransport> = Arc::new(FailTransport);
+    let e = Client::new(
+        "000000000000000000000000",
+        KEY,
+        ClientOptions::new().transport(fail),
+    )
+    .await
+    .unwrap_err();
+    sink.push_str(&format!("{e} {e:?}"));
+
+    // 3. Host-validation error (bad apiUrl) with the token marker in the body.
+    let bad: Arc<dyn HttpTransport> = Arc::new(Canned::new(
+        (
+            200,
+            &auth_json(
+                "http://api000.backblazeb2.com",
+                "https://f000.backblazeb2.com",
+                TOKEN,
+            ),
+        ),
+        (200, "{}"),
+    ));
+    let e = Client::new(
+        "000000000000000000000000",
+        KEY,
+        ClientOptions::new().transport(bad),
+    )
+    .await
+    .unwrap_err();
+    sink.push_str(&format!("{e} {e:?}"));
+
+    // 4. InvalidConfig (CR/LF suffix) and a serialization error.
+    let e = Client::new(
+        "000000000000000000000000",
+        KEY,
+        ClientOptions::new()
+            .user_agent_suffix("app/1.0\r\nX-Evil: 1")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap_err();
+    sink.push_str(&format!("{e} {e:?}"));
+    let garbage: Arc<dyn HttpTransport> = Arc::new(Canned::new((200, "not json"), (200, "{}")));
+    let e = Client::new(
+        "000000000000000000000000",
+        KEY,
+        ClientOptions::new().transport(garbage),
+    )
+    .await
+    .unwrap_err();
+    sink.push_str(&format!("{e} {e:?}"));
+
+    assert_eq!(
+        sink.matches(KEY).count(),
+        0,
+        "application key leaked into output"
+    );
+    assert_eq!(
+        sink.matches(TOKEN).count(),
+        0,
+        "authorization token leaked into output"
+    );
+}
+
+// --- R6: host validation is a token-exfiltration boundary ------------------
+
+#[tokio::test]
+async fn r6_rejects_bad_hosts_and_redirects_without_token_leak() {
+    const TOKEN: &str = "TOKENMARKER_never_sent";
+
+    // Cases 1-3: an adopted apiUrl that is http, carries userinfo, or is a look-alike host.
+    for api_url in [
+        "http://api000.backblazeb2.com",
+        "https://user:pass@api000.backblazeb2.com",
+        "https://backblazeb2.com.attacker.tld",
+    ] {
+        let body = auth_json(api_url, "https://f000.backblazeb2.com", TOKEN);
+        let transport = Arc::new(Canned::new((200, &body), (200, "{}")));
+        let calls = transport.calls.clone();
+        let t: Arc<dyn HttpTransport> = transport;
+        let err = Client::new(
+            "000000000000000000000000",
+            "app-key",
+            ClientOptions::new().transport(t),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidUrlHost(_)),
+            "{api_url} -> {err:?}"
+        );
+        assert!(
+            !format!("{err} {err:?}").contains(TOKEN),
+            "token leaked for {api_url}"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "no request beyond authorize for {api_url}"
+        );
+    }
+
+    // Case 4: a 302 redirect from authorize is not followed; the body is never parsed.
+    let transport = Arc::new(Canned::new((302, ""), (200, "{}")));
+    let calls = transport.calls.clone();
+    let t: Arc<dyn HttpTransport> = transport;
+    let err = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new().transport(t),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::Auth(_)), "302 -> {err:?}");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a redirect is not followed"
+    );
+}
+
+// --- R7: User-Agent (also covered by src/transport/user_agent.rs tests) -----
+
+#[tokio::test]
+async fn r7_crlf_user_agent_suffix_is_rejected() {
+    let sim = Simulator::new();
+    let transport: Arc<dyn HttpTransport> = Arc::new(sim.clone());
+    let err = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new()
+            .transport(transport)
+            .danger_accept_any_host()
+            .user_agent_suffix("app/1.0\r\nX-Evil: 1"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::InvalidConfig(_)), "got {err:?}");
+    // The rejection happens before any network call.
+    assert!(sim.calls().is_empty());
+}
+
+// --- R8: session store -----------------------------------------------------
+
+#[tokio::test]
+async fn r8_file_store_round_trip_skips_authorize() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested").join("session.json");
+    let store: Arc<dyn SessionStore> = Arc::new(crate::auth::FileStore::new(&path));
+
+    // First client authorizes against sim1 and persists the session.
+    let sim1 = Simulator::new();
+    let t1: Arc<dyn HttpTransport> = Arc::new(sim1.clone());
+    let _c1 = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new()
+            .transport(t1)
+            .danger_accept_any_host()
+            .session_store(store.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sim1.calls()
+            .get("b2_authorize_account")
+            .copied()
+            .unwrap_or(0),
+        1
+    );
+
+    // On Unix the file and its parent are private.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+
+    // Second client, fresh simulator, same store: it reuses the cached session, no authorize.
+    let sim2 = Simulator::new();
+    sim2.seed("bucket-a");
+    let t2: Arc<dyn HttpTransport> = Arc::new(sim2.clone());
+    let c2 = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new()
+            .transport(t2)
+            .danger_accept_any_host()
+            .session_store(store),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sim2.calls()
+            .get("b2_authorize_account")
+            .copied()
+            .unwrap_or(0),
+        0,
+        "cached session reused: no authorize on reconstruct"
+    );
+    // And the reused token works against the second simulator.
+    let resp = c2.post_json("b2_list_buckets", empty_body()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn r8_corrupt_file_reauthorizes_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    std::fs::write(&path, b"}{ this is not valid json").unwrap();
+    let store: Arc<dyn SessionStore> = Arc::new(crate::auth::FileStore::new(&path));
+
+    let sim = Simulator::new();
+    let t: Arc<dyn HttpTransport> = Arc::new(sim.clone());
+    let _c = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new()
+            .transport(t)
+            .danger_accept_any_host()
+            .session_store(store),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sim.calls()
+            .get("b2_authorize_account")
+            .copied()
+            .unwrap_or(0),
+        1,
+        "a corrupt cache file is a miss, so construction authorizes"
+    );
+}
+
+#[tokio::test]
+async fn r8_oversized_file_is_a_cache_miss() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    std::fs::write(&path, vec![b'x'; (1 << 20) + 1]).unwrap();
+    let store = crate::auth::FileStore::new(&path);
+    assert!(
+        store.load("000000000000000000000000").is_none(),
+        "a file over 1 MiB is treated as corrupt"
+    );
+}
+
+// --- R9: timeouts ----------------------------------------------------------
+
+#[tokio::test]
+async fn r9_no_client_timeout_lets_a_slow_transfer_finish() {
+    let sim = Simulator::new();
+    sim.seed("bucket-a");
+    let transport: Arc<dyn HttpTransport> = Arc::new(SlowTransport {
+        inner: sim.clone(),
+        delay: Duration::from_millis(120),
+    });
+    let client = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new()
+            .transport(transport)
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    // No client-level total timeout aborts this, even though each exchange is slow.
+    let resp = client
+        .post_json("b2_list_buckets", empty_body())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn r9_caller_deadline_cancels() {
+    let sim = Simulator::new();
+    sim.seed("bucket-a");
+    let transport: Arc<dyn HttpTransport> = Arc::new(SlowTransport {
+        inner: sim.clone(),
+        delay: Duration::from_millis(200),
+    });
+    let client = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new()
+            .transport(transport)
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let out = tokio::time::timeout(
+        Duration::from_millis(20),
+        client.post_json("b2_list_buckets", empty_body()),
+    )
+    .await;
+    assert!(out.is_err(), "the caller's deadline cancels the operation");
+}
