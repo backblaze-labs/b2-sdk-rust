@@ -1,0 +1,5 @@
+{
+  "status": 401,
+  "code": "bad_auth_token",
+  "message": "Authorization token is invalid"
+}

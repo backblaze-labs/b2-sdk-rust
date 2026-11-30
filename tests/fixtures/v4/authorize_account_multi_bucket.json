@@ -1,0 +1,21 @@
+{
+  "accountId": "0123456789ab",
+  "authorizationToken": "4_0000000000000000000000000_00000000_000000_acct_EXAMPLE_TOKEN",
+  "applicationKeyExpirationTimestamp": 1893456000000,
+  "apiInfo": {
+    "storageApi": {
+      "storageApi": "storage",
+      "apiUrl": "https://api000.backblazeb2.com",
+      "downloadUrl": "https://f000.backblazeb2.com",
+      "s3ApiUrl": "https://s3.us-west-000.backblazeb2.com",
+      "recommendedPartSize": 100000000,
+      "absoluteMinimumPartSize": 5000000,
+      "capabilities": ["listBuckets","listFiles","readFiles"],
+      "allowed": {
+        "buckets": [{"id": "4a48fe8875c6214145260818", "name": "example-bucket-a"}, {"id": "5b59ff9986d7325256371929", "name": "example-bucket-b"}],
+        "capabilities": ["listBuckets","listFiles","readFiles"],
+        "namePrefix": null
+      }
+    }
+  }
+}

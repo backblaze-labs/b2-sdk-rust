@@ -1,0 +1,41 @@
+error[E0308]: mismatched types
+ --> tests/ui/id_mismatch.rs:6:21
+  |
+6 |     takes_bucket_id(FileId::new("f").unwrap());
+  |     --------------- ^^^^^^^^^^^^^^^^^^^^^^^^^ expected `BucketId`, found `FileId`
+  |     |
+  |     arguments to this function are incorrect
+  |
+note: function defined here
+ --> tests/ui/id_mismatch.rs:3:4
+  |
+3 | fn takes_bucket_id(_: BucketId) {}
+  |    ^^^^^^^^^^^^^^^ -----------
+
+error[E0308]: mismatched types
+ --> tests/ui/id_mismatch.rs:7:21
+  |
+7 |     takes_bucket_id(BucketName::new("b").unwrap());
+  |     --------------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `BucketId`, found `BucketName`
+  |     |
+  |     arguments to this function are incorrect
+  |
+note: function defined here
+ --> tests/ui/id_mismatch.rs:3:4
+  |
+3 | fn takes_bucket_id(_: BucketId) {}
+  |    ^^^^^^^^^^^^^^^ -----------
+
+error[E0308]: mismatched types
+ --> tests/ui/id_mismatch.rs:8:21
+  |
+8 |     takes_bucket_id("b");
+  |     --------------- ^^^ expected `BucketId`, found `&str`
+  |     |
+  |     arguments to this function are incorrect
+  |
+note: function defined here
+ --> tests/ui/id_mismatch.rs:3:4
+  |
+3 | fn takes_bucket_id(_: BucketId) {}
+  |    ^^^^^^^^^^^^^^^ -----------
