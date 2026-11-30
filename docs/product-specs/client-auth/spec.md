@@ -10,6 +10,7 @@ implements: docs/product-specs/client-auth/intent.md
 
 # Spec: Client construction and authorization
 From: intent.md (Felipe Fumero). Status: ready for review.
+Covers capabilities: `client.auth_persistence` (plus the `b2_authorize_account` foundation every capability depends on).
 
 Sources: Core SDKs page §7 (login/token refresh) and §9 (defaults, worked example); the Blazer usage
 guide (Client, persistence, custom transport); the agent-readiness R-table (R02–R09). Where the external

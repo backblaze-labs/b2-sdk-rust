@@ -58,6 +58,34 @@ sourced from the internal Core SDKs page §6–9 and the Blazer usage guide, imp
 **Deferred past v0** (specs may exist, not built in the first implementation wave): `sync`, `compose`,
 and the experimental `x/` equivalents.
 
+## Go-parity capability coverage (34 native capabilities)
+
+The design target is parity with the Go SDK. The 34 user-facing B2 **native** capabilities are taken from
+the harness capability registry (`sdks/_parity/capability-registry.tsv`), excluding the non-native-storage
+entries `api.backup`, `api.partner`, `surface.s3` and `urls.s3_presign`. Every one maps to a feature below,
+so a spec that drops one is a visible gap.
+
+| Capability | Folder |
+| --- | --- |
+| `client.auth_persistence` | client-auth |
+| `bucket.crud` | buckets |
+| `bucket.cors`, `bucket.lifecycle`, `bucket.replication_config`, `bucket.replication_helper`, `lock.bucket_default` | bucket-settings |
+| `keys.crud`, `keys.multi_bucket` | keys |
+| `files.list` | listing |
+| `files.metadata`, `files.hide`, `files.delete_version` | objects-metadata |
+| `files.upload`, `large.multipart`, `large.concurrent_parts`, `large.resume`, `large.unbound_incremental` | upload |
+| `files.download_content`, `files.download_by_id`, `large.parallel_download`, `urls.native_download` | download |
+| `files.server_side_copy`, `large.compose_mixed` | copy |
+| `lock.per_file_retention`, `lock.legal_hold`, `lock.bypass_governance` | object-lock |
+| `enc.sse_b2`, `enc.sse_c` | encryption |
+| `bucket.notification_rules`, `bucket.inbound_webhook` | notifications |
+| `client.progress` | progress |
+| `client.sync` | sync (deferred past v0) |
+| `client.simulator` | test infra (see issue #18) |
+
+Each feature's `spec.md` lists the registry capabilities it covers in its header, so coverage is traceable
+cell by cell against the parity matrix.
+
 ## Templates
 
 Templates match [`blazer`'s](https://github.com/Backblaze/blazer/blob/main/docs/product-specs/README.md).
