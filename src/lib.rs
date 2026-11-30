@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod codec;
+pub mod transport;
 pub mod types;
 
 pub use types::CoreError;

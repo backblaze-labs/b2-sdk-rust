@@ -1,0 +1,924 @@
+//! Offline in-memory B2 backend implementing [`HttpTransport`].
+//!
+//! Answers a subset of `/b2api/v4/` from in-memory state. Not for production use.
+//!
+//! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
+//! capabilities, encryption, Object Lock, replication, CORS, lifecycle and download-authorization
+//! signatures are stored or ignored, never enforced. The simulator's own token is still required on
+//! every call after authorize. A passing simulator test says nothing about those behaviors.
+//!
+//! URLs it issues point at `http://b2sim.invalid`, so a real client needs the `danger_` host
+//! allowlist override from `foundation/transport-auth`.
+
+// Handlers short-circuit with a ready `Response` via `?`; boxing it would only add noise in a test backend.
+#![allow(clippy::result_large_err)]
+
+use super::{BoxFuture, HttpTransport, TransportError};
+use crate::codec;
+use crate::types::auth::AuthorizeAccountResponse;
+use crate::types::bucket::{Bucket, ListBucketsResponse};
+use crate::types::error_body::ErrorBody;
+use crate::types::file::FileVersion;
+use crate::types::upload::UploadUrlResponse;
+use crate::types::{
+    AccountId, B2TimestampMillis, BucketId, BucketType, ContentSha1, FileAction, FileId, Sha1Digest,
+};
+use bytes::Bytes;
+use http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const ORIGIN: &str = "http://b2sim.invalid";
+const TOKEN: &str = "simulator-token";
+const ACCOUNT_ID: &str = "0123456789ab";
+const MIN_PART: usize = 5_000_000;
+const MAX_PARTS: u32 = 10_000;
+const BASE_TIMESTAMP: i64 = 1_761_955_200_000;
+const AUTHORIZE_TEMPLATE: &str =
+    include_str!("../../tests/fixtures/v4/authorize_account_master.json");
+
+type Reply = Response<Bytes>;
+type Handled = Result<Reply, Reply>;
+
+/// A scripted failure that replaces the normal response on the `nth` (1-based) call to `endpoint`.
+#[derive(Debug, Clone)]
+pub struct ScriptedFailure {
+    /// Endpoint name, e.g. `b2_list_buckets`, `b2_upload_file`, `b2_download_file_by_name`.
+    pub endpoint: String,
+    /// Which call to this endpoint fails (1-based).
+    pub nth: u64,
+    /// HTTP status to return.
+    pub status: u16,
+    /// B2-shaped JSON error body to return.
+    pub body: String,
+}
+
+impl ScriptedFailure {
+    /// Fails the `nth` call to `endpoint` with `status` and a B2-shaped error body.
+    pub fn new(endpoint: &str, nth: u64, status: u16, code: &str, message: &str) -> Self {
+        let body = json!({"status": status, "code": code, "message": message}).to_string();
+        Self {
+            endpoint: endpoint.into(),
+            nth,
+            status,
+            body,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StoredFile {
+    version: FileVersion,
+    data: Bytes,
+    seq: u64,
+}
+
+#[derive(Debug)]
+struct LargeFile {
+    bucket_id: String,
+    file_name: String,
+    content_type: String,
+    file_info: BTreeMap<String, String>,
+    parts: BTreeMap<u32, (Bytes, String)>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    next: u64,
+    buckets: Vec<Bucket>,
+    files: HashMap<String, Vec<StoredFile>>,
+    large: HashMap<String, LargeFile>,
+    calls: BTreeMap<String, u64>,
+    failures: Vec<ScriptedFailure>,
+}
+
+impl State {
+    fn bump(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    fn bucket_by_id(&self, id: &str) -> Option<usize> {
+        self.buckets.iter().position(|b| b.bucket_id.as_str() == id)
+    }
+
+    fn create_bucket(&mut self, name: &str, bucket_type: BucketType) -> Bucket {
+        let id = format!("bkt{:021}", self.bump());
+        let bucket = Bucket {
+            account_id: AccountId::new(ACCOUNT_ID).unwrap(),
+            bucket_id: BucketId::new(id).unwrap(),
+            bucket_name: name.into(),
+            bucket_type,
+            bucket_info: BTreeMap::new(),
+            cors_rules: vec![],
+            lifecycle_rules: vec![],
+            revision: 1,
+        };
+        self.buckets.push(bucket.clone());
+        bucket
+    }
+
+    fn find_file(&self, file_id: &str) -> Option<&StoredFile> {
+        self.files
+            .values()
+            .flatten()
+            .find(|f| f.version.file_id.as_str() == file_id)
+    }
+}
+
+/// The offline test transport. Cheap to clone; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct Simulator {
+    state: Arc<Mutex<State>>,
+}
+
+impl Simulator {
+    /// Creates an empty simulator.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Installs scripted failures (see [`ScriptedFailure`]).
+    pub fn with_failures(self, failures: Vec<ScriptedFailure>) -> Self {
+        self.lock().failures = failures;
+        self
+    }
+
+    /// Creates the bucket if absent (idempotent by name) and returns its id.
+    pub fn seed(&self, bucket_name: &str) -> BucketId {
+        let mut st = self.lock();
+        if let Some(b) = st.buckets.iter().find(|b| b.bucket_name == bucket_name) {
+            return b.bucket_id.clone();
+        }
+        st.create_bucket(bucket_name, BucketType::AllPrivate)
+            .bucket_id
+    }
+
+    /// Bucket names, sorted.
+    pub fn buckets(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .lock()
+            .buckets
+            .iter()
+            .map(|b| b.bucket_name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Snapshot of request counts by endpoint name (every request is counted, including rejected
+    /// and unsupported ones).
+    pub fn calls(&self) -> BTreeMap<String, u64> {
+        self.lock().calls.clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn handle(&self, req: &Request<Bytes>) -> Reply {
+        let path = req.uri().path();
+        let op = operation_name(path);
+        let mut st = self.lock();
+        let count = {
+            let c = st.calls.entry(op.clone()).or_insert(0);
+            *c += 1;
+            *c
+        };
+        if let Some(f) = st
+            .failures
+            .iter()
+            .find(|f| f.endpoint == op && f.nth == count)
+        {
+            return respond(f.status, "application/json", f.body.clone().into());
+        }
+        dispatch(&mut st, &op, req).unwrap_or_else(|r| r)
+    }
+}
+
+impl HttpTransport for Simulator {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        // The body is already buffered, and the lock is taken and dropped inside the synchronous
+        // handler, so no guard is ever held across an await.
+        let reply = self.handle(&request);
+        Box::pin(std::future::ready(Ok(reply)))
+    }
+}
+
+/// Maps a request path to the endpoint name used for counting and scripting.
+fn operation_name(path: &str) -> String {
+    if path.starts_with("/upload/file/") {
+        "b2_upload_file".into()
+    } else if path.starts_with("/upload/part/") {
+        "b2_upload_part".into()
+    } else if path.starts_with("/file/") {
+        "b2_download_file_by_name".into()
+    } else if let Some(op) = path.strip_prefix("/b2api/v4/") {
+        op.trim_end_matches('/').into()
+    } else {
+        format!("not_found:{path}")
+    }
+}
+
+fn respond(status: u16, content_type: &str, body: Bytes) -> Reply {
+    let mut r = Response::new(body);
+    *r.status_mut() = StatusCode::from_u16(status).unwrap();
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(content_type).unwrap(),
+    );
+    r
+}
+
+fn ok_json(value: &impl serde::Serialize) -> Handled {
+    Ok(respond(
+        200,
+        "application/json",
+        serde_json::to_vec(value).unwrap().into(),
+    ))
+}
+
+fn err(status: u16, code: &str, message: impl Into<String>) -> Reply {
+    let body = ErrorBody {
+        status: Some(status.into()),
+        code: Some(code.into()),
+        message: Some(message.into()),
+    };
+    respond(
+        status,
+        "application/json",
+        serde_json::to_vec(&body).unwrap().into(),
+    )
+}
+
+fn bad_request(message: impl Into<String>) -> Reply {
+    err(400, "bad_request", message)
+}
+
+fn header_str<'a>(req: &'a Request<Bytes>, name: &str) -> Option<&'a str> {
+    req.headers().get(name).and_then(|v| v.to_str().ok())
+}
+
+fn hex_sha1(data: &[u8]) -> String {
+    Sha1Digest(Sha1::digest(data).into()).to_string()
+}
+
+fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
+    let path = req.uri().path();
+    if op.starts_with("not_found:") {
+        return Err(err(404, "not_found", format!("no such path {path}")));
+    }
+    if op == "b2_authorize_account" {
+        let basic = header_str(req, "authorization")
+            .and_then(|v| v.strip_prefix("Basic "))
+            .is_some_and(|c| !c.trim().is_empty());
+        if !basic {
+            return Err(err(401, "unauthorized", "HTTP Basic credentials required"));
+        }
+        return authorize();
+    }
+    if header_str(req, "authorization") != Some(TOKEN) {
+        return Err(err(401, "bad_auth_token", "Authorization token is invalid"));
+    }
+    match op {
+        "b2_create_bucket" => create_bucket(st, req),
+        "b2_list_buckets" => list_buckets(st, req),
+        "b2_update_bucket" => update_bucket(st, req),
+        "b2_delete_bucket" => delete_bucket(st, req),
+        "b2_get_upload_url" => get_upload_url(st, req),
+        "b2_upload_file" => upload_file(st, req),
+        "b2_start_large_file" => start_large_file(st, req),
+        "b2_get_upload_part_url" => get_upload_part_url(st, req),
+        "b2_upload_part" => upload_part(st, req),
+        "b2_finish_large_file" => finish_large_file(st, req),
+        "b2_cancel_large_file" => cancel_large_file(st, req),
+        "b2_download_file_by_name" => download_by_name(st, req),
+        "b2_download_file_by_id" => download_by_id(st, req),
+        "b2_list_file_names" => list_files(st, req, false),
+        "b2_list_file_versions" => list_files(st, req, true),
+        "b2_get_file_info" => get_file_info(st, req),
+        "b2_delete_file_version" => delete_file_version(st, req),
+        other => Err(err(
+            501,
+            "unsupported_operation",
+            format!("the simulator does not model {other}"),
+        )),
+    }
+}
+
+fn authorize() -> Handled {
+    let mut a: AuthorizeAccountResponse = serde_json::from_str(AUTHORIZE_TEMPLATE).unwrap();
+    a.authorization_token = TOKEN.into();
+    let s = &mut a.api_info.storage_api;
+    s.api_url = ORIGIN.into();
+    s.download_url = ORIGIN.into();
+    s.s3_api_url = ORIGIN.into();
+    ok_json(&a)
+}
+
+fn body_json(req: &Request<Bytes>) -> Result<Value, Reply> {
+    serde_json::from_slice(req.body()).map_err(|e| bad_request(format!("invalid JSON body: {e}")))
+}
+
+fn field<'a>(v: &'a Value, name: &str) -> Result<&'a str, Reply> {
+    v.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad_request(format!("missing {name}")))
+}
+
+fn bucket_index(st: &State, v: &Value) -> Result<usize, Reply> {
+    let id = field(v, "bucketId")?;
+    st.bucket_by_id(id)
+        .ok_or_else(|| err(400, "bad_bucket_id", format!("Bucket {id} does not exist")))
+}
+
+fn create_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let name = field(&v, "bucketName")?;
+    if st.buckets.iter().any(|b| b.bucket_name == name) {
+        return Err(err(
+            409,
+            "duplicate_bucket_name",
+            "Bucket name is already in use",
+        ));
+    }
+    let ty = BucketType::from(field(&v, "bucketType")?.to_string());
+    let mut b = st.create_bucket(name, ty);
+    apply_bucket_settings(&mut b, &v)?;
+    *st.buckets.last_mut().unwrap() = b.clone();
+    ok_json(&b)
+}
+
+/// Stores the settable bucket fields; they are echoed, never enforced.
+fn apply_bucket_settings(b: &mut Bucket, v: &Value) -> Result<(), Reply> {
+    if let Some(info) = v.get("bucketInfo") {
+        b.bucket_info = serde_json::from_value(info.clone())
+            .map_err(|_| bad_request("bucketInfo must map strings to strings"))?;
+    }
+    for (key, target) in [
+        ("corsRules", &mut b.cors_rules),
+        ("lifecycleRules", &mut b.lifecycle_rules),
+    ] {
+        if let Some(rules) = v.get(key) {
+            *target = serde_json::from_value(rules.clone())
+                .map_err(|_| bad_request(format!("{key} must be an array")))?;
+        }
+    }
+    Ok(())
+}
+
+fn list_buckets(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let id = v.get("bucketId").and_then(Value::as_str);
+    let name = v.get("bucketName").and_then(Value::as_str);
+    let mut buckets: Vec<Bucket> = st
+        .buckets
+        .iter()
+        .filter(|b| id.is_none_or(|i| b.bucket_id.as_str() == i))
+        .filter(|b| name.is_none_or(|n| b.bucket_name == n))
+        .cloned()
+        .collect();
+    buckets.sort_by(|a, b| a.bucket_name.cmp(&b.bucket_name));
+    ok_json(&ListBucketsResponse { buckets })
+}
+
+fn update_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let i = bucket_index(st, &v)?;
+    let mut b = st.buckets[i].clone();
+    if let Some(rev) = v.get("ifRevisionIs").and_then(Value::as_i64)
+        && rev != b.revision
+    {
+        return Err(err(
+            409,
+            "conflict",
+            "ifRevisionIs does not match the bucket revision",
+        ));
+    }
+    if let Some(t) = v.get("bucketType").and_then(Value::as_str) {
+        b.bucket_type = BucketType::from(t.to_string());
+    }
+    apply_bucket_settings(&mut b, &v)?;
+    b.revision += 1;
+    st.buckets[i] = b.clone();
+    ok_json(&b)
+}
+
+fn delete_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let i = bucket_index(st, &v)?;
+    let id = st.buckets[i].bucket_id.as_str().to_string();
+    let has_files = st.files.get(&id).is_some_and(|f| !f.is_empty());
+    let has_large = st.large.values().any(|l| l.bucket_id == id);
+    if has_files || has_large {
+        return Err(err(
+            400,
+            "cannot_delete_non_empty_bucket",
+            "Cannot delete non-empty bucket",
+        ));
+    }
+    ok_json(&st.buckets.remove(i))
+}
+
+fn get_upload_url(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let i = bucket_index(st, &v)?;
+    let id = st.buckets[i].bucket_id.clone();
+    ok_json(&UploadUrlResponse {
+        upload_url: format!("{ORIGIN}/upload/file/{id}"),
+        bucket_id: id,
+        authorization_token: TOKEN.into(),
+    })
+}
+
+/// Splits an upload body into data and the expected hex SHA-1, honoring `hex_digits_at_end`.
+fn split_checked_body(req: &Request<Bytes>) -> Result<Bytes, Reply> {
+    let declared = header_str(req, "x-bz-content-sha1")
+        .ok_or_else(|| bad_request("missing X-Bz-Content-Sha1"))?;
+    let body = req.body();
+    let (data, expected) = if declared == "hex_digits_at_end" {
+        let at = body
+            .len()
+            .checked_sub(40)
+            .ok_or_else(|| bad_request("body too short for trailing SHA-1"))?;
+        let tail = std::str::from_utf8(&body[at..])
+            .map_err(|_| bad_request("trailing SHA-1 is not hex"))?;
+        (body.slice(..at), tail.to_string())
+    } else {
+        (body.clone(), declared.to_string())
+    };
+    if hex_sha1(&data) != expected {
+        return Err(bad_request("Sha1 did not match data received"));
+    }
+    Ok(data)
+}
+
+fn timestamp(seq: u64) -> B2TimestampMillis {
+    B2TimestampMillis(BASE_TIMESTAMP + seq as i64)
+}
+
+fn new_file_id(bucket_id: &str, seq: u64) -> FileId {
+    FileId::new(format!("4_z{bucket_id}_f{seq:016x}")).unwrap()
+}
+
+fn last_segment<'a>(req: &'a Request<Bytes>, prefix: &str) -> &'a str {
+    req.uri().path().strip_prefix(prefix).unwrap_or_default()
+}
+
+fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let bucket_id = last_segment(req, "/upload/file/");
+    st.bucket_by_id(bucket_id)
+        .ok_or_else(|| err(400, "bad_bucket_id", "Bucket does not exist"))?;
+    let name =
+        header_str(req, "x-bz-file-name").ok_or_else(|| bad_request("missing X-Bz-File-Name"))?;
+    let name = codec::decode_file_name(name).map_err(|e| bad_request(e.to_string()))?;
+    let data = split_checked_body(req)?;
+    let mut info = BTreeMap::new();
+    for (k, v) in req.headers() {
+        if let Some(key) = k.as_str().strip_prefix("x-bz-info-") {
+            let value = v
+                .to_str()
+                .map_err(|_| bad_request("non-ASCII info header"))?;
+            info.insert(
+                codec::decode_info(key).map_err(|e| bad_request(e.to_string()))?,
+                codec::decode_info(value).map_err(|e| bad_request(e.to_string()))?,
+            );
+        }
+    }
+    let seq = st.bump();
+    let version = FileVersion {
+        account_id: AccountId::new(ACCOUNT_ID).unwrap(),
+        action: FileAction::Upload,
+        bucket_id: BucketId::new(bucket_id).unwrap(),
+        content_length: data.len() as u64,
+        content_md5: None,
+        content_sha1: ContentSha1::Digest(Sha1Digest(Sha1::digest(&data).into())),
+        content_type: header_str(req, "content-type")
+            .unwrap_or("b2/x-auto")
+            .into(),
+        file_id: new_file_id(bucket_id, seq),
+        file_info: info,
+        file_name: name,
+        upload_timestamp: timestamp(seq),
+    };
+    st.files
+        .entry(bucket_id.into())
+        .or_default()
+        .push(StoredFile {
+            version: version.clone(),
+            data,
+            seq,
+        });
+    ok_json(&version)
+}
+
+fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let i = bucket_index(st, &v)?;
+    let bucket_id = st.buckets[i].bucket_id.as_str().to_string();
+    let file_name = field(&v, "fileName")?.to_string();
+    let content_type = field(&v, "contentType").unwrap_or("b2/x-auto").to_string();
+    let file_info: BTreeMap<String, String> = match v.get("fileInfo") {
+        Some(f) => serde_json::from_value(f.clone())
+            .map_err(|_| bad_request("fileInfo must map strings to strings"))?,
+        None => BTreeMap::new(),
+    };
+    let seq = st.bump();
+    let version = FileVersion {
+        account_id: AccountId::new(ACCOUNT_ID).unwrap(),
+        action: FileAction::Start,
+        bucket_id: BucketId::new(bucket_id.clone()).unwrap(),
+        content_length: 0,
+        content_md5: None,
+        content_sha1: ContentSha1::None,
+        content_type: content_type.clone(),
+        file_id: new_file_id(&bucket_id, seq),
+        file_info: file_info.clone(),
+        file_name: file_name.clone(),
+        upload_timestamp: timestamp(seq),
+    };
+    st.large.insert(
+        version.file_id.as_str().into(),
+        LargeFile {
+            bucket_id,
+            file_name,
+            content_type,
+            file_info,
+            parts: BTreeMap::new(),
+        },
+    );
+    ok_json(&version)
+}
+
+fn large_mut<'a>(st: &'a mut State, file_id: &str) -> Result<&'a mut LargeFile, Reply> {
+    st.large
+        .get_mut(file_id)
+        .ok_or_else(|| bad_request(format!("Large file {file_id} is not in progress")))
+}
+
+fn get_upload_part_url(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let id = field(&v, "fileId")?;
+    large_mut(st, id)?;
+    ok_json(&json!({
+        "fileId": id,
+        "uploadUrl": format!("{ORIGIN}/upload/part/{id}"),
+        "authorizationToken": TOKEN,
+    }))
+}
+
+fn upload_part(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let file_id = last_segment(req, "/upload/part/");
+    large_mut(st, file_id)?;
+    let n: u32 = header_str(req, "x-bz-part-number")
+        .and_then(|s| s.parse().ok())
+        .filter(|n| (1..=MAX_PARTS).contains(n))
+        .ok_or_else(|| bad_request("X-Bz-Part-Number must be 1 to 10000"))?;
+    let data = split_checked_body(req)?;
+    let sha = hex_sha1(&data);
+    let len = data.len();
+    let seq = st.bump();
+    large_mut(st, file_id)?.parts.insert(n, (data, sha.clone()));
+    ok_json(&json!({
+        "fileId": file_id,
+        "partNumber": n,
+        "contentLength": len,
+        "contentSha1": sha,
+        "uploadTimestamp": timestamp(seq),
+    }))
+}
+
+fn finish_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let file_id = field(&v, "fileId")?.to_string();
+    let hashes: Vec<&str> = v
+        .get("partSha1Array")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad_request("missing partSha1Array"))?
+        .iter()
+        .map(|h| h.as_str().unwrap_or_default())
+        .collect();
+    let large = large_mut(st, &file_id)?;
+    if large.parts.len() < 2 {
+        return Err(bad_request("A large file must have at least 2 parts"));
+    }
+    if hashes.len() != large.parts.len() {
+        return Err(bad_request(
+            "partSha1Array does not match the uploaded parts",
+        ));
+    }
+    let last = large.parts.len();
+    let mut data = Vec::new();
+    for (i, (n, (bytes, sha))) in large.parts.iter().enumerate() {
+        if *n as usize != i + 1 {
+            return Err(bad_request(format!("Part {} is missing", i + 1)));
+        }
+        if hashes[i] != sha {
+            return Err(bad_request(format!("Part {n} SHA-1 does not match")));
+        }
+        if i + 1 != last && bytes.len() < MIN_PART {
+            return Err(bad_request(format!(
+                "Part {n} is smaller than the minimum part size"
+            )));
+        }
+        data.extend_from_slice(bytes);
+    }
+    let large = st.large.remove(&file_id).unwrap();
+    let mut file_info = large.file_info;
+    file_info
+        .entry("large_file_sha1".into())
+        .or_insert_with(|| hex_sha1(&data));
+    let seq = st.bump();
+    let version = FileVersion {
+        account_id: AccountId::new(ACCOUNT_ID).unwrap(),
+        action: FileAction::Upload,
+        bucket_id: BucketId::new(large.bucket_id.clone()).unwrap(),
+        content_length: data.len() as u64,
+        content_md5: None,
+        content_sha1: ContentSha1::None,
+        content_type: large.content_type,
+        file_id: FileId::new(file_id).unwrap(),
+        file_info,
+        file_name: large.file_name,
+        upload_timestamp: timestamp(seq),
+    };
+    st.files
+        .entry(large.bucket_id)
+        .or_default()
+        .push(StoredFile {
+            version: version.clone(),
+            data: data.into(),
+            seq,
+        });
+    ok_json(&version)
+}
+
+fn cancel_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let id = field(&v, "fileId")?;
+    large_mut(st, id)?;
+    let l = st.large.remove(id).unwrap();
+    ok_json(&json!({
+        "fileId": id,
+        "accountId": ACCOUNT_ID,
+        "bucketId": l.bucket_id,
+        "fileName": l.file_name,
+    }))
+}
+
+fn query_param(req: &Request<Bytes>, key: &str) -> Option<String> {
+    req.uri()
+        .query()?
+        .split('&')
+        .filter_map(|p| p.split_once('='))
+        .find(|(k, _)| *k == key)
+        .and_then(|(_, v)| codec::decode_info(v).ok())
+}
+
+fn download_by_name(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let rest = last_segment(req, "/file/");
+    let (bucket, name) = rest
+        .split_once('/')
+        .ok_or_else(|| err(404, "not_found", "missing file name"))?;
+    let bucket = codec::decode_info(bucket).map_err(|e| bad_request(e.to_string()))?;
+    let name = codec::decode_file_name(name).map_err(|e| bad_request(e.to_string()))?;
+    let b = st
+        .buckets
+        .iter()
+        .find(|b| b.bucket_name == bucket)
+        .ok_or_else(|| err(404, "not_found", format!("bucket {bucket} not found")))?;
+    let file = st
+        .files
+        .get(b.bucket_id.as_str())
+        .and_then(|fs| {
+            fs.iter()
+                .filter(|f| f.version.file_name == name)
+                .max_by_key(|f| f.seq)
+        })
+        .ok_or_else(|| err(404, "not_found", format!("file {name} not found")))?;
+    serve(file, req)
+}
+
+fn download_by_id(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let id = query_param(req, "fileId").ok_or_else(|| bad_request("missing fileId"))?;
+    let file = st
+        .find_file(&id)
+        .ok_or_else(|| err(404, "not_found", format!("file {id} not found")))?;
+    serve(file, req)
+}
+
+/// Parses `bytes=a-b`, `bytes=a-` or `bytes=-n` against `total`; `None` is unsatisfiable.
+fn parse_range(spec: &str, total: usize) -> Option<(usize, usize)> {
+    let (a, b) = spec.strip_prefix("bytes=")?.split_once('-')?;
+    let (start, end) = if a.is_empty() {
+        let n: usize = b.parse().ok().filter(|n| *n > 0)?;
+        (total.saturating_sub(n), total.checked_sub(1)?)
+    } else {
+        let start: usize = a.parse().ok()?;
+        let end = if b.is_empty() {
+            total.checked_sub(1)?
+        } else {
+            b.parse().ok()?
+        };
+        (start, end.min(total.checked_sub(1)?))
+    };
+    (start <= end && start < total).then_some((start, end))
+}
+
+fn serve(file: &StoredFile, req: &Request<Bytes>) -> Handled {
+    let v = &file.version;
+    let total = file.data.len();
+    let (status, slice, content_range) = match header_str(req, "range") {
+        None => (200, file.data.clone(), None),
+        Some(spec) => match parse_range(spec, total) {
+            Some((s, e)) => (
+                206,
+                file.data.slice(s..=e),
+                Some(format!("bytes {s}-{e}/{total}")),
+            ),
+            None => {
+                return Err(err(
+                    416,
+                    "range_not_satisfiable",
+                    "Range is not satisfiable",
+                ));
+            }
+        },
+    };
+    let mut r = respond(status, &v.content_type, slice.clone());
+    let h = r.headers_mut();
+    let mut put = |k: &str, val: String| {
+        h.insert(
+            http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            HeaderValue::from_str(&val).unwrap(),
+        );
+    };
+    put("content-length", slice.len().to_string());
+    put("accept-ranges", "bytes".into());
+    put("x-bz-file-id", v.file_id.to_string());
+    put(
+        "x-bz-file-name",
+        codec::encode_file_name(&v.file_name).unwrap(),
+    );
+    put("x-bz-content-sha1", v.content_sha1.to_string());
+    put("x-bz-upload-timestamp", v.upload_timestamp.0.to_string());
+    for (k, val) in &v.file_info {
+        put(
+            &format!("x-bz-info-{}", codec::encode_info(k)),
+            codec::encode_info(val),
+        );
+    }
+    if let Some(cr) = content_range {
+        put("content-range", cr);
+    }
+    if req.method() == Method::HEAD {
+        *r.body_mut() = Bytes::new();
+    }
+    Ok(r)
+}
+
+/// One listing row: a file version, or a delimiter-collapsed folder.
+enum Row<'a> {
+    File(&'a StoredFile),
+    Folder(String),
+}
+
+impl Row<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Row::File(f) => &f.version.file_name,
+            Row::Folder(n) => n,
+        }
+    }
+}
+
+fn list_files(st: &mut State, req: &Request<Bytes>, versions: bool) -> Handled {
+    let v = body_json(req)?;
+    let i = bucket_index(st, &v)?;
+    let bucket_id = st.buckets[i].bucket_id.as_str();
+    let max = v
+        .get("maxFileCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(1000)
+        .clamp(1, 10_000) as usize;
+    let prefix = v.get("prefix").and_then(Value::as_str).unwrap_or_default();
+    let delimiter = v
+        .get("delimiter")
+        .and_then(Value::as_str)
+        .filter(|d| !d.is_empty());
+    let start_name = v
+        .get("startFileName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let start_id = v.get("startFileId").and_then(Value::as_str);
+
+    // Names ascending, versions newest first within a name.
+    let mut files: Vec<&StoredFile> = st
+        .files
+        .get(bucket_id)
+        .map(|f| {
+            f.iter()
+                .filter(|f| f.version.file_name.starts_with(prefix))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort_by(|a, b| {
+        a.version
+            .file_name
+            .cmp(&b.version.file_name)
+            .then(b.seq.cmp(&a.seq))
+    });
+    if !versions {
+        files.dedup_by(|later, first| later.version.file_name == first.version.file_name);
+    }
+
+    let mut rows: Vec<Row> = Vec::new();
+    for f in files {
+        let rest = &f.version.file_name[prefix.len()..];
+        match delimiter.and_then(|d| rest.find(d).map(|p| p + d.len())) {
+            Some(end) => {
+                let folder = format!("{prefix}{}", &rest[..end]);
+                if !matches!(rows.last(), Some(Row::Folder(n)) if *n == folder) {
+                    rows.push(Row::Folder(folder));
+                }
+            }
+            None => rows.push(Row::File(f)),
+        }
+    }
+
+    let from = match (start_id, start_name) {
+        (Some(id), _) => rows
+            .iter()
+            .position(|r| matches!(r, Row::File(f) if f.version.file_id.as_str() == id)),
+        _ => None,
+    }
+    .or_else(|| {
+        let s = start_name?;
+        Some(
+            rows.iter()
+                .position(|r| r.name() >= s)
+                .unwrap_or(rows.len()),
+        )
+    })
+    .unwrap_or(0);
+
+    let page = &rows[from..];
+    let (shown, rest) = page.split_at(max.min(page.len()));
+    let entries: Vec<Value> = shown
+        .iter()
+        .map(|r| match r {
+            Row::File(f) => serde_json::to_value(&f.version).unwrap(),
+            Row::Folder(n) => json!({
+                "accountId": ACCOUNT_ID, "action": "folder", "bucketId": bucket_id,
+                "contentLength": 0, "contentMd5": null, "contentSha1": null,
+                "contentType": null, "fileId": null, "fileInfo": {}, "fileName": n,
+                "uploadTimestamp": 0,
+            }),
+        })
+        .collect();
+    // Resuming at a folder name would list the folder again, so step past everything under it.
+    let (next_name, next_id) = match rest.first() {
+        None => (Value::Null, Value::Null),
+        Some(Row::Folder(n)) => (json!(format!("{n}\u{10ffff}")), Value::Null),
+        Some(Row::File(f)) => (json!(f.version.file_name), json!(f.version.file_id)),
+    };
+    let mut out = json!({"files": entries, "nextFileName": next_name});
+    if versions {
+        out["nextFileId"] = next_id;
+    }
+    ok_json(&out)
+}
+
+fn get_file_info(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let id = field(&v, "fileId")?;
+    let f = st
+        .find_file(id)
+        .ok_or_else(|| err(404, "not_found", format!("file {id} not found")))?;
+    ok_json(&f.version)
+}
+
+fn delete_file_version(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let v = body_json(req)?;
+    let id = field(&v, "fileId")?;
+    let name = field(&v, "fileName")?;
+    for files in st.files.values_mut() {
+        if let Some(i) = files.iter().position(|f| f.version.file_id.as_str() == id) {
+            if files[i].version.file_name != name {
+                return Err(bad_request("fileName does not match fileId"));
+            }
+            files.remove(i);
+            return ok_json(&json!({"fileId": id, "fileName": name}));
+        }
+    }
+    Err(err(404, "not_found", format!("file {id} not found")))
+}
+
+#[cfg(test)]
+#[path = "simulator_tests.rs"]
+mod tests;
