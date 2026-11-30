@@ -44,6 +44,28 @@ continue until the Goal's three conditions all hold
 
 A feature is **green** only when its own plan's Done section is satisfied — never on "it compiles" alone.
 
+## Branch and PR model (never wait on a human)
+
+Work on a **single branch** for the whole build (e.g. `build/rust-sdk`), committing per feature. Open a
+pull request for review as each wave completes, but **never wait for a review, an approval, or a merge to
+proceed** — keep committing the next wave to the same branch. Merging is a separate human step that does
+not gate the build; a human reviews and merges when ready, and the autonomous run does not stop for it.
+The only hard stops are the Goal being reached, or a feature exhausting its 3 attempts (file an issue,
+skip, continue). Opening a PR, filing an issue and pushing commits are all non-interactive (`gh`, `git`)
+and need no human.
+
+## Tools and environment (no human setup mid-run)
+
+Everything a Done section checks runs non-interactively in Codex's environment:
+- `make verify` needs the Rust toolchain (cargo, clippy, rustfmt) and the review-tooling deps already in
+  the repo — assume they are installed; if a toolchain piece is missing, that is an environment setup to
+  report once at the start, not a per-feature blocker.
+- Compile-fail tests use `trybuild`, a dev-dependency added to `Cargo.toml` — no system tool.
+- The changelog fragment: write the YAML file directly under `.changes/unreleased/` (the format is simple)
+  if `make changelog-new` / the `changie` tool / Go is not available. Do not block on the tool.
+- Never require a tool that needs interactive setup or a human. If a Done check names one that is absent,
+  substitute the equivalent non-interactive check and say which was used.
+
 ## Waves (dependency order)
 
 Nothing in a wave may start before the earlier waves are green. Within a wave, features are independent
