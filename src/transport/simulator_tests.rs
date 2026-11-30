@@ -1,0 +1,713 @@
+use super::*;
+use crate::types::file::ListFileNamesResponse;
+
+async fn raw(
+    sim: &Simulator,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: impl Into<Bytes>,
+) -> Response<Bytes> {
+    let mut b = Request::builder().method(method).uri(path);
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    sim.execute(b.body(body.into()).unwrap()).await.unwrap()
+}
+
+async fn api(sim: &Simulator, op: &str, body: Value) -> Response<Bytes> {
+    raw(
+        sim,
+        "POST",
+        &format!("/b2api/v4/{op}"),
+        &[("authorization", TOKEN)],
+        body.to_string(),
+    )
+    .await
+}
+
+fn json_of(r: &Response<Bytes>) -> Value {
+    serde_json::from_slice(r.body()).unwrap()
+}
+
+fn code(r: &Response<Bytes>) -> String {
+    json_of(r)["code"].as_str().unwrap().to_string()
+}
+
+async fn upload(sim: &Simulator, bucket: &BucketId, name: &str, data: &[u8]) -> Response<Bytes> {
+    upload_with(sim, bucket, name, data, &hex_sha1(data), &[]).await
+}
+
+async fn upload_with(
+    sim: &Simulator,
+    bucket: &BucketId,
+    name: &str,
+    data: &[u8],
+    sha: &str,
+    extra: &[(&str, &str)],
+) -> Response<Bytes> {
+    let enc = codec::encode_file_name(name).unwrap();
+    let mut headers = vec![
+        ("authorization", TOKEN),
+        ("x-bz-file-name", enc.as_str()),
+        ("x-bz-content-sha1", sha),
+        ("content-type", "text/plain"),
+    ];
+    headers.extend_from_slice(extra);
+    raw(
+        sim,
+        "POST",
+        &format!("/upload/file/{bucket}"),
+        &headers,
+        data.to_vec(),
+    )
+    .await
+}
+
+async fn download(
+    sim: &Simulator,
+    bucket: &str,
+    name: &str,
+    method: &str,
+    range: Option<&str>,
+) -> Response<Bytes> {
+    let mut h = vec![("authorization", TOKEN)];
+    if let Some(r) = range {
+        h.push(("range", r));
+    }
+    let path = format!("/file/{bucket}/{}", codec::encode_file_name(name).unwrap());
+    raw(sim, method, &path, &h, Bytes::new()).await
+}
+
+#[tokio::test]
+async fn client_authorizes_against_simulator() {
+    // Transport-level stand-in: `Client::new` arrives with foundation/transport-auth.
+    let sim = Simulator::new();
+    let r = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_authorize_account",
+        &[("authorization", concat!("Basic ", "a2V5OnNlY3JldA=="))],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(r.status().as_u16(), 200);
+    let a: AuthorizeAccountResponse = serde_json::from_slice(r.body()).unwrap();
+    let s = &a.api_info.storage_api;
+    assert_eq!(s.absolute_minimum_part_size, 5_000_000);
+    assert_eq!(s.recommended_part_size, 100_000_000);
+    assert_eq!(a.authorization_token, TOKEN);
+    assert!(s.allowed.buckets.is_none() && s.allowed.name_prefix.is_none());
+    assert!(s.api_url.starts_with("http://b2sim.invalid"));
+}
+
+#[tokio::test]
+async fn wrong_key_still_authorizes_documented_non_enforcement() {
+    let sim = Simulator::new();
+    let r = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_authorize_account",
+        &[("authorization", concat!("Basic ", "d3Jvbmc6d3Jvbmc="))],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(r.status().as_u16(), 200);
+    let r = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_authorize_account",
+        &[],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(
+        (r.status().as_u16(), code(&r).as_str()),
+        (401, "unauthorized")
+    );
+}
+
+#[tokio::test]
+async fn missing_token_is_rejected_with_401() {
+    let sim = Simulator::new();
+    let r = raw(&sim, "POST", "/b2api/v4/b2_list_buckets", &[], "{}").await;
+    assert_eq!(
+        (r.status().as_u16(), code(&r).as_str()),
+        (401, "bad_auth_token")
+    );
+    let r = raw(
+        &sim,
+        "POST",
+        "/b2api/v4/b2_list_buckets",
+        &[("authorization", "nope")],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status().as_u16(), 401);
+}
+
+#[tokio::test]
+async fn upload_then_download_round_trips_bytes() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bk");
+    let r = upload_with(
+        &sim,
+        &bucket,
+        "dir/a b.txt",
+        b"abc",
+        &hex_sha1(b"abc"),
+        &[("x-bz-info-color", "red%2Fblue")],
+    )
+    .await;
+    assert_eq!(r.status().as_u16(), 200);
+    let v: FileVersion = serde_json::from_slice(r.body()).unwrap();
+    assert_eq!(v.content_length, 3);
+
+    for method in ["GET", "HEAD"] {
+        let d = download(&sim, "bk", "dir/a b.txt", method, None).await;
+        assert_eq!(d.status(), 200);
+        let h = d.headers();
+        assert_eq!(h["content-length"], "3");
+        assert_eq!(h["x-bz-content-sha1"], hex_sha1(b"abc").as_str());
+        assert_eq!(h["x-bz-file-id"], v.file_id.as_str());
+        assert_eq!(h["x-bz-file-name"], "dir/a%20b.txt");
+        assert_eq!(h["x-bz-info-color"], "red%2Fblue");
+        let expected: &[u8] = if method == "GET" { b"abc" } else { b"" };
+        assert_eq!(d.body().as_ref(), expected);
+    }
+
+    // hex_digits_at_end trailer.
+    let mut body = b"xyz".to_vec();
+    body.extend_from_slice(hex_sha1(b"xyz").as_bytes());
+    let r = upload_with(&sim, &bucket, "t.txt", &body, "hex_digits_at_end", &[]).await;
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(
+        download(&sim, "bk", "t.txt", "GET", None)
+            .await
+            .body()
+            .as_ref(),
+        b"xyz"
+    );
+}
+
+#[tokio::test]
+async fn sha1_mismatch_is_rejected() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bk");
+    let r = upload_with(&sim, &bucket, "a", b"abc", &hex_sha1(b"other"), &[]).await;
+    assert_eq!(
+        (r.status().as_u16(), code(&r).as_str()),
+        (400, "bad_request")
+    );
+    let mut body = b"abc".to_vec();
+    body.extend_from_slice(hex_sha1(b"zzz").as_bytes());
+    let r = upload_with(&sim, &bucket, "a", &body, "hex_digits_at_end", &[]).await;
+    assert_eq!(r.status().as_u16(), 400);
+    assert_eq!(download(&sim, "bk", "a", "GET", None).await.status(), 404);
+}
+
+#[tokio::test]
+async fn download_by_id_keeps_historical_version() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bk");
+    let v1: FileVersion =
+        serde_json::from_slice(upload(&sim, &bucket, "f", b"one").await.body()).unwrap();
+    upload(&sim, &bucket, "f", b"two").await;
+    assert_eq!(
+        download(&sim, "bk", "f", "GET", None).await.body().as_ref(),
+        b"two"
+    );
+    let r = raw(
+        &sim,
+        "GET",
+        &format!("/b2api/v4/b2_download_file_by_id?fileId={}", v1.file_id),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(r.body().as_ref(), b"one");
+}
+
+async fn start_large(sim: &Simulator, bucket: &BucketId, name: &str) -> String {
+    let r = api(
+        sim,
+        "b2_start_large_file",
+        json!({"bucketId": bucket, "fileName": name, "contentType": "text/plain"}),
+    )
+    .await;
+    assert_eq!(r.status().as_u16(), 200);
+    json_of(&r)["fileId"].as_str().unwrap().to_string()
+}
+
+async fn put_part(sim: &Simulator, file_id: &str, n: &str, data: &[u8]) -> Response<Bytes> {
+    let sha = hex_sha1(data);
+    raw(
+        sim,
+        "POST",
+        &format!("/upload/part/{file_id}"),
+        &[
+            ("authorization", TOKEN),
+            ("x-bz-part-number", n),
+            ("x-bz-content-sha1", &sha),
+        ],
+        data.to_vec(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn multipart_and_range_download() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bk");
+    let id = start_large(&sim, &bucket, "big").await;
+    let url = api(&sim, "b2_get_upload_part_url", json!({"fileId": id})).await;
+    assert_eq!(
+        json_of(&url)["uploadUrl"],
+        format!("{ORIGIN}/upload/part/{id}")
+    );
+    let p1 = vec![b'a'; MIN_PART];
+    let p2 = b"tail-bytes".to_vec();
+    assert_eq!(put_part(&sim, &id, "1", &p1).await.status(), 200);
+    assert_eq!(put_part(&sim, &id, "2", &p2).await.status(), 200);
+    let r = api(
+        &sim,
+        "b2_finish_large_file",
+        json!({"fileId": id, "partSha1Array": [hex_sha1(&p1), hex_sha1(&p2)]}),
+    )
+    .await;
+    assert_eq!(r.status().as_u16(), 200);
+    let v: FileVersion = serde_json::from_slice(r.body()).unwrap();
+    assert_eq!(v.content_sha1, ContentSha1::None);
+    assert_eq!(v.content_length as usize, p1.len() + p2.len());
+
+    let total = p1.len() + p2.len();
+    let d = download(
+        &sim,
+        "bk",
+        "big",
+        "GET",
+        Some(&format!("bytes={}-", MIN_PART - 2)),
+    )
+    .await;
+    assert_eq!(d.status(), 206);
+    assert_eq!(
+        d.headers()["content-range"],
+        format!("bytes {}-{}/{total}", MIN_PART - 2, total - 1).as_str()
+    );
+    assert_eq!(d.body().as_ref(), [b"aa".as_slice(), &p2].concat());
+    // End clipped to the file size.
+    let d = download(
+        &sim,
+        "bk",
+        "big",
+        "GET",
+        Some(&format!("bytes={}-{}", total - 3, total + 100)),
+    )
+    .await;
+    assert_eq!(
+        d.headers()["content-range"],
+        format!("bytes {}-{}/{total}", total - 3, total - 1).as_str()
+    );
+    let d = download(&sim, "bk", "big", "GET", Some(&format!("bytes={total}-"))).await;
+    assert_eq!(
+        (d.status().as_u16(), code(&d).as_str()),
+        (416, "range_not_satisfiable")
+    );
+}
+
+#[tokio::test]
+async fn multipart_limits_are_enforced() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bk");
+    let id = start_large(&sim, &bucket, "big").await;
+    assert_eq!(put_part(&sim, &id, "0", b"x").await.status(), 400);
+    assert_eq!(put_part(&sim, &id, "10001", b"x").await.status(), 400);
+
+    // One part: finish fails.
+    put_part(&sim, &id, "1", b"only").await;
+    let fin = |sha: Vec<String>| json!({"fileId": id, "partSha1Array": sha});
+    assert_eq!(
+        api(&sim, "b2_finish_large_file", fin(vec![hex_sha1(b"only")]))
+            .await
+            .status(),
+        400
+    );
+
+    // Short non-final part: finish fails.
+    put_part(&sim, &id, "2", b"last").await;
+    assert_eq!(
+        api(
+            &sim,
+            "b2_finish_large_file",
+            fin(vec![hex_sha1(b"only"), hex_sha1(b"last")])
+        )
+        .await
+        .status(),
+        400
+    );
+
+    // Mismatched hash.
+    let big = vec![b'b'; MIN_PART];
+    put_part(&sim, &id, "1", &big).await;
+    assert_eq!(
+        api(
+            &sim,
+            "b2_finish_large_file",
+            fin(vec![hex_sha1(b"wrong"), hex_sha1(b"last")])
+        )
+        .await
+        .status(),
+        400
+    );
+    // Missing hash.
+    assert_eq!(
+        api(&sim, "b2_finish_large_file", fin(vec![hex_sha1(&big)]))
+            .await
+            .status(),
+        400
+    );
+
+    // Still unfinished: the corrected finish succeeds, then cancel of another is discarded.
+    assert_eq!(download(&sim, "bk", "big", "GET", None).await.status(), 404);
+    assert_eq!(
+        api(
+            &sim,
+            "b2_finish_large_file",
+            fin(vec![hex_sha1(&big), hex_sha1(b"last")])
+        )
+        .await
+        .status(),
+        200
+    );
+
+    let id2 = start_large(&sim, &bucket, "gone").await;
+    assert_eq!(
+        api(&sim, "b2_cancel_large_file", json!({"fileId": id2}))
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(put_part(&sim, &id2, "1", b"x").await.status(), 400);
+}
+
+#[tokio::test]
+async fn list_paginates_and_delete_removes() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bk");
+    for n in ["b", "a/1", "a/2", "c"] {
+        upload(&sim, &bucket, n, n.as_bytes()).await;
+    }
+    let v2: FileVersion =
+        serde_json::from_slice(upload(&sim, &bucket, "c", b"c2").await.body()).unwrap();
+
+    let list = |extra: Value| {
+        let mut body = json!({"bucketId": bucket});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let r = api(&sim, "b2_list_file_names", list(json!({"maxFileCount": 2}))).await;
+    let page: ListFileNamesResponse = serde_json::from_slice(r.body()).unwrap();
+    let names: Vec<_> = page.files.iter().map(|f| f.file_name.as_str()).collect();
+    assert_eq!(names, ["a/1", "a/2"]);
+    assert_eq!(page.next_file_name.as_deref(), Some("b"));
+    let r = api(
+        &sim,
+        "b2_list_file_names",
+        list(json!({"startFileName": "b"})),
+    )
+    .await;
+    let page: ListFileNamesResponse = serde_json::from_slice(r.body()).unwrap();
+    assert_eq!(page.files.len(), 2, "one entry per name");
+    assert!(page.next_file_name.is_none());
+
+    let r = api(&sim, "b2_list_file_names", list(json!({"prefix": "a/"}))).await;
+    assert_eq!(json_of(&r)["files"].as_array().unwrap().len(), 2);
+    let r = api(&sim, "b2_list_file_names", list(json!({"delimiter": "/"}))).await;
+    let names: Vec<String> = json_of(&r)["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["fileName"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["a/", "b", "c"]);
+
+    let r = api(
+        &sim,
+        "b2_list_file_versions",
+        list(json!({"startFileName": "c"})),
+    )
+    .await;
+    let j = json_of(&r);
+    let files = j["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0]["fileId"], v2.file_id.as_str(), "newest first");
+    assert!(j["nextFileId"].is_null());
+    let r = api(
+        &sim,
+        "b2_list_file_versions",
+        list(json!({"startFileName": "c", "maxFileCount": 1})),
+    )
+    .await;
+    let j = json_of(&r);
+    let (nn, ni) = (j["nextFileName"].clone(), j["nextFileId"].clone());
+    let r = api(
+        &sim,
+        "b2_list_file_versions",
+        list(json!({"startFileName": nn, "startFileId": ni})),
+    )
+    .await;
+    assert_eq!(json_of(&r)["files"].as_array().unwrap().len(), 1);
+
+    let info = api(&sim, "b2_get_file_info", json!({"fileId": v2.file_id})).await;
+    assert_eq!(info.status(), 200);
+    let r = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId": v2.file_id, "fileName": "c"}),
+    )
+    .await;
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(
+        api(&sim, "b2_get_file_info", json!({"fileId": v2.file_id}))
+            .await
+            .status(),
+        404
+    );
+    assert_eq!(
+        download(&sim, "bk", "c", "GET", None).await.body().as_ref(),
+        b"c"
+    );
+}
+
+#[tokio::test]
+async fn unsupported_endpoint_returns_501_and_is_recorded() {
+    let sim = Simulator::new();
+    let ops = [
+        "b2_hide_file",
+        "b2_list_unfinished_large_files",
+        "b2_list_parts",
+        "b2_copy_file",
+        "b2_copy_part",
+        "b2_get_download_authorization",
+        "b2_set_bucket_notification_rules",
+        "b2_get_bucket_notification_rules",
+        "b2_update_file_retention",
+        "b2_update_file_legal_hold",
+        "b2_create_key",
+        "b2_list_keys",
+        "b2_delete_key",
+        "b2_something_new",
+    ];
+    for op in ops {
+        let r = api(&sim, op, json!({})).await;
+        assert_eq!(r.status().as_u16(), 501, "{op}");
+        let e: ErrorBody = serde_json::from_slice(r.body()).unwrap();
+        assert_eq!(e.code.as_deref(), Some("unsupported_operation"));
+        assert!(e.message.unwrap().contains(op));
+        assert_eq!(sim.calls()[op], 1);
+    }
+}
+
+#[tokio::test]
+async fn non_v4_path_returns_404() {
+    let sim = Simulator::new();
+    for p in ["/b2api/v3/b2_list_buckets", "/elsewhere"] {
+        let r = raw(&sim, "POST", p, &[("authorization", TOKEN)], "{}").await;
+        assert_eq!((r.status().as_u16(), code(&r).as_str()), (404, "not_found"));
+    }
+    assert_eq!(sim.calls().values().sum::<u64>(), 2);
+}
+
+#[tokio::test]
+async fn seed_buckets_and_calls_inspection() {
+    let sim = Simulator::new();
+    let a = sim.seed("zeta");
+    assert_eq!(sim.seed("zeta"), a, "idempotent");
+    sim.seed("alpha");
+    assert_eq!(sim.buckets(), ["alpha", "zeta"]);
+    let b = sim.seed("alpha");
+    upload(&sim, &b, "f", b"x").await;
+    upload(&sim, &b, "g", b"x").await;
+    download(&sim, "alpha", "f", "GET", None).await;
+    let id = start_large(&sim, &b, "l").await;
+    put_part(&sim, &id, "1", b"x").await;
+    // Rejected requests count too.
+    raw(&sim, "POST", "/b2api/v4/b2_list_buckets", &[], "{}").await;
+    let c = sim.calls();
+    assert_eq!(c["b2_upload_file"], 2);
+    assert_eq!(c["b2_download_file_by_name"], 1);
+    assert_eq!(c["b2_upload_part"], 1);
+    assert_eq!(c["b2_start_large_file"], 1);
+    assert_eq!(c["b2_list_buckets"], 1);
+}
+
+#[tokio::test]
+async fn scripted_503_then_success_exercises_retry() {
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_list_buckets",
+        1,
+        503,
+        "service_unavailable",
+        "try later",
+    )]);
+    let r = api(&sim, "b2_list_buckets", json!({})).await;
+    assert_eq!(
+        (r.status().as_u16(), code(&r).as_str()),
+        (503, "service_unavailable")
+    );
+    assert_eq!(api(&sim, "b2_list_buckets", json!({})).await.status(), 200);
+    assert_eq!(sim.calls()["b2_list_buckets"], 2);
+}
+
+#[tokio::test]
+async fn scripted_401_expired_token_exercises_refresh() {
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_list_buckets",
+        2,
+        401,
+        "expired_auth_token",
+        "expired",
+    )]);
+    assert_eq!(api(&sim, "b2_list_buckets", json!({})).await.status(), 200);
+    let r = api(&sim, "b2_list_buckets", json!({})).await;
+    assert_eq!(
+        (r.status().as_u16(), code(&r).as_str()),
+        (401, "expired_auth_token")
+    );
+    let a = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_authorize_account",
+        &[("authorization", concat!("Basic ", "eDp5"))],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(a.status(), 200);
+    assert_eq!(api(&sim, "b2_list_buckets", json!({})).await.status(), 200);
+}
+
+#[tokio::test]
+async fn every_fixture_response_parses_with_core_types() {
+    let sim = Simulator::new();
+    let a = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_authorize_account",
+        &[("authorization", concat!("Basic ", "eDp5"))],
+        Bytes::new(),
+    )
+    .await;
+    serde_json::from_slice::<AuthorizeAccountResponse>(a.body()).unwrap();
+    let bucket = sim.seed("bk");
+    let l = api(&sim, "b2_list_buckets", json!({})).await;
+    serde_json::from_slice::<ListBucketsResponse>(l.body()).unwrap();
+    let u = api(&sim, "b2_get_upload_url", json!({"bucketId": bucket})).await;
+    serde_json::from_slice::<UploadUrlResponse>(u.body()).unwrap();
+    let f = upload(&sim, &bucket, "f", b"x").await;
+    serde_json::from_slice::<FileVersion>(f.body()).unwrap();
+    let n = api(&sim, "b2_list_file_names", json!({"bucketId": bucket})).await;
+    serde_json::from_slice::<ListFileNamesResponse>(n.body()).unwrap();
+    let e = api(&sim, "b2_hide_file", json!({})).await;
+    serde_json::from_slice::<ErrorBody>(e.body()).unwrap();
+    // The fixtures themselves still parse (drift on either side fails here).
+    serde_json::from_str::<AuthorizeAccountResponse>(AUTHORIZE_TEMPLATE).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_uploads_to_simulator() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bk");
+    let mut tasks = Vec::new();
+    for i in 0..16 {
+        let (sim, bucket) = (sim.clone(), bucket.clone());
+        tasks.push(tokio::spawn(async move {
+            let name = format!("f{i:02}");
+            assert_eq!(
+                upload(&sim, &bucket, &name, name.as_bytes()).await.status(),
+                200
+            );
+            let d = download(&sim, "bk", &name, "GET", None).await;
+            assert_eq!(d.body().as_ref(), name.as_bytes());
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+    assert_eq!(sim.calls()["b2_upload_file"], 16);
+    let r = api(&sim, "b2_list_file_names", json!({"bucketId": bucket})).await;
+    assert_eq!(json_of(&r)["files"].as_array().unwrap().len(), 16);
+}
+
+#[tokio::test]
+async fn bucket_error_responses_match_b2_shape() {
+    let sim = Simulator::new();
+    let r = api(
+        &sim,
+        "b2_create_bucket",
+        json!({"bucketName": "bk", "bucketType": "allPrivate"}),
+    )
+    .await;
+    assert_eq!(r.status().as_u16(), 200);
+    let b: Bucket = serde_json::from_slice(r.body()).unwrap();
+    let r = api(
+        &sim,
+        "b2_create_bucket",
+        json!({"bucketName": "bk", "bucketType": "allPrivate"}),
+    )
+    .await;
+    assert_eq!(
+        (r.status().as_u16(), code(&r).as_str()),
+        (409, "duplicate_bucket_name")
+    );
+    let r = api(
+        &sim,
+        "b2_update_bucket",
+        json!({"bucketId": "nope", "bucketType": "allPublic"}),
+    )
+    .await;
+    assert_eq!(
+        (r.status().as_u16(), code(&r).as_str()),
+        (400, "bad_bucket_id")
+    );
+    let r = api(
+        &sim,
+        "b2_update_bucket",
+        json!({"bucketId": b.bucket_id, "ifRevisionIs": 99}),
+    )
+    .await;
+    assert_eq!(r.status().as_u16(), 409);
+    let r = api(
+        &sim,
+        "b2_update_bucket",
+        json!({"bucketId": b.bucket_id, "ifRevisionIs": 1, "bucketType": "allPublic"}),
+    )
+    .await;
+    let b2: Bucket = serde_json::from_slice(r.body()).unwrap();
+    assert_eq!((b2.revision, b2.bucket_type), (2, BucketType::AllPublic));
+
+    upload(&sim, &b.bucket_id, "f", b"x").await;
+    let r = api(&sim, "b2_delete_bucket", json!({"bucketId": b.bucket_id})).await;
+    assert_eq!(r.status().as_u16(), 400);
+    assert_eq!(
+        download(&sim, "bk", "f", "GET", None).await.status(),
+        200,
+        "files preserved"
+    );
+    let id = start_large(&sim, &sim.seed("other"), "l").await;
+    let other = sim.seed("other");
+    assert_eq!(
+        api(&sim, "b2_delete_bucket", json!({"bucketId": other}))
+            .await
+            .status(),
+        400
+    );
+    api(&sim, "b2_cancel_large_file", json!({"fileId": id})).await;
+    assert_eq!(
+        api(&sim, "b2_delete_bucket", json!({"bucketId": other}))
+            .await
+            .status(),
+        200
+    );
+}

@@ -1,0 +1,3 @@
+kind: Added
+body: Add the HttpTransport seam and the in-crate offline Simulator (behind the simulator feature) that answers a subset of /b2api/v4/ from memory.
+time: 2026-11-30T13:00:00.000000-06:00
