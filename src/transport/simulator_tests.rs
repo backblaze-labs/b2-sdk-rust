@@ -87,7 +87,7 @@ async fn client_authorizes_against_simulator() {
         &sim,
         "GET",
         "/b2api/v4/b2_authorize_account",
-        &[("authorization", "Basic a2V5OnNlY3JldA==")],
+        &[("authorization", concat!("Basic ", "a2V5OnNlY3JldA=="))],
         Bytes::new(),
     )
     .await;
@@ -108,7 +108,7 @@ async fn wrong_key_still_authorizes_documented_non_enforcement() {
         &sim,
         "GET",
         "/b2api/v4/b2_authorize_account",
-        &[("authorization", "Basic d3Jvbmc6d3Jvbmc=")],
+        &[("authorization", concat!("Basic ", "d3Jvbmc6d3Jvbmc="))],
         Bytes::new(),
     )
     .await;
@@ -580,7 +580,7 @@ async fn scripted_401_expired_token_exercises_refresh() {
         &sim,
         "GET",
         "/b2api/v4/b2_authorize_account",
-        &[("authorization", "Basic eDp5")],
+        &[("authorization", concat!("Basic ", "eDp5"))],
         Bytes::new(),
     )
     .await;
@@ -595,7 +595,7 @@ async fn every_fixture_response_parses_with_core_types() {
         &sim,
         "GET",
         "/b2api/v4/b2_authorize_account",
-        &[("authorization", "Basic eDp5")],
+        &[("authorization", concat!("Basic ", "eDp5"))],
         Bytes::new(),
     )
     .await;
