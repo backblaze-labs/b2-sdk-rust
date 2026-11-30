@@ -42,3 +42,19 @@ Also depends on: bucket-crud (Wave 1).
 - A `.changes/unreleased` changie fragment is added.
 - The demo stub ../rust-sdk-demo/src/capabilities/bucket_lifecycle.rs is filled and `cargo run` (simulator) reports `bucket-lifecycle` as PASS (not PENDING).
 If not green after 3 attempts: file an issue "bucket-lifecycle: <blocker>", mark the demo stub Skipped with the issue link, continue.
+
+## Conformance subchecks (Rust demo), TDD
+
+Fill `../rust-sdk-demo/src/capabilities/bucket_lifecycle.rs` with a thorough set of named subchecks via the shared
+`Checks` harness (`Checks::new("bucket-lifecycle")`, then `.check(name, || async { … }).await` per case) — **one per
+behavior, edge (nil vs empty, clearing, filters, boundaries) and error path this capability's spec lists**,
+covering as many client-facing possibilities as it has. The blazer demo runs 7–15 per capability; aim for
+comparable breadth. **TDD:** write each subcheck first so it fails against the unimplemented code, then
+implement, then green. **If you see conformance cases beyond what the spec enumerates — more real client
+usage worth exercising — add them.** What each subcheck asserts comes from this capability's Rust spec
+(which encodes the deliberate differences from blazer), not blazer's Go.
+
+This capability's **Done** condition is extended: `cargo run` in simulator mode reports `bucket-lifecycle` with
+**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
+Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
+remain the offline gate.

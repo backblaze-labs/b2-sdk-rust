@@ -50,3 +50,19 @@ Applies only when a later run un-defers this plan; the autonomous run skips it.
 - The demo stub `../rust-sdk-demo/src/capabilities/large_compose_mixed.rs` filled; `cargo run` (simulator) reports `large-compose-mixed` PASS (not PENDING).
 
 If not green after 3 attempts: file issue "large-compose-mixed: <blocker>", mark the stub Skipped with the link, continue.
+
+## Conformance subchecks (Rust demo), TDD
+
+Fill `../rust-sdk-demo/src/capabilities/large_compose_mixed.rs` with a thorough set of named subchecks via the shared
+`Checks` harness (`Checks::new("large-compose-mixed")`, then `.check(name, || async { … }).await` per case) — **one per
+behavior, edge (nil vs empty, clearing, filters, boundaries) and error path this capability's spec lists**,
+covering as many client-facing possibilities as it has. The blazer demo runs 7–15 per capability; aim for
+comparable breadth. **TDD:** write each subcheck first so it fails against the unimplemented code, then
+implement, then green. **If you see conformance cases beyond what the spec enumerates — more real client
+usage worth exercising — add them.** What each subcheck asserts comes from this capability's Rust spec
+(which encodes the deliberate differences from blazer), not blazer's Go.
+
+This capability's **Done** condition is extended: `cargo run` in simulator mode reports `large-compose-mixed` with
+**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
+Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
+remain the offline gate.
