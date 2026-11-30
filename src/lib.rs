@@ -1,12 +1,12 @@
 //! Backblaze B2 Cloud Storage SDK for Rust.
 //!
-//! Placeholder crate: the API is designed through `intent/initial-rust-sdk`.
+//! This crate currently provides the foundation types: ID newtypes, the v4 wire types and the
+//! `X-Bz-File-Name` / `X-Bz-Info-*` percent-encoding codec.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_builds() {}
-}
+pub mod codec;
+pub mod types;
+
+pub use types::CoreError;

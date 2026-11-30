@@ -1,0 +1,202 @@
+mod common;
+
+use b2_sdk::types::auth::AuthorizeAccountResponse;
+use b2_sdk::types::bucket::ListBucketsResponse;
+use b2_sdk::types::error_body::ErrorBody;
+use b2_sdk::types::file::{FileVersion, ListFileNamesResponse};
+use b2_sdk::types::upload::UploadUrlResponse;
+use b2_sdk::types::{BucketType, Capability, ContentSha1, Sha1Digest};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+
+/// Deserialize `v` as the type behind `name` and re-serialize it.
+fn roundtrip(name: &str, v: &Value) -> Value {
+    fn go<T: DeserializeOwned + Serialize>(v: &Value) -> Value {
+        serde_json::to_value(serde_json::from_value::<T>(v.clone()).unwrap()).unwrap()
+    }
+    match name {
+        n if n.starts_with("authorize_account") => go::<AuthorizeAccountResponse>(v),
+        "upload_url" => go::<UploadUrlResponse>(v),
+        "upload_file" => go::<FileVersion>(v),
+        "list_file_names" => go::<ListFileNamesResponse>(v),
+        "list_buckets" => go::<ListBucketsResponse>(v),
+        "error" => go::<ErrorBody>(v),
+        n => panic!("unmapped fixture {n}"),
+    }
+}
+
+/// Adds an unknown field to every JSON object except free-form string maps.
+fn inject(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            for (k, child) in m.iter_mut() {
+                if k != "fileInfo" && k != "bucketInfo" {
+                    inject(child);
+                }
+            }
+            m.insert("futureField2027".into(), json!({"nested": true}));
+        }
+        Value::Array(a) => a.iter_mut().for_each(inject),
+        _ => {}
+    }
+}
+
+#[test]
+fn r7_fixtures_round_trip() {
+    for name in common::FIXTURES {
+        let orig = common::json(name);
+        assert_eq!(roundtrip(name, &orig), orig, "{name}");
+    }
+}
+
+#[test]
+fn r7_fixtures_contain_no_credentials() {
+    for name in common::FIXTURES {
+        let t = common::text(name);
+        for (i, _) in t.match_indices("K00").chain(t.match_indices("005")) {
+            let tail: String = t[i + 3..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            assert!(tail.len() < 10, "{name}: credential-like token at byte {i}");
+        }
+    }
+}
+
+#[test]
+fn r3_unknown_fields_are_ignored() {
+    for name in common::FIXTURES {
+        let orig = common::json(name);
+        let mut injected = orig.clone();
+        inject(&mut injected);
+        assert_ne!(injected, orig, "{name}: injection must change the input");
+        assert_eq!(roundtrip(name, &injected), orig, "{name}");
+    }
+}
+
+#[test]
+fn r4_unknown_capability_round_trips() {
+    let mut v = common::json("authorize_account_master");
+    v["apiInfo"]["storageApi"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("writeQuantumBuckets"));
+    let parsed: AuthorizeAccountResponse = serde_json::from_value(v.clone()).unwrap();
+    assert!(
+        parsed
+            .api_info
+            .storage_api
+            .capabilities
+            .contains(&Capability::Unknown("writeQuantumBuckets".into()))
+    );
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), v);
+}
+
+#[test]
+fn r4_unknown_bucket_type_round_trips() {
+    let t: BucketType = serde_json::from_value(json!("quantum")).unwrap();
+    assert_eq!(t, BucketType::Unknown("quantum".into()));
+    assert_eq!(serde_json::to_value(&t).unwrap(), json!("quantum"));
+}
+
+#[test]
+fn r8_authorize_shapes() {
+    let load = |n| -> AuthorizeAccountResponse { serde_json::from_value(common::json(n)).unwrap() };
+
+    let m = load("authorize_account_master");
+    let s = &m.api_info.storage_api;
+    assert_eq!(m.account_id.as_str(), "0123456789ab");
+    assert_eq!(m.application_key_expiration_timestamp, None);
+    assert_eq!(s.api_url, "https://api000.backblazeb2.com");
+    assert_eq!(s.download_url, "https://f000.backblazeb2.com");
+    assert_eq!(s.s3_api_url, "https://s3.us-west-000.backblazeb2.com");
+    assert_eq!(s.recommended_part_size, 100_000_000);
+    assert_eq!(s.absolute_minimum_part_size, 5_000_000);
+    assert!(s.capabilities.contains(&Capability::ListKeys));
+    assert_eq!(s.allowed.buckets, None);
+    assert_eq!(s.allowed.name_prefix, None);
+
+    let one = load("authorize_account_single_bucket");
+    let a = &one.api_info.storage_api.allowed;
+    let b = a.buckets.as_ref().unwrap();
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].id.as_str(), "4a48fe8875c6214145260818");
+    assert_eq!(b[0].name.as_deref(), Some("example-bucket"));
+    assert_eq!(a.name_prefix.as_deref(), Some("photos/"));
+    assert_eq!(
+        one.application_key_expiration_timestamp.unwrap().0,
+        1_893_456_000_000
+    );
+
+    let multi = load("authorize_account_multi_bucket");
+    let names: Vec<_> = multi
+        .api_info
+        .storage_api
+        .allowed
+        .buckets
+        .unwrap()
+        .into_iter()
+        .map(|b| b.name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            Some("example-bucket-a".into()),
+            Some("example-bucket-b".into())
+        ]
+    );
+
+    let del = load("authorize_account_deleted_bucket");
+    let b = del.api_info.storage_api.allowed.buckets.unwrap();
+    assert_eq!(b[0].name, None);
+}
+
+#[test]
+fn r9_error_body() {
+    let e: ErrorBody = serde_json::from_value(common::json("error")).unwrap();
+    assert_eq!(e.status, Some(401));
+    assert_eq!(e.code.as_deref(), Some("bad_auth_token"));
+    assert_eq!(e.message.as_deref(), Some("Authorization token is invalid"));
+
+    let e: ErrorBody = serde_json::from_str(r#"{"status":503,"extra":[1]}"#).unwrap();
+    assert_eq!((e.status, e.code, e.message), (Some(503), None, None));
+}
+
+#[test]
+fn r2_sha1_known_answers() {
+    for (input, hex) in [
+        (&b"abc"[..], "a9993e364706816aba3e25717850c26c9cd0d89d"),
+        (&b""[..], "da39a3ee5e6b4b0d3255bfef95601890afd80709"),
+    ] {
+        let d = Sha1Digest::from_hex(hex).unwrap();
+        assert_eq!(d.0.as_slice(), Sha1::digest(input).as_slice());
+        assert_eq!(d.to_string(), hex);
+    }
+}
+
+#[test]
+fn r2_sha1_rejects_bad_input() {
+    let ok = "a9993e364706816aba3e25717850c26c9cd0d89d";
+    assert!(Sha1Digest::from_hex(&ok[..39]).is_err());
+    assert!(Sha1Digest::from_hex(&format!("{ok}0")).is_err());
+    assert!(Sha1Digest::from_hex(&ok.replace('a', "g")).is_err());
+    assert!(Sha1Digest::from_hex(&ok.to_uppercase()).is_err());
+    assert!(matches!(
+        Sha1Digest::from_hex(""),
+        Err(b2_sdk::CoreError::Serialization(_))
+    ));
+}
+
+#[test]
+fn r2_none_is_distinct_from_a_digest() {
+    let list: ListFileNamesResponse =
+        serde_json::from_value(common::json("list_file_names")).unwrap();
+    assert!(matches!(list.files[0].content_sha1, ContentSha1::Digest(_)));
+    assert_eq!(list.files[1].content_sha1, ContentSha1::None);
+    assert_eq!(
+        ContentSha1::parse("hex_digits_at_end").unwrap(),
+        ContentSha1::HexDigitsAtEnd
+    );
+}

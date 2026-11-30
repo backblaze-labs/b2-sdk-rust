@@ -1,0 +1,14 @@
+{
+  "buckets": [
+    {
+      "accountId": "0123456789ab",
+      "bucketId": "4a48fe8875c6214145260818",
+      "bucketName": "example-bucket",
+      "bucketType": "allPrivate",
+      "bucketInfo": {},
+      "corsRules": [],
+      "lifecycleRules": [],
+      "revision": 2
+    }
+  ]
+}

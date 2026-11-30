@@ -1,0 +1,31 @@
+{
+  "files": [
+    {
+      "accountId": "0123456789ab",
+      "action": "upload",
+      "bucketId": "4a48fe8875c6214145260818",
+      "contentLength": 3,
+      "contentMd5": "900150983cd24fb0d6963f7d28e17f72",
+      "contentSha1": "a9993e364706816aba3e25717850c26c9cd0d89d",
+      "contentType": "text/plain",
+      "fileId": "4_z4a48fe8875c6214145260818_f000000000000000a_d20261101_m000000_c000_v0001000_t0000",
+      "fileInfo": {},
+      "fileName": "a.txt",
+      "uploadTimestamp": 1761955200000
+    },
+    {
+      "accountId": "0123456789ab",
+      "action": "upload",
+      "bucketId": "4a48fe8875c6214145260818",
+      "contentLength": 200000000,
+      "contentMd5": null,
+      "contentSha1": "none",
+      "contentType": "application/octet-stream",
+      "fileId": "4_z4a48fe8875c6214145260818_f000000000000000b_d20261101_m000001_c000_v0001000_t0001",
+      "fileInfo": {"large_file_sha1": "a9993e364706816aba3e25717850c26c9cd0d89d"},
+      "fileName": "big.bin",
+      "uploadTimestamp": 1761955260000
+    }
+  ],
+  "nextFileName": "big.bin0"
+}
