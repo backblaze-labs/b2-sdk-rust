@@ -1,0 +1,467 @@
+//! The `Client`: construction, authorization, the shared session and the coalesced single-refresh
+//! 401 gate (R1–R4, R6–R9).
+//!
+//! A [`Client`] wraps an `Arc<ClientInner>`, so cloning is cheap and every clone shares one
+//! authorized session (R3). It is concrete (no type parameters), `Clone + Send + Sync + Debug +
+//! 'static`, and every public async method's future is `Send` (R2). Construction authorizes once
+//! (or reuses a cached session) and populates the session (R1, R8).
+//!
+//! On a non-upload `401`, [`Client::post_json`] re-authorizes **at most once per operation** and
+//! coalesces concurrent refreshes onto a single `b2_authorize_account` using a generation counter
+//! held with the session: the first task to reach the gate at the generation that produced the 401
+//! re-authorizes and bumps the generation; every later task sees a newer generation and retries
+//! without a second login (R4). A `401` whose B2 code is `unauthorized` or `access_denied` is a
+//! permission/lock refusal and triggers no refresh; a second consecutive refresh-eligible `401` is
+//! an error; and `b2_authorize_account` is never itself re-logged-in.
+
+use crate::auth::store::StoredSession;
+use crate::auth::{AuthSession, InMemoryStore, SessionStore};
+use crate::error::Error;
+use crate::secret::Secret;
+use crate::transport::HttpTransport;
+use crate::transport::host::{self, HostPolicy};
+use crate::transport::user_agent;
+use crate::types::ApplicationKeyId;
+use crate::types::auth::AuthorizeAccountResponse;
+use crate::types::error_body::ErrorBody;
+use bytes::Bytes;
+use http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use std::sync::{Arc, RwLock};
+
+#[cfg(feature = "reqwest-backend")]
+use crate::transport::ReqwestTransport;
+
+/// The default authorize endpoint base.
+const DEFAULT_API_BASE: &str = "https://api.backblazeb2.com";
+
+/// Options for [`Client::new`]: a custom transport, an API-base override, a `User-Agent` suffix, a
+/// session store, and the `danger_`-prefixed host-allowlist override for the local simulator (R8).
+#[derive(Default)]
+pub struct ClientOptions {
+    transport: Option<Arc<dyn HttpTransport>>,
+    api_base: Option<String>,
+    user_agent_suffix: Option<String>,
+    store: Option<Arc<dyn SessionStore>>,
+    danger_accept_any_host: bool,
+}
+
+impl std::fmt::Debug for ClientOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientOptions")
+            .field("transport", &self.transport.as_ref().map(|_| "<custom>"))
+            .field("api_base", &self.api_base)
+            .field("user_agent_suffix", &self.user_agent_suffix)
+            .field("store", &self.store.as_ref().map(|_| "<custom>"))
+            .field("danger_accept_any_host", &self.danger_accept_any_host)
+            .finish()
+    }
+}
+
+impl ClientOptions {
+    /// Default options: the `reqwest` backend, the production API base, an in-memory session store
+    /// and strict host validation.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Injects a custom [`HttpTransport`] (the test seam uses this to supply the simulator).
+    pub fn transport(mut self, transport: Arc<dyn HttpTransport>) -> Self {
+        self.transport = Some(transport);
+        self
+    }
+
+    /// Overrides the base URL `b2_authorize_account` is sent to.
+    pub fn api_base(mut self, api_base: impl Into<String>) -> Self {
+        self.api_base = Some(api_base.into());
+        self
+    }
+
+    /// Appends a caller suffix to the `User-Agent` (rejected at construction if it contains CR/LF).
+    pub fn user_agent_suffix(mut self, suffix: impl Into<String>) -> Self {
+        self.user_agent_suffix = Some(suffix.into());
+        self
+    }
+
+    /// Supplies a custom [`SessionStore`] in place of the in-memory default.
+    pub fn session_store(mut self, store: Arc<dyn SessionStore>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// Relaxes host validation to permit `http`, non-443 ports and any host. For the in-crate
+    /// simulator only — never a production option.
+    pub fn danger_accept_any_host(mut self) -> Self {
+        self.danger_accept_any_host = true;
+        self
+    }
+}
+
+/// Credentials: the key ID (not secret) and the application key (redacted).
+#[derive(Debug)]
+struct Credentials {
+    key_id: ApplicationKeyId,
+    key: Secret<String>,
+}
+
+/// The session plus the generation that produced it; both move together under one lock so a reader
+/// never pairs a session with the wrong generation.
+#[derive(Debug)]
+struct SessionState {
+    session: Arc<AuthSession>,
+    generation: u64,
+}
+
+/// The shared client state behind the `Arc`.
+#[derive(Debug)]
+struct ClientInner {
+    transport: Arc<dyn HttpTransport>,
+    credentials: Credentials,
+    api_base: String,
+    user_agent: String,
+    host_policy: HostPolicy,
+    store: Arc<dyn SessionStore>,
+    session: RwLock<SessionState>,
+    /// Serializes refreshes so concurrent 401s coalesce onto one `b2_authorize_account` (R4).
+    refresh_lock: tokio::sync::Mutex<()>,
+}
+
+/// An async B2 client. Cheap to clone; clones share one authorized session.
+#[derive(Debug, Clone)]
+pub struct Client {
+    inner: Arc<ClientInner>,
+}
+
+impl Client {
+    /// Constructs a client for `key_id` / `key`, authorizing immediately unless a valid cached
+    /// session is found in the store (R1, R8).
+    pub async fn new(
+        key_id: impl Into<String>,
+        key: impl Into<String>,
+        options: ClientOptions,
+    ) -> Result<Self, Error> {
+        let credentials = Credentials {
+            key_id: ApplicationKeyId::new(key_id.into())?,
+            key: Secret::new(key.into()),
+        };
+        // R7: a CR/LF or otherwise invalid suffix fails here, before any network call.
+        let user_agent = user_agent::build(options.user_agent_suffix.as_deref())?;
+        let host_policy = if options.danger_accept_any_host {
+            HostPolicy::Danger
+        } else {
+            HostPolicy::Strict
+        };
+        let api_base = options
+            .api_base
+            .unwrap_or_else(|| DEFAULT_API_BASE.to_string());
+        host::validate(&api_base, host_policy)?;
+        let transport = resolve_transport(options.transport, host_policy)?;
+        let store = options
+            .store
+            .unwrap_or_else(|| Arc::new(InMemoryStore::new()) as Arc<dyn SessionStore>);
+
+        // R8: reuse a cached session only for the same key with URLs that still pass validation;
+        // anything else (absent, corrupt, key-mismatched, bad host) falls back to a fresh authorize.
+        let cached = store
+            .load(credentials.key_id.as_str())
+            .and_then(|stored| session_from_stored(stored, host_policy).ok());
+        let session = match cached {
+            Some(session) => session,
+            None => {
+                let session = do_authorize(
+                    &transport,
+                    &credentials,
+                    &api_base,
+                    &user_agent,
+                    host_policy,
+                )
+                .await?;
+                store.save(&to_stored(&credentials.key_id, &session));
+                session
+            }
+        };
+
+        Ok(Self {
+            inner: Arc::new(ClientInner {
+                transport,
+                credentials,
+                api_base,
+                user_agent,
+                host_policy,
+                store,
+                session: RwLock::new(SessionState {
+                    session: Arc::new(session),
+                    generation: 0,
+                }),
+                refresh_lock: tokio::sync::Mutex::new(()),
+            }),
+        })
+    }
+
+    /// The authorized account ID.
+    pub fn account_id(&self) -> crate::types::AccountId {
+        self.inner.current().0.account_id.clone()
+    }
+
+    /// Sends an authorized JSON `POST` to the B2 Native API `endpoint` (for example
+    /// `"b2_list_buckets"`), re-authorizing once on a refresh-eligible `401` (R4).
+    ///
+    /// Returns the response whatever its status; the caller classifies a non-`401` error status.
+    /// Returns [`Error::Auth`] only when a refresh-eligible `401` persists after a single
+    /// re-authorize, and [`Error::Transport`] when the exchange cannot complete.
+    pub async fn post_json(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
+        let mut refreshed = false;
+        loop {
+            let (session, generation) = self.inner.current();
+            let request = self
+                .inner
+                .build_api_request(endpoint, &session, body.clone())?;
+            let response = self.inner.transport.execute(request).await?;
+
+            if response.status() == StatusCode::UNAUTHORIZED && should_reauth(&response) {
+                if refreshed {
+                    // R4: a second consecutive refresh-eligible 401 is an error, not a second login.
+                    return Err(Error::Auth(
+                        "request remained unauthorized after re-authorizing".into(),
+                    ));
+                }
+                self.inner.refresh(generation).await?;
+                refreshed = true;
+                continue;
+            }
+            return Ok(response);
+        }
+    }
+}
+
+impl ClientInner {
+    /// Snapshots the current session and its generation atomically.
+    fn current(&self) -> (Arc<AuthSession>, u64) {
+        let state = self.session.read().unwrap_or_else(|e| e.into_inner());
+        (state.session.clone(), state.generation)
+    }
+
+    /// Coalesced re-authorize (R4). The caller passes the generation that produced its 401; if the
+    /// session has already advanced past it, another task refreshed and this one just retries.
+    async fn refresh(&self, captured_generation: u64) -> Result<(), Error> {
+        let _guard = self.refresh_lock.lock().await;
+        // The generation check is the coalescing gate: without it every concurrent 401 would start
+        // its own b2_authorize_account (a refresh storm). Covered by the barrier test in R4.
+        {
+            let state = self.session.read().unwrap_or_else(|e| e.into_inner());
+            if state.generation != captured_generation {
+                return Ok(());
+            }
+        }
+        // b2_authorize_account is never itself re-logged-in: a 401 here becomes Err below, not a
+        // recursive refresh (R4).
+        let session = do_authorize(
+            &self.transport,
+            &self.credentials,
+            &self.api_base,
+            &self.user_agent,
+            self.host_policy,
+        )
+        .await?;
+        self.store
+            .save(&to_stored(&self.credentials.key_id, &session));
+        {
+            let mut state = self.session.write().unwrap_or_else(|e| e.into_inner());
+            state.session = Arc::new(session);
+            state.generation += 1;
+        }
+        Ok(())
+    }
+
+    /// Builds an authorized `POST` to `{api_url}/b2api/v4/{endpoint}` with the token header marked
+    /// sensitive (R5).
+    fn build_api_request(
+        &self,
+        endpoint: &str,
+        session: &AuthSession,
+        body: Bytes,
+    ) -> Result<Request<Bytes>, Error> {
+        let url = format!(
+            "{}/b2api/v4/{endpoint}",
+            session.api_url.trim_end_matches('/')
+        );
+        let mut token = HeaderValue::from_str(session.token())
+            .map_err(|_| Error::Auth("authorization token is not a valid header value".into()))?;
+        token.set_sensitive(true);
+        Request::builder()
+            .method(Method::POST)
+            .uri(url)
+            .header(header::AUTHORIZATION, token)
+            .header(header::USER_AGENT, self.user_agent.as_str())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .map_err(|e| Error::InvalidConfig(format!("building request: {e}")))
+    }
+}
+
+/// Performs `b2_authorize_account` and validates the endpoints it returns (R1, R6).
+async fn do_authorize(
+    transport: &Arc<dyn HttpTransport>,
+    credentials: &Credentials,
+    api_base: &str,
+    user_agent: &str,
+    host_policy: HostPolicy,
+) -> Result<AuthSession, Error> {
+    let url = format!(
+        "{}/b2api/v4/b2_authorize_account",
+        api_base.trim_end_matches('/')
+    );
+    let basic = format!(
+        "Basic {}",
+        base64_encode(
+            format!(
+                "{}:{}",
+                credentials.key_id.as_str(),
+                credentials.key.expose()
+            )
+            .as_bytes()
+        )
+    );
+    let mut auth = HeaderValue::from_str(&basic)
+        .map_err(|_| Error::InvalidConfig("credentials are not a valid header value".into()))?;
+    auth.set_sensitive(true);
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(url)
+        .header(header::AUTHORIZATION, auth)
+        .header(header::USER_AGENT, user_agent)
+        .body(Bytes::new())
+        .map_err(|e| Error::InvalidConfig(format!("building authorize request: {e}")))?;
+
+    let response = transport.execute(request).await?;
+    if !response.status().is_success() {
+        // Deliberately excludes the body and token: just the status.
+        return Err(Error::Auth(format!(
+            "b2_authorize_account returned HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    let parsed: AuthorizeAccountResponse = serde_json::from_slice(response.body())
+        .map_err(|e| Error::Serialization(format!("parsing authorize response: {e}")))?;
+    session_from_response(parsed, host_policy)
+}
+
+/// Builds and validates an [`AuthSession`] from a fresh authorize response.
+fn session_from_response(
+    response: AuthorizeAccountResponse,
+    host_policy: HostPolicy,
+) -> Result<AuthSession, Error> {
+    let storage = response.api_info.storage_api;
+    host::validate(&storage.api_url, host_policy)?;
+    host::validate(&storage.download_url, host_policy)?;
+    Ok(AuthSession::new(
+        response.account_id,
+        response.authorization_token,
+        storage.api_url,
+        storage.download_url,
+        storage.s3_api_url,
+        storage.recommended_part_size,
+        storage.absolute_minimum_part_size,
+        storage.allowed,
+        response.application_key_expiration_timestamp,
+    ))
+}
+
+/// Rebuilds an [`AuthSession`] from a cached document, re-validating its URLs (R6, R8).
+fn session_from_stored(
+    stored: StoredSession,
+    host_policy: HostPolicy,
+) -> Result<AuthSession, Error> {
+    host::validate(&stored.api_url, host_policy)?;
+    host::validate(&stored.download_url, host_policy)?;
+    Ok(AuthSession::new(
+        stored.account_id,
+        stored.authorization_token,
+        stored.api_url,
+        stored.download_url,
+        stored.s3_api_url,
+        stored.recommended_part_size,
+        stored.absolute_minimum_part_size,
+        stored.allowed,
+        stored.application_key_expiration_timestamp,
+    ))
+}
+
+/// Snapshots a live session into a persistable document (never the application key, R8).
+fn to_stored(key_id: &ApplicationKeyId, session: &AuthSession) -> StoredSession {
+    StoredSession {
+        application_key_id: key_id.as_str().to_string(),
+        account_id: session.account_id.clone(),
+        authorization_token: session.token().to_string(),
+        api_url: session.api_url.clone(),
+        download_url: session.download_url.clone(),
+        s3_api_url: session.s3_api_url.clone(),
+        recommended_part_size: session.recommended_part_size,
+        absolute_minimum_part_size: session.absolute_minimum_part_size,
+        allowed: session.allowed.clone(),
+        application_key_expiration_timestamp: session.application_key_expiration_timestamp,
+    }
+}
+
+/// Whether a `401` warrants a re-authorize: every code except the permission/lock refusals
+/// `unauthorized` and `access_denied`; a missing or unparseable code re-authorizes (R4).
+fn should_reauth(response: &Response<Bytes>) -> bool {
+    match b2_code(response.body()) {
+        Some(code) => code != "unauthorized" && code != "access_denied",
+        None => true,
+    }
+}
+
+/// Extracts the B2 error code from a response body, if present and parseable.
+fn b2_code(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<ErrorBody>(body).ok()?.code
+}
+
+/// Resolves the transport: a caller-injected one, else the default `reqwest` backend.
+fn resolve_transport(
+    injected: Option<Arc<dyn HttpTransport>>,
+    host_policy: HostPolicy,
+) -> Result<Arc<dyn HttpTransport>, Error> {
+    if let Some(transport) = injected {
+        return Ok(transport);
+    }
+    #[cfg(feature = "reqwest-backend")]
+    {
+        Ok(Arc::new(ReqwestTransport::new(host_policy)?) as Arc<dyn HttpTransport>)
+    }
+    #[cfg(not(feature = "reqwest-backend"))]
+    {
+        let _ = host_policy;
+        Err(Error::InvalidConfig(
+            "no transport available: enable the `reqwest-backend` feature or inject one".into(),
+        ))
+    }
+}
+
+/// Standard base64 (RFC 4648) with padding. A few lines, so no dependency is pulled in for it.
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;

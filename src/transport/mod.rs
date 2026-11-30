@@ -1,13 +1,24 @@
 //! The HTTP transport seam.
 //!
-//! This module currently defines only the [`HttpTransport`] trait. The `reqwest` backend, the auth
-//! session, the refresh gate and retry policy belong to `foundation/transport-auth` and
-//! `foundation/errors-retries` and build on this trait.
+//! This module defines the [`HttpTransport`] trait (the single test seam), the shared host-validation
+//! helper ([`host`]), the `User-Agent` builder ([`user_agent`]) and the default `reqwest` backend.
+//! The auth session and refresh gate build on this trait (see `src/auth/`, `src/client.rs`); the
+//! retry policy belongs to `foundation/errors-retries`.
 
 use bytes::Bytes;
 use http::{Request, Response};
 use std::future::Future;
 use std::pin::Pin;
+
+pub mod host;
+pub mod user_agent;
+
+pub use host::HostPolicy;
+
+#[cfg(feature = "reqwest-backend")]
+mod reqwest_backend;
+#[cfg(feature = "reqwest-backend")]
+pub use reqwest_backend::ReqwestTransport;
 
 #[cfg(any(test, feature = "simulator"))]
 mod simulator;

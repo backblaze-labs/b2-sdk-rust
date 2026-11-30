@@ -1,13 +1,21 @@
 //! Backblaze B2 Cloud Storage SDK for Rust.
 //!
-//! This crate currently provides the foundation types: ID newtypes, the v4 wire types and the
-//! `X-Bz-File-Name` / `X-Bz-Info-*` percent-encoding codec.
+//! This crate provides the foundation: the core wire types, the `X-Bz-File-Name` / `X-Bz-Info-*`
+//! codec, the [`transport`] seam, and the [`Client`] with its authorization session and coalesced
+//! single-refresh 401 gate ([`auth`], [`client`]).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod auth;
+pub mod client;
 pub mod codec;
+pub mod error;
+pub mod secret;
 pub mod transport;
 pub mod types;
 
+pub use client::{Client, ClientOptions};
+pub use error::Error;
+pub use secret::Secret;
 pub use types::CoreError;
