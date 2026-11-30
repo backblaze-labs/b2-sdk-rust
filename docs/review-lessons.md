@@ -1,3 +1,12 @@
+---
+type: reference
+title: "Review lessons"
+description: "Recurring review findings, grouped, with links to the PRs that raised them."
+status: active
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+---
+
 # Review lessons
 
 Recurring findings and the incidents behind them. Each lesson names the class of

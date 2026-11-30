@@ -1,3 +1,12 @@
+---
+type: reference
+title: "Review process"
+description: "Review layers, risk tiers and metrics."
+status: active
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+---
+
 # Review process: layers, tiers and metrics
 
 How this repo keeps review fast without letting bugs through, adapted from
