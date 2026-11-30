@@ -1,14 +1,18 @@
 ---
 type: Intent
-title: "Client construction and authorization"
-description: "The Client, authorize, session reuse and refresh, persistence, transport, User-Agent and host validation."
+title: "Transport and authorization (foundation)"
+description: "The Client, authorize, session reuse and refresh, the transport seam, User-Agent and host validation. Foundation every capability depends on."
 status: draft
 stale_after: 2027-05-30T00:00:00Z
 owner: team:applied-ai
 ---
 
-# Intent: Client construction and authorization
+# Intent: Transport and authorization (foundation)
 Author: Felipe Fumero, Applied AI. Issue: #19. Status: draft.
+
+Foundation module, not one of the 34 capabilities: every feature depends on it. The user-facing
+session-reuse capability (`client.auth_persistence`) is specified in
+`features/client-auth-persistence/` and builds on the session store defined here.
 
 ## Problem
 Every B2 operation needs an authorized session: a token and the API, download and upload endpoints that

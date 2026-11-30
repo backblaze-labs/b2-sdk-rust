@@ -1,16 +1,34 @@
 ---
 type: Spec
-title: "Client construction and authorization"
-description: "Numbered requirements and design for the Client, authorization session, refresh, persistence, transport and host validation."
+title: "Transport and authorization (foundation)"
+description: "Numbered requirements and design for the Client, authorization session, refresh, transport seam and host validation."
 status: draft
 stale_after: 2027-05-30T00:00:00Z
 owner: team:applied-ai
-implements: docs/product-specs/client-auth/intent.md
+implements: docs/product-specs/foundation/transport-auth/intent.md
 ---
 
-# Spec: Client construction and authorization
+# Spec: Transport and authorization (foundation)
 From: intent.md (Felipe Fumero). Status: ready for review.
-Covers capabilities: `client.auth_persistence` (plus the `b2_authorize_account` foundation every capability depends on).
+Foundation module: every capability depends on it. It provides the `b2_authorize_account` session and the
+transport seam; the user-facing persistence capability (`client.auth_persistence`) is
+`features/client-auth-persistence`.
+
+## What it does
+Constructs the `Client`, authorizes on construction, caches and shares the `AuthSession` across clones,
+refreshes it once per operation on an expired-token 401 (coalescing concurrent refreshes), validates every
+B2 endpoint before use, sets the User-Agent, and exposes the `HttpTransport` seam for a custom backend or
+the in-crate test transport.
+
+## What it does not do
+No feature operations (buckets, files, keys live in their own folders); no retry backoff policy (that is
+`foundation/errors-retries`); no blocking client (a later feature); no env-var reading (the caller passes
+credentials in); no S3 / SigV4.
+
+## Limits & caveats
+Async-only (tokio). Endpoints must be HTTPS on `*.backblazeb2.com`; the allowlist is overridable only via a
+`danger_`-prefixed builder for the local simulator. No whole-call timeout by default — the caller bounds an
+operation with a deadline. A second consecutive 401 is an error, not a second re-login.
 
 Sources: Core SDKs page §7 (login/token refresh) and §9 (defaults, worked example); the Blazer usage
 guide (Client, persistence, custom transport); the agent-readiness R-table (R02–R09). Where the external

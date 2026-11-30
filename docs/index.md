@@ -9,16 +9,16 @@ The SDK mirrors the Go SDK ([`blazer`](https://github.com/Backblaze/blazer)) sur
 | File | Read it when |
 | --- | --- |
 | [../ARCHITECTURE.md](../ARCHITECTURE.md) | You need the module responsibilities and dependency rules. |
-| [product-specs/README.md](product-specs/README.md) | You start a feature: the intent → spec → plan flow and the full feature list. |
-| [product-specs/client-auth/](product-specs/client-auth/) | Worked example of all three artifacts (intent, spec, plan). |
+| [product-specs/README.md](product-specs/README.md) | You start a feature: the layout, the 34-capability list, and the spec template. |
+| [product-specs/foundation/transport-auth/](product-specs/foundation/transport-auth/) | Worked example of the intent + spec shape. |
 
 ## Feature specs
 
-Each feature has an intent and a spec under `product-specs/<slug>/`, and a plan under
-`exec-plans/active/<slug>/`. The index of features is in
+Each capability has an intent and a spec under `product-specs/features/<slug>/`; the three shared modules
+are under `product-specs/foundation/<slug>/`. The index is in
 [product-specs/README.md](product-specs/README.md).
 
 ## Exec plans
 
-- `exec-plans/active/<slug>/plan.md` — plans in progress.
-- `exec-plans/completed/<slug>/plan.md` — plans whose work has merged.
+Build plans (`exec-plans/active/<slug>/plan.md`) are written in a later PR, after the specs here are
+reviewed and merged.
