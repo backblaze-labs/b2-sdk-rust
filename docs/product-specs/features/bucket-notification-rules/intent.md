@@ -1,0 +1,35 @@
+---
+type: Intent
+title: "Bucket event notification rules"
+description: "Get and replace a bucket's webhook event notification rules with b2_get_bucket_notification_rules and b2_set_bucket_notification_rules."
+status: draft
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+---
+
+# Intent: Bucket event notification rules
+Author: Felipe Fumero, Applied AI. Issue: #19. Status: draft.
+
+## Problem
+B2 can post an event to a webhook when files are created or removed. The rules live on the bucket and are read and written as a whole. Callers need typed rules and a safe read-modify-write path, because setting rules replaces the entire set and a nil or empty list clears it. The Go SDK exposes `Bucket.NotificationRules` and `Bucket.SetNotificationRules`, and its guide shows reading first and refusing to silently replace a same-name rule.
+
+## Proposed outcome
+`BucketsClient::notification_rules(bucket_id)` and `set_notification_rules(bucket_id, rules)` with typed `NotificationRule` values, a documented replace-all contract, and a serialized read-modify-write helper so concurrent updates in one process do not lose rules.
+
+## Affected users and APIs
+- Rust applications and tools that provision or inspect B2 buckets.
+- `Client::buckets()` and the wire types in `core-types`.
+- `b2_get_bucket_notification_rules` and `b2_set_bucket_notification_rules`.
+- Receivers of the events use `bucket-inbound-webhook` to verify and parse them.
+- Depends on `bucket-crud` for the bucket handle.
+
+## Constraints
+- Unit-testable offline through the injected `HttpTransport` mock; no live account needed for the default suite.
+- Async-only (tokio); every public future is `Send`. Reuses the `Client` session, retries and error type from `foundation/transport-auth` and `foundation/errors-retries`.
+- Setting rules is replace-all: the submitted list becomes the full set, and an empty list clears it.
+- A rule's signing secret and custom header values are secrets: never logged, never `Debug`-printed, never in errors.
+- Suspension (`isSuspended`, `suspensionReason`) is managed by the service; the SDK reads it and never sets it.
+
+## Open questions
+- Whether the in-process update lock is per `Client` or per bucket ID. Recommended: per bucket ID, resolved in the spec.
+- Whether a helper `upsert_rule` is offered. Recommended: yes, as a thin read-modify-write over the two calls.

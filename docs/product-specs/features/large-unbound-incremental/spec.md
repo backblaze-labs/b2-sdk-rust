@@ -1,0 +1,104 @@
+---
+type: Spec
+title: "Unknown-length stream upload"
+description: "Numbered requirements and design for slabbing an unknown-length stream into part-sized buffers with single-upload fallback."
+status: draft
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+implements: docs/product-specs/features/large-unbound-incremental/intent.md
+---
+
+# Spec: Unknown-length stream upload
+From: intent.md (Felipe Fumero). Status: ready for review.
+Covers capability: `large.unbound_incremental`.
+
+## What it does
+Reads an unknown-length async stream into part-sized slabs. If the stream ends on the first read with
+fewer bytes than the part size, it uploads once with `b2_upload_file`. Otherwise it starts a large file
+and uploads each full slab as a numbered part (through the concurrency bound), hashing each slab, and
+finishes with the ordered `partSha1Array`.
+
+## What it does not do
+No whole-file SHA-1 at start (unknown for an unbounded stream); no resume (the source cannot be re-read,
+see `large-resume`); no automatic retry of the source stream; no disk-backed slab buffer in the first
+version; no sources with known size (use `files-upload`); no multi-stream concatenation.
+
+## Limits & caveats
+The size is unknown, so `large_file_sha1` is not written; integrity rests on per-part SHA-1s checked by
+B2, and a later download has no whole-file checksum to verify (`contentSha1` is `none`). EOF on the first
+read below one part size is a single upload; a stream of exactly one part size followed by EOF is also a
+single upload. A part-sized stream with more data is a large file with at least 2 parts. A stream longer
+than 10,000 parts of the chosen size fails when part 10,001 is reached, so pick a part size for the
+expected maximum. Peak memory is `concurrency x part size` plus one slab being filled. The source is not
+replayable, so a failed part is retried from its buffered slab only; a source read error is
+non-retryable.
+
+Sources: Core SDKs page §9 (part size, checksums), Go SDK usage guide "Stream uploads with io.Reader"
+(`Writer.Write`, `ReadFrom`, buffering), wire rules on exact length and large-file checksum. Where the
+research and the Core SDKs page disagree, the Core SDKs page wins.
+
+## Requirements
+
+- **R1.** `upload_stream(bucket_id, name, reader, options)` MUST accept an `AsyncRead + Send + Unpin` (or a
+  byte `Stream`) of unknown length and read it in slabs of the configured part size (default the
+  recommended part size from authorize, 100 MB if unknown; minimum 5 MB). — Verify:
+  `stream_slabs_match_part_size` with a reader yielding odd-sized chunks.
+- **R2.** If EOF is reached before the first slab is full, the SDK MUST perform a single `b2_upload_file`
+  with that buffer and SHA-1 and MUST NOT call `b2_start_large_file`. — Verify:
+  `stream_short_eof_uses_single_upload`.
+- **R3.** If EOF coincides with exactly one full slab, the SDK MUST perform a single upload, not a
+  one-part large file. — Verify: `stream_exact_one_part_is_single_upload`.
+- **R4.** If a second byte exists after the first full slab, the SDK MUST call `b2_start_large_file` and
+  upload the first slab as part 1, then each following slab as parts 2..N. — Verify:
+  `stream_over_one_part_starts_large_file` at part size + 1 bytes.
+- **R5.** Each slab MUST be uploaded with its own SHA-1 and an exact `Content-Length` (no chunked
+  encoding), and the final slab MAY be smaller than the part size. — Verify:
+  `stream_part_headers_exact_length_and_sha1` and `stream_final_short_part_allowed`.
+- **R6.** `b2_finish_large_file` MUST receive `partSha1Array` in part order; `large_file_sha1` MUST NOT be
+  written, and the result MUST report the whole-file checksum as unavailable. — Verify:
+  `stream_finish_orders_part_sha1s` and `stream_has_no_large_file_sha1`.
+- **R7.** Slab reading MUST be backpressured by the concurrency bound of `large.concurrent_parts`; at most
+  `concurrency` slabs plus the one being filled MAY be buffered. — Verify:
+  `stream_memory_bounded_by_concurrency` with a counting buffer gauge and a fast reader.
+- **R8.** A part failure MUST retry from the buffered slab with a new part upload URL (`large-multipart`
+  R6); a source read error MUST abort the upload, call `b2_cancel_large_file` best-effort and return the
+  read error, non-retryable. — Verify: `stream_part_retry_from_buffer` and
+  `stream_source_error_cancels_and_is_not_retried`.
+- **R9.** A stream that would need more than 10,000 parts MUST fail with `InvalidConfig` naming the limit,
+  cancel the large file, and not upload part 10,001. — Verify: `stream_exceeding_10000_parts_fails` using
+  a minimum-size part configuration in a mock-sized test.
+- **R10.** Dropping the future MUST stop reading the source, abort in-flight parts and cancel the large
+  file. — Verify: `stream_drop_stops_reading_and_cancels`.
+
+## Design
+
+A `SlabReader` wraps the source and fills a pooled `BytesMut` of part size, looping `read` until the slab
+is full or EOF. The first slab decides the path: a short or exact-length-with-EOF slab goes to the
+`files-upload` single-request path (a peek read of one byte distinguishes "exactly one part" from "more
+data"); otherwise a `LargeUpload` job starts and each slab is handed, with its part number and SHA-1, to
+the concurrent engine (`large-concurrent-parts`) after a permit is acquired. A fixed pool of
+`concurrency + 1` buffers provides the memory bound. File info carries no `large_file_sha1`. The slab
+pool and reader live in `src/large/stream.rs`.
+
+## How each constraint in the intent is met
+
+| Constraint | Met by |
+| --- | --- |
+| Whole-file SHA-1 unknown; per-part SHA-1 verifies | R5, R6 |
+| Exact `Content-Length`, fully buffered slabs | R5 |
+| EOF on first short read means single upload | R2, R3 |
+| Same limits as `large.multipart` | R4, R9 |
+| Bounded memory | R7 |
+
+## Open questions from the intent
+
+- `large_file_sha1` for unknown length: resolved — omitted in this mode, documented. (R6)
+- File-backed slab buffer: resolved — not in the first version; in-memory only. (R7)
+
+## Areas of concern
+
+1. The "exactly one part then EOF" boundary: an off-by-one creates an invalid one-part large file. Owner:
+   Applied AI. Covered by R3 and R4 and a surviving-mutant gate.
+2. Missing whole-file checksum weakens end-to-end verification for streamed uploads. Owner: Applied AI.
+   Documented in Limits & caveats and R6; callers needing it should use a seekable source.
+3. Memory use at high concurrency with large parts. Owner: Applied AI. Covered by R7.
