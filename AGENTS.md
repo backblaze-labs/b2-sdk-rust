@@ -9,7 +9,13 @@ This is a map, not a manual. Follow the pointers to the real source of truth.
 
 | Where | What |
 |---|---|
-| [`intent/`](intent/README.md) | AI-native SDLC artifact chain per change (`intent.md` -> `spec.md` -> `plan.md`), with templates. Start with [`intent/initial-rust-sdk/`](intent/initial-rust-sdk/intent.md). |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Module responsibilities and dependency rules. Read before touching `src/`. |
+| [`docs/index.md`](docs/index.md) | Index of all contributor docs. |
+| [`docs/product-specs/`](docs/product-specs/README.md) | Per-feature `intent.md` + `spec.md` (numbered requirements R1..): 34 capabilities under `features/`, 3 shared modules under `foundation/`. |
+| [`docs/exec-plans/active/`](docs/exec-plans/active/rust-sdk-build/plan.md) | Build plans. **To implement the SDK, start at [`rust-sdk-build/plan.md`](docs/exec-plans/active/rust-sdk-build/plan.md)** — the goal, wave order and loop. |
+| [`docs/b2-contracts.md`](docs/b2-contracts.md) | B2 behavior facts and SDK conventions, with the source and test that pin each. Read before touching any B2 call. |
+| [`docs/testing.md`](docs/testing.md), [`docs/testing-standard.md`](docs/testing-standard.md) | Test levels and the TDD loop; what evidence a PR carries. |
+| [`docs/design-docs/`](docs/design-docs/index.md) | Recorded design decisions and threat models (credentials). |
 | [`.claude/skills/`](.claude/skills/ai-native-sdlc/SKILL.md) | The AI-native SDLC plays; start with `ai-native-sdlc`. |
 | [`REVIEW.md`](REVIEW.md) | Review passes, the AI reviewer contract, how to answer findings, who approves. |
 | [`docs/review-process.md`](docs/review-process.md) | Review layers, risk tiers ([`.github/review-policy.json`](.github/review-policy.json)), metrics, admin setup. [`docs/review-lessons.md`](docs/review-lessons.md) holds recurring findings. |
@@ -18,17 +24,18 @@ This is a map, not a manual. Follow the pointers to the real source of truth.
 | [`RELEASE.md`](RELEASE.md) | Release steps and the `make release-check` security gate. |
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting and the security-relevant areas. |
 | `.changes/` | changie fragments; `CHANGELOG.md` is generated from them, never hand-edited. |
-| [`src/`](src/lib.rs) | The `b2-sdk` library crate (placeholder until `intent/initial-rust-sdk` has an approved plan). |
+| [`src/`](src/lib.rs) | The `b2-sdk` library crate. Built from the specs in `docs/product-specs/` and the plans in `docs/exec-plans/active/`; the layout is in [`ARCHITECTURE.md`](ARCHITECTURE.md). |
+| [`../rust-sdk-demo`](https://github.com/backblaze-labs/b2-sdk-rust) | A sibling client-perspective demo/acceptance harness: one stub per capability, run against the in-crate simulator. Fill each stub as its feature lands. |
 | [`../b2-sdk-typescript`](https://github.com/backblaze-labs/b2-sdk-typescript) | Sibling SDK. Reference for API surface, simulator-based testing and wire shapes; not a template to copy line by line. |
 
 ## AI-native SDLC
 
-Larger changes follow the artifact chain `intent/<slug>/intent.md` (problem, in
-the originator's words) -> `spec.md` (numbered requirements R1..) -> `plan.md`
-(files, order, proof), with a human approving each hand-off. Never mark an
-artifact approved on someone's behalf. Start with the `ai-native-sdlc` skill,
-which routes to the next `sdlc-*` play from what exists. Small, low-blast-radius
-changes can go straight to a planned PR.
+Larger changes follow the artifact chain `docs/product-specs/<slug>/intent.md`
+(problem, in the originator's words) -> `spec.md` (numbered requirements R1..) ->
+`docs/exec-plans/active/<slug>/plan.md` (files, order, proof), with a human
+approving each hand-off. Never mark an artifact approved on someone's behalf.
+Start with the `ai-native-sdlc` skill, which routes to the next `sdlc-*` play
+from what exists. Small, low-blast-radius changes can go straight to a planned PR.
 
 ## Commands
 

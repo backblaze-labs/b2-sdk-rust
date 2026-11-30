@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The canonical verification gate is `make verify` (fmt check, clippy -D warnings,
+# tests, docs, review-tooling tests). This is the Repo Context Standard's single
+# `scripts/verify` entry point; it delegates so there is one gate, not two.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec make verify
