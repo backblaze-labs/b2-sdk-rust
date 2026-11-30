@@ -17,6 +17,7 @@
 use crate::auth::store::StoredSession;
 use crate::auth::{AuthSession, InMemoryStore, SessionStore};
 use crate::error::Error;
+use crate::retry::{self, CallClass, RetryPolicy, Sleeper, TokioSleeper};
 use crate::secret::Secret;
 use crate::transport::HttpTransport;
 use crate::transport::host::{self, HostPolicy};
@@ -26,6 +27,7 @@ use crate::types::auth::AuthorizeAccountResponse;
 use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 #[cfg(feature = "reqwest-backend")]
@@ -123,6 +125,19 @@ struct ClientInner {
     session: RwLock<SessionState>,
     /// Serializes refreshes so concurrent 401s coalesce onto one `b2_authorize_account` (R4).
     refresh_lock: tokio::sync::Mutex<()>,
+    /// Retry/backoff defaults (Core SDKs §9) for the operation-level executor (errors-retries R5).
+    policy: RetryPolicy,
+    /// Where the executor's backoff waits go; the real client uses real (or paused) time.
+    sleeper: Arc<dyn Sleeper>,
+    /// Seeds each operation's own jitter stream, so concurrent retries never share state (R10).
+    seed: AtomicU64,
+}
+
+impl ClientInner {
+    /// A fresh, unshared jitter seed for one operation.
+    fn next_seed(&self) -> u64 {
+        self.seed.fetch_add(1, Ordering::Relaxed)
+    }
 }
 
 /// An async B2 client. Cheap to clone; clones share one authorized session.
@@ -193,6 +208,9 @@ impl Client {
                     generation: 0,
                 }),
                 refresh_lock: tokio::sync::Mutex::new(()),
+                policy: RetryPolicy::default(),
+                sleeper: Arc::new(TokioSleeper),
+                seed: AtomicU64::new(0),
             }),
         })
     }
@@ -206,8 +224,8 @@ impl Client {
     /// `"b2_list_buckets"`), re-authorizing once on a refresh-eligible `401` (R4).
     ///
     /// Returns the response whatever its status; the caller classifies a non-`401` error status.
-    /// Returns [`Error::Auth`] only when a refresh-eligible `401` persists after a single
-    /// re-authorize, and [`Error::Transport`] when the exchange cannot complete.
+    /// Returns an [`crate::ErrorKind::Api`] error only when a refresh-eligible `401` persists after a single
+    /// re-authorize, and an [`crate::ErrorKind::Transport`] error when the exchange cannot complete.
     pub async fn post_json(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
         let mut refreshed = false;
         loop {
@@ -220,8 +238,9 @@ impl Client {
             if response.status() == StatusCode::UNAUTHORIZED && should_reauth(&response) {
                 if refreshed {
                     // R4: a second consecutive refresh-eligible 401 is an error, not a second login.
-                    return Err(Error::Auth(
-                        "request remained unauthorized after re-authorizing".into(),
+                    return Err(Error::api_status(
+                        401,
+                        "request remained unauthorized after re-authorizing",
                     ));
                 }
                 self.inner.refresh(generation).await?;
@@ -231,6 +250,45 @@ impl Client {
             return Ok(response);
         }
     }
+
+    /// Sends an authorized JSON API call through the operation-level retry executor
+    /// (`foundation/errors-retries` R3, R5, R6, R8): transient-failure retries wrap [`Self::post_json`],
+    /// which already handles the single `401` auth refresh (R4). `endpoint` is the B2 method name
+    /// (for example `"b2_list_buckets"`); its idempotency decides the retry set.
+    ///
+    /// A success or a non-retryable HTTP status is returned as `Ok(response)` for the caller to
+    /// classify; a transport/timeout failure or an exhausted retryable status returns `Err`.
+    pub async fn send_api(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
+        let idempotency = retry::idempotency_of(endpoint);
+        let seed = self.inner.next_seed();
+        retry::run(
+            &self.inner.policy,
+            self.inner.sleeper.as_ref(),
+            CallClass::Api,
+            idempotency,
+            seed,
+            |_try| {
+                let this = self;
+                let body = body.clone();
+                async move {
+                    let response = this.post_json(endpoint, body).await?;
+                    if is_retryable_status(response.status().as_u16()) {
+                        // Turn a transient HTTP status into a classified error the executor can act
+                        // on; a permanent status (400/403/…) is returned for the caller to classify.
+                        Err(Error::from_api_response(&response))
+                    } else {
+                        Ok(response)
+                    }
+                }
+            },
+        )
+        .await
+    }
+}
+
+/// The transient retry set: 408, 429 and 5xx (R3). A `401` is excluded — it is the auth gate's.
+fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
 }
 
 impl ClientInner {
@@ -284,8 +342,9 @@ impl ClientInner {
             "{}/b2api/v4/{endpoint}",
             session.api_url.trim_end_matches('/')
         );
-        let mut token = HeaderValue::from_str(session.token())
-            .map_err(|_| Error::Auth("authorization token is not a valid header value".into()))?;
+        let mut token = HeaderValue::from_str(session.token()).map_err(|_| {
+            Error::invalid_config("authorization token is not a valid header value")
+        })?;
         token.set_sensitive(true);
         Request::builder()
             .method(Method::POST)
@@ -294,7 +353,7 @@ impl ClientInner {
             .header(header::USER_AGENT, self.user_agent.as_str())
             .header(header::CONTENT_TYPE, "application/json")
             .body(body)
-            .map_err(|e| Error::InvalidConfig(format!("building request: {e}")))
+            .map_err(|e| Error::invalid_config(format!("building request: {e}")))
     }
 }
 
@@ -322,7 +381,7 @@ async fn do_authorize(
         )
     );
     let mut auth = HeaderValue::from_str(&basic)
-        .map_err(|_| Error::InvalidConfig("credentials are not a valid header value".into()))?;
+        .map_err(|_| Error::invalid_config("credentials are not a valid header value"))?;
     auth.set_sensitive(true);
     let request = Request::builder()
         .method(Method::GET)
@@ -330,18 +389,21 @@ async fn do_authorize(
         .header(header::AUTHORIZATION, auth)
         .header(header::USER_AGENT, user_agent)
         .body(Bytes::new())
-        .map_err(|e| Error::InvalidConfig(format!("building authorize request: {e}")))?;
+        .map_err(|e| Error::invalid_config(format!("building authorize request: {e}")))?;
 
     let response = transport.execute(request).await?;
     if !response.status().is_success() {
         // Deliberately excludes the body and token: just the status.
-        return Err(Error::Auth(format!(
-            "b2_authorize_account returned HTTP {}",
-            response.status().as_u16()
-        )));
+        return Err(Error::api_status(
+            response.status().as_u16(),
+            format!(
+                "b2_authorize_account returned HTTP {}",
+                response.status().as_u16()
+            ),
+        ));
     }
     let parsed: AuthorizeAccountResponse = serde_json::from_slice(response.body())
-        .map_err(|e| Error::Serialization(format!("parsing authorize response: {e}")))?;
+        .map_err(|e| Error::serialization(format!("parsing authorize response: {e}")))?;
     session_from_response(parsed, host_policy)
 }
 
@@ -431,8 +493,8 @@ fn resolve_transport(
     #[cfg(not(feature = "reqwest-backend"))]
     {
         let _ = host_policy;
-        Err(Error::InvalidConfig(
-            "no transport available: enable the `reqwest-backend` feature or inject one".into(),
+        Err(Error::invalid_config(
+            "no transport available: enable the `reqwest-backend` feature or inject one",
         ))
     }
 }

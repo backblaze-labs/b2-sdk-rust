@@ -5,6 +5,7 @@
 //! refresh test (R4).
 
 use super::*;
+use crate::error::ErrorKind;
 use crate::transport::{BoxFuture, ScriptedFailure, Simulator, TransportError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -343,7 +344,7 @@ async fn r4_second_consecutive_401_is_err() {
         .post_json("b2_list_buckets", empty_body())
         .await
         .expect_err("a second consecutive 401 is an error");
-    assert!(matches!(err, Error::Auth(_)), "got {err:?}");
+    assert_eq!(err.kind(), ErrorKind::Api, "got {err:?}");
     assert_eq!(
         sim.calls()
             .get("b2_authorize_account")
@@ -409,7 +410,7 @@ async fn r4_authorize_itself_401_is_not_relogged() {
         .post_json("b2_list_buckets", empty_body())
         .await
         .expect_err("a 401 from authorize surfaces, never a recursive relogin");
-    assert!(matches!(err, Error::Auth(_)), "got {err:?}");
+    assert_eq!(err.kind(), ErrorKind::Api, "got {err:?}");
     // construction authorize (1) + the one refresh attempt that 401'd (2); never a third.
     assert_eq!(
         sim.calls()
@@ -566,7 +567,7 @@ async fn r6_rejects_bad_hosts_and_redirects_without_token_leak() {
         .await
         .unwrap_err();
         assert!(
-            matches!(err, Error::InvalidUrlHost(_)),
+            err.kind() == ErrorKind::InvalidUrlHost,
             "{api_url} -> {err:?}"
         );
         assert!(
@@ -591,7 +592,7 @@ async fn r6_rejects_bad_hosts_and_redirects_without_token_leak() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, Error::Auth(_)), "302 -> {err:?}");
+    assert_eq!(err.kind(), ErrorKind::Api, "302 -> {err:?}");
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
@@ -615,7 +616,7 @@ async fn r7_crlf_user_agent_suffix_is_rejected() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, Error::InvalidConfig(_)), "got {err:?}");
+    assert_eq!(err.kind(), ErrorKind::InvalidConfig, "got {err:?}");
     // The rejection happens before any network call.
     assert!(sim.calls().is_empty());
 }
@@ -785,4 +786,91 @@ async fn r9_caller_deadline_cancels() {
     )
     .await;
     assert!(out.is_err(), "the caller's deadline cancels the operation");
+}
+
+// --- errors-retries R3: classification + re-auth over the B2 error-code table ----
+
+/// A B2 error body with `status` and an optional `code`.
+fn error_body(status: u16, code: Option<&str>) -> Bytes {
+    match code {
+        Some(c) => Bytes::from(format!(
+            r#"{{"status":{status},"code":"{c}","message":"x"}}"#
+        )),
+        None => Bytes::from(format!(r#"{{"status":{status},"message":"x"}}"#)),
+    }
+}
+
+#[test]
+fn r3_error_code_table_classifies_retry_and_reauth() {
+    // (status, code, is_retryable, reauth-when-401)
+    let rows: &[(u16, Option<&str>, bool, bool)] = &[
+        (408, None, true, false),
+        (429, Some("too_many_requests"), true, false),
+        (500, None, true, false),
+        (502, None, true, false),
+        (503, Some("service_unavailable"), true, false),
+        (504, None, true, false),
+        (400, Some("bad_request"), false, false),
+        (403, Some("cap_exceeded"), false, false),
+        (404, Some("not_found"), false, false),
+        (401, Some("expired_auth_token"), false, true),
+        (401, Some("bad_auth_token"), false, true),
+        (401, Some("unauthorized"), false, false),
+        (401, Some("access_denied"), false, false),
+    ];
+    for (status, code, retryable, reauth) in rows {
+        let response = reply(*status, error_body(*status, *code));
+        let err = Error::from_api_response(&response);
+        assert_eq!(err.status(), Some(*status));
+        assert_eq!(
+            err.is_retryable(),
+            *retryable,
+            "is_retryable for {status} {code:?}"
+        );
+        if *status == 401 {
+            assert_eq!(
+                super::should_reauth(&response),
+                *reauth,
+                "re-auth outcome for {status} {code:?}"
+            );
+        }
+    }
+    // The non-API permanent classifications from R3.
+    assert!(!Error::checksum_mismatch("sha1 differs").is_retryable());
+    assert!(!Error::invalid_url_host("look-alike host").is_retryable());
+}
+
+// --- errors-retries wiring: transient retry wraps the auth gate, not re-login ----
+
+#[tokio::test(start_paused = true)]
+async fn send_api_retries_a_transient_503_then_succeeds() {
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_list_buckets",
+        1,
+        503,
+        "service_unavailable",
+        "busy",
+    )]);
+    sim.seed("bucket-a");
+    let client = sim_client(&sim, "app-key").await;
+
+    // Time is paused, so the executor's ~1s backoff advances virtually and the test is instant.
+    let resp = client
+        .send_api("b2_list_buckets", empty_body())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        sim.calls().get("b2_list_buckets").copied().unwrap_or(0),
+        2,
+        "one 503 then a successful transient retry"
+    );
+    assert_eq!(
+        sim.calls()
+            .get("b2_authorize_account")
+            .copied()
+            .unwrap_or(0),
+        1,
+        "a transient 503 is retried by the executor, never re-authorized"
+    );
 }

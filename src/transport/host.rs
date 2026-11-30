@@ -26,27 +26,25 @@ const SUFFIX: &str = ".backblazeb2.com";
 
 /// Validates `url` against `policy`, returning the parsed [`Uri`] on success.
 ///
-/// On failure the returned [`Error::InvalidUrlHost`] names only the offending scheme/host, never any
+/// On failure the returned [`crate::ErrorKind::InvalidUrlHost`] names only the offending scheme/host, never any
 /// credential, so it is safe to log.
 pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
     let uri: Uri = url
         .parse()
-        .map_err(|_| Error::InvalidUrlHost(format!("not a valid URL: {url}")))?;
+        .map_err(|_| Error::invalid_url_host(format!("not a valid URL: {url}")))?;
 
     // Userinfo (`user:pass@host`) is rejected under either policy: it is never part of a B2 endpoint
     // and is a classic way to disguise the real host.
     let authority = uri
         .authority()
-        .ok_or_else(|| Error::InvalidUrlHost(format!("URL has no host: {url}")))?;
+        .ok_or_else(|| Error::invalid_url_host(format!("URL has no host: {url}")))?;
     if authority.as_str().contains('@') {
-        return Err(Error::InvalidUrlHost(
-            "URL must not contain userinfo".into(),
-        ));
+        return Err(Error::invalid_url_host("URL must not contain userinfo"));
     }
 
     let host = uri
         .host()
-        .ok_or_else(|| Error::InvalidUrlHost(format!("URL has no host: {url}")))?;
+        .ok_or_else(|| Error::invalid_url_host(format!("URL has no host: {url}")))?;
 
     if policy == HostPolicy::Danger {
         return Ok(uri);
@@ -55,7 +53,7 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
     match uri.scheme_str() {
         Some("https") => {}
         other => {
-            return Err(Error::InvalidUrlHost(format!(
+            return Err(Error::invalid_url_host(format!(
                 "scheme must be https, got {}",
                 other.unwrap_or("(none)")
             )));
@@ -64,12 +62,12 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
     if let Some(port) = uri.port_u16()
         && port != 443
     {
-        return Err(Error::InvalidUrlHost(format!(
+        return Err(Error::invalid_url_host(format!(
             "port must be 443, got {port}"
         )));
     }
     if host != APEX && !host.ends_with(SUFFIX) {
-        return Err(Error::InvalidUrlHost(format!(
+        return Err(Error::invalid_url_host(format!(
             "host {host} is not a backblazeb2.com endpoint"
         )));
     }

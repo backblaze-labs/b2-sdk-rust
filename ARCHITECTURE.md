@@ -41,7 +41,7 @@ seam, to B2. Login runs on the side and supplies the token and endpoints every r
 | `src/client.rs` | `Client` (`Arc<ClientInner>`), construction/authorize, cheap clone, the `client.buckets()` / `client.keys()` / `client.files()` domain sub-client accessors. |
 | `src/auth/` | `b2_authorize_account`, the cached `AuthSession` (token, `apiUrl`, `downloadUrl`, part sizes, allowed), and the coalesced single-refresh 401 gate. |
 | `src/transport/` | The `HttpTransport` trait (the test seam), the `reqwest` backend (User-Agent, timeouts, no redirects, host allowlist), and an in-crate mock/simulator. |
-| `src/retry.rs` | The operation-level retry executor: idempotency-aware retries, backoff + jitter, `Retry-After`, and upload-URL renewal (never account re-login on upload failure). |
+| `src/retry/` | The operation-level retry executor (`mod.rs` with the `run` / `run_upload` / `run_finish` loops, `policy.rs` for defaults and backoff arithmetic, `clock.rs` for the injectable `Sleeper`): idempotency-aware retries, backoff + jitter, `Retry-After`, and upload-URL renewal (never account re-login on upload failure). |
 | `src/error.rs` | The public `Error`, its `ErrorKind`, and the classification accessors (`status`, `b2_code`, `request_id`, `retry_after`, `is_retryable`). |
 | `src/types/` | ID newtypes (`BucketId`, `FileId`, …), wire request/response types (`#[non_exhaustive]`, extensible enums), and percent-encoding for `X-Bz-File-Name` / `X-Bz-Info-*`. |
 | `src/buckets.rs` | Bucket CRUD and settings (lifecycle, CORS, default encryption, Object Lock, replication config). |
