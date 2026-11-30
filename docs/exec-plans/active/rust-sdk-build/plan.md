@@ -1,0 +1,134 @@
+---
+type: Plan
+title: "Build the B2 Rust SDK (master plan)"
+description: "The goal, wave order and loop rules a long-running agent follows to implement the whole SDK from the per-feature plans."
+status: draft
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+implements: docs/product-specs/README.md
+---
+
+# Plan: Build the B2 Rust SDK (master)
+
+This is the top-level plan for an autonomous, long-running build. It carries the **goal** the agent runs
+toward, the **wave order**, and the **loop rule**. Each feature has its own `docs/exec-plans/active/<slug>/plan.md`
+with the concrete steps and its own green condition; this plan sequences them.
+
+## Goal
+
+Implement every per-feature plan under `docs/exec-plans/active/` in wave order until **all three** hold:
+
+1. `make verify` is green on the whole crate (fmt check, `clippy -D warnings`, tests, docs, review-tooling tests).
+2. The simulator-backed demo (`../rust-sdk-demo`, run with `cargo run`) reports every **simulator-supported** capability `PASS` and every **simulator-unsupported** capability `Skipped` (see "Simulator support" below) — **none left `PENDING`**.
+3. Every feature's requirements are covered by a test that **fails when the feature's code is reverted** (the `— Verify:` method named in each spec).
+
+When those three are true, the SDK's first version is done. **Never publish and never merge** — `cargo publish` is hook-gated and releases follow `RELEASE.md`; a human reviews and merges each PR.
+
+## The loop (how a long-running agent proceeds)
+
+```
+for each wave, in order:
+  for each feature in the wave:
+    read docs/product-specs/<features|foundation>/<slug>/{intent,spec}.md
+    read docs/exec-plans/active/<slug>/plan.md
+    implement it, following the plan's Order of work
+    run the feature's green condition (see its plan's "Done" section)
+    if green: commit "feat(<area>): <slug>", move to the next feature
+    if not green after 3 focused attempts:
+        file a GitHub issue "<slug>: <blocker>" with the failing output
+        mark the demo stub Skipped with the issue link
+        move to the next feature (do not block the run)
+  at the end of each wave: run `make verify` and the demo; open ONE PR for the wave
+continue until the Goal's three conditions all hold
+```
+
+A feature is **green** only when its own plan's Done section is satisfied — never on "it compiles" alone.
+
+## Branch and PR model (never wait on a human)
+
+Work on a **single branch** for the whole build (e.g. `build/rust-sdk`), committing per feature. Open a
+pull request for review as each wave completes, but **never wait for a review, an approval, or a merge to
+proceed** — keep committing the next wave to the same branch. Merging is a separate human step that does
+not gate the build; a human reviews and merges when ready, and the autonomous run does not stop for it.
+The only hard stops are the Goal being reached, or a feature exhausting its 3 attempts (file an issue,
+skip, continue). Opening a PR, filing an issue and pushing commits are all non-interactive (`gh`, `git`)
+and need no human.
+
+## Tools and environment (no human setup mid-run)
+
+Everything a Done section checks runs non-interactively in Codex's environment:
+- `make verify` needs the Rust toolchain (cargo, clippy, rustfmt) and the review-tooling deps already in
+  the repo — assume they are installed; if a toolchain piece is missing, that is an environment setup to
+  report once at the start, not a per-feature blocker.
+- Compile-fail tests use `trybuild`, a dev-dependency added to `Cargo.toml` — no system tool.
+- The changelog fragment: write the YAML file directly under `.changes/unreleased/` (the format is simple)
+  if `make changelog-new` / the `changie` tool / Go is not available. Do not block on the tool.
+- Never require a tool that needs interactive setup or a human. If a Done check names one that is absent,
+  substitute the equivalent non-interactive check and say which was used.
+
+## Waves (dependency order)
+
+Nothing in a wave may start before the earlier waves are green. Within a wave, features are independent
+and may be built in any order (or in parallel worktrees).
+
+**Wave 0 — foundation + the offline backend (blocks everything):**
+`core-types` · `transport-auth` · `errors-retries` · `client-simulator`
+
+**Wave 1 — core data plane:**
+`bucket-crud` · `keys-crud` · `keys-multi-bucket` · `files-list` · `files-metadata` · `files-upload` · `files-download-content` · `urls-native-download`
+
+**Wave 2 — large files, by-id, server-side copy:**
+`large-multipart` · `large-concurrent-parts` · `large-resume` · `large-unbound-incremental` · `large-parallel-download` · `files-download-by-id` · `files-server-side-copy`
+
+**Wave 3 — settings, lock, encryption, notifications, client:**
+`bucket-cors` · `bucket-lifecycle` · `bucket-replication-config` · `bucket-replication-helper` · `bucket-default-lock` · `bucket-notification-rules` · `bucket-inbound-webhook` · `files-hide` · `files-delete-version` · `enc-sse-b2` · `enc-sse-c` · `lock-per-file-retention` · `lock-legal-hold` · `lock-bypass-governance` · `client-auth-persistence` · `client-progress`
+
+**Deferred (specs and plans exist; do NOT build in this run):** `client-sync` · `large-compose-mixed`
+
+## The demo is the acceptance gate
+
+`../rust-sdk-demo` is a sibling checkout: a client's-eye harness with one stub per capability. It runs
+against the SDK's in-crate simulator (offline, no credentials), so it is part of the autonomous loop.
+
+- After **Wave 0**, enable the SDK dependency in `../rust-sdk-demo/Cargo.toml` (uncomment the `b2-sdk` path
+  line) and wire the `DemoCtx` to build a simulator-backed `Client`. From then on the demo compiles.
+- Each feature's plan includes filling that capability's stub (`../rust-sdk-demo/src/capabilities/<mod>.rs`)
+  so `cargo run` reports it `PASS` in simulator mode. That flip from `PENDING` to `PASS` is part of the
+  feature's green condition.
+- The **foundation** has no demo stub — it is proven by its own unit tests (`make verify`) and exercised
+  indirectly by every feature the demo runs.
+- Live B2 (`B2_DEMO_MODE=live`) is a **separate, human-triggered** pass, never part of the overnight loop.
+
+## Simulator support (what the demo can and cannot prove)
+
+The in-crate simulator implements a subset of B2 (see `client-simulator`). Capabilities whose endpoint it
+implements are proven **both** by their unit tests and by a demo `PASS`. Capabilities whose endpoint the
+simulator returns `501` for are proven by their **unit tests (MockTransport) + `make verify`** only; their
+demo stub returns `Skipped`, not `PASS`, and a live run exercises them end to end. This does **not** weaken
+the gate — every requirement still has a revert-sensitive unit test; the demo is an extra integration check
+where the simulator reaches.
+
+- **Simulator-supported (demo must reach `PASS`):** `bucket-crud`, `files-list`, `files-metadata`,
+  `files-upload`, `files-download-content`, `files-download-by-id`, `large-multipart`,
+  `large-concurrent-parts`, `large-unbound-incremental`, `large-parallel-download`, `files-delete-version`,
+  `bucket-cors`, `bucket-lifecycle`, `bucket-replication-config`, `bucket-replication-helper`,
+  `bucket-default-lock`, `enc-sse-b2`, `enc-sse-c`, `bucket-inbound-webhook` (pure, no endpoint),
+  `client-auth-persistence`, `client-progress`.
+- **Simulator-unsupported (demo stub `Skipped`; unit tests are the gate):** `keys-crud`, `keys-multi-bucket`,
+  `files-hide`, `large-resume`, `files-server-side-copy`, `urls-native-download`,
+  `bucket-notification-rules`, `lock-per-file-retention`, `lock-legal-hold`, `lock-bypass-governance`.
+
+## What is out of scope for the autonomous run
+
+- Publishing a release (hook-gated; `RELEASE.md`).
+- Merging any PR (human only).
+- Live-B2 testing in the loop (watched pass only).
+- The two deferred capabilities above.
+- The three "confirm live before release" items flagged in the specs (`bucket-default-lock` clear form,
+  SSE-C re-key, compliance-refusal codes) — built to the spec's recommendation, confirmed live later.
+
+## Bottom line
+
+The run is complete when `make verify` is green, the simulator demo is all-`PASS`, and every requirement
+has a revert-sensitive test. Anything that cannot reach green becomes a filed issue and a `Skipped` stub,
+and the run keeps going.

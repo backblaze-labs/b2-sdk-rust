@@ -1,0 +1,57 @@
+---
+type: Plan
+title: "Governance bypass on delete and retention removal"
+description: "Files, order of work, risks and green condition for the opt-in BypassGovernance marker on delete_version and update_retention."
+status: draft
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+implements: docs/product-specs/features/lock-bypass-governance/spec.md
+---
+
+# Plan: Governance bypass on delete and retention removal (from intent.md and spec.md)
+Wave: 3. Depends on: foundation (Wave 0), `lock-per-file-retention` and `files-delete-version` (both Wave 3, build them first).
+
+This feature changes two existing signatures: `files().update_retention` (from `lock-per-file-retention`) and `files().delete_version` (from `files-delete-version`) each take a per-call options argument (`UpdateRetentionOptions`, `DeleteVersionOptions`). Update every caller, test and demo stub of both in this change.
+
+## Files that change
+- `src/object_lock.rs` — `BypassGovernance` marker, `UpdateRetentionOptions::with_bypass_governance`, retention body always writing the boolean.
+- `src/files/` (delete-version module) — `DeleteVersionOptions::with_bypass_governance`; delete body omits the field unless set (`skip_serializing_if = "Option::is_none"`).
+- `src/lib.rs` — re-export the marker and options types.
+- `tests/bypass_governance.rs` — tests below; `tests/compile_fail/` (or the repo's trybuild location) for the no-client-level-bypass case.
+- `tests/fixtures/v4/` — 400 fixtures for compliance-refused and legal-hold-refused bypass.
+- Existing tests and `../rust-sdk-demo` call sites of `delete_version` / `update_retention` — update to the new options argument.
+- `.changes/unreleased/` — changie fragment.
+- `../rust-sdk-demo/src/capabilities/lock_bypass_governance.rs` — fill the stub.
+
+## Order of work
+1. Define `BypassGovernance` and add `Option<BypassGovernance>` to `DeleteVersionOptions` and `UpdateRetentionOptions`; both `Default` to no bypass; no setting on `Client` or its builder (R1).
+2. Change `delete_version(file_id, name, DeleteVersionOptions)` and `update_retention(.., UpdateRetentionOptions)` signatures; migrate all in-repo callers and the existing tests of both features (R1).
+3. Delete body: `"bypassGovernance": true` only when set, field absent otherwise (R2).
+4. Retention body: `true` when set, `false` otherwise (R3).
+5. Verify B2 refusals (missing capability, compliance, active legal hold) go through the shared classifier; never retry without the flag or strip it (R4).
+6. Rustdoc on the marker states compliance and legal hold are not bypassable; add the doctest and public-API snapshot; the marker exposes no way to name either (R5).
+7. Idempotent repeated `with_bypass_governance` (R6).
+8. `debug` logging of operation and file ID only, canary test for secrets (R7).
+9. Expired-token refresh on both calls, `Send` futures (R8, R9).
+10. Add the changie fragment and fill the demo stub (simulator refuses bypass on compliance and on held versions).
+
+## Risks
+- Area of concern 1 (bulk deletion with a bypass flag destroys data at scale): ship no bulk helper; default off, no client-level switch (R1).
+- Area of concern 2 (docs imply bypass overrides compliance): doctest and snapshot of the rustdoc text (R5).
+- Signature change breaks the two earlier features' tests; run their suites in full, not only the new tests.
+
+## Done — green condition (ALL hold before the next feature)
+- `make verify` green; paste output.
+- These tests pass and each FAILS when reverted: `bypass_defaults_off`, `no_client_level_bypass_api` (compile-fail), `delete_with_bypass_body_has_flag`, `delete_without_bypass_omits_flag`, `update_retention_with_bypass_body_has_flag`, `update_retention_without_bypass_sends_false`, `bypass_refused_for_compliance_error_classified`, `bypass_refused_for_legal_hold_error_classified`, `doc_test_states_bypass_limits`, `duplicate_bypass_option_idempotent`, `bypass_log_has_no_secrets`, `bypass_delete_refreshes_expired_token`, `bypass_calls_futures_are_send`.
+- A `.changes/unreleased` changie fragment added.
+- The demo stub `../rust-sdk-demo/src/capabilities/lock_bypass_governance.rs` filled; `cargo run` (simulator) reports `lock-bypass-governance` PASS (not PENDING).
+If not green after 3 attempts: file issue "lock-bypass-governance: <blocker>", mark the stub Skipped with the link, continue.
+
+## Simulator support (overrides the demo clause above)
+
+The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
+(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
+capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
+verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
+`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
+**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
