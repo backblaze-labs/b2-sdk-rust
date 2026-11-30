@@ -8,6 +8,7 @@
 #![warn(missing_docs)]
 
 pub mod auth;
+pub mod buckets;
 pub mod client;
 pub mod codec;
 pub mod error;

@@ -1,0 +1,3 @@
+kind: Added
+body: Add bucket CRUD - client.buckets() with create (idempotent on name, reporting existed), list (type/name/ID filters, per-bucket requests for restricted keys), get, update (nil keeps, empty clears, optional ifRevisionIs with a distinct conflict error) and delete, plus Error::is_conflict and Error::is_not_found.
+time: 2026-11-30T17:00:00.000000-06:00

@@ -132,6 +132,12 @@ impl Error {
         self
     }
 
+    /// Sets the B2 error code.
+    pub(crate) fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.0.code = Some(code.into());
+        self
+    }
+
     /// Attaches the underlying cause for the [`source`](StdError::source) chain (R4).
     pub(crate) fn with_source(mut self, source: BoxError) -> Self {
         self.0.source = Some(source);
@@ -210,6 +216,19 @@ impl Error {
             | ErrorKind::Serialization
             | ErrorKind::StreamIo => false,
         }
+    }
+
+    /// Whether the service answered `409 conflict` (a stale `ifRevisionIs`). Never retried. A
+    /// `409 duplicate_bucket_name` is a different failure and is not a conflict here.
+    pub fn is_conflict(&self) -> bool {
+        self.0.kind == ErrorKind::Api
+            && self.0.status == Some(409)
+            && self.0.code.as_deref() == Some("conflict")
+    }
+
+    /// Whether the requested resource was not found (HTTP `404`).
+    pub fn is_not_found(&self) -> bool {
+        self.0.kind == ErrorKind::Api && self.0.status == Some(404)
     }
 
     /// The human-readable message (secret-free by construction).

@@ -115,6 +115,9 @@ impl State {
             cors_rules: vec![],
             lifecycle_rules: vec![],
             revision: 1,
+            default_server_side_encryption: None,
+            file_lock_configuration: None,
+            replication_configuration: None,
         };
         self.buckets.push(bucket.clone());
         bucket
@@ -376,11 +379,21 @@ fn list_buckets(st: &mut State, req: &Request<Bytes>) -> Handled {
     let v = body_json(req)?;
     let id = v.get("bucketId").and_then(Value::as_str);
     let name = v.get("bucketName").and_then(Value::as_str);
+    let types: Option<Vec<&str>> = v
+        .get("bucketTypes")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect());
     let mut buckets: Vec<Bucket> = st
         .buckets
         .iter()
         .filter(|b| id.is_none_or(|i| b.bucket_id.as_str() == i))
         .filter(|b| name.is_none_or(|n| b.bucket_name == n))
+        // Like the service: `bucketTypes` filters by type, and "all" matches every type.
+        .filter(|b| {
+            types
+                .as_ref()
+                .is_none_or(|t| t.contains(&"all") || t.contains(&b.bucket_type.as_str()))
+        })
         .cloned()
         .collect();
     buckets.sort_by(|a, b| a.bucket_name.cmp(&b.bucket_name));

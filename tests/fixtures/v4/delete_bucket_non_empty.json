@@ -1,0 +1,5 @@
+{
+  "status": 400,
+  "code": "cannot_delete_non_empty_bucket",
+  "message": "Cannot delete non-empty bucket"
+}
