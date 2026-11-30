@@ -3,7 +3,7 @@
 //! The SDK sends `b2-sdk/<version> (rust/<rustc>; <os>/<arch>)` (the token and append order follow
 //! the Core SDKs page §9, a deliberate difference from blazer's `blazer/<version>`). A caller may
 //! append a suffix after it; a suffix with CR/LF or any other invalid HTTP header byte is rejected
-//! with [`Error::InvalidConfig`] rather than silently truncated.
+//! with [`crate::ErrorKind::InvalidConfig`] rather than silently truncated.
 
 use crate::error::Error;
 
@@ -20,7 +20,7 @@ pub fn base() -> String {
 
 /// Builds the full `User-Agent`, appending `suffix` after a space when present.
 ///
-/// Returns [`Error::InvalidConfig`] when `suffix` contains a control byte (CR/LF included) or any
+/// Returns [`crate::ErrorKind::InvalidConfig`] when `suffix` contains a control byte (CR/LF included) or any
 /// other byte not valid in an HTTP header value.
 pub fn build(suffix: Option<&str>) -> Result<String, Error> {
     let base = base();
@@ -33,13 +33,13 @@ pub fn build(suffix: Option<&str>) -> Result<String, Error> {
     // Reject control characters (CR/LF among them) and DEL; HeaderValue would also refuse these, but
     // doing it here yields a clear `InvalidConfig` instead of a transport-level failure.
     if suffix.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err(Error::InvalidConfig(
-            "User-Agent suffix must not contain control characters".into(),
+        return Err(Error::invalid_config(
+            "User-Agent suffix must not contain control characters",
         ));
     }
     if http::HeaderValue::from_str(&format!("{base} {suffix}")).is_err() {
-        return Err(Error::InvalidConfig(
-            "User-Agent suffix is not a valid HTTP header value".into(),
+        return Err(Error::invalid_config(
+            "User-Agent suffix is not a valid HTTP header value",
         ));
     }
     Ok(format!("{base} {suffix}"))
@@ -70,7 +70,7 @@ mod tests {
     #[test]
     fn rejects_crlf_suffix() {
         let err = build(Some("app/1.0\r\nX-Evil: 1")).unwrap_err();
-        assert!(matches!(err, crate::error::Error::InvalidConfig(_)));
+        assert_eq!(err.kind(), crate::error::ErrorKind::InvalidConfig);
     }
 
     #[test]

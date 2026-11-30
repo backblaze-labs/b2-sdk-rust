@@ -14,8 +14,9 @@ http = "1.5.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha1 = { version = "0.11.0", optional = true }
-# The refresh gate and shared session need tokio's sync primitives at runtime.
-tokio = { version = "1.54.1", features = ["sync"] }
+# The refresh gate and shared session need tokio's sync primitives; the retry executor's backoff
+# sleeps on tokio's timer.
+tokio = { version = "1.54.1", features = ["sync", "time"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"], optional = true }
 
 [features]
@@ -28,6 +29,6 @@ reqwest-backend = ["dep:reqwest"]
 [dev-dependencies]
 proptest = "1.12.0"
 sha1 = "0.11.0"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "sync"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "sync", "test-util"] }
 trybuild = "1.0.126"
 tempfile = "3.14.0"

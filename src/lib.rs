@@ -11,11 +11,12 @@ pub mod auth;
 pub mod client;
 pub mod codec;
 pub mod error;
+pub mod retry;
 pub mod secret;
 pub mod transport;
 pub mod types;
 
 pub use client::{Client, ClientOptions};
-pub use error::Error;
+pub use error::{Error, ErrorKind};
 pub use secret::Secret;
 pub use types::CoreError;

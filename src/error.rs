@@ -1,57 +1,300 @@
-//! The foundation error type.
+//! The public error type and its classification (`foundation/errors-retries` R1–R4).
 //!
-//! This is the minimal error surface `foundation/transport-auth` needs. The full public `Error` /
-//! `ErrorKind` with status/code/retry classification is `foundation/errors-retries`' job; it folds
-//! these variants in (see `ARCHITECTURE.md`, `src/error.rs` row). Every variant's `Display` and
-//! `Debug` is secret-free by construction: an application key or authorization token is never placed
-//! into an error message (R5).
+//! [`Error`] is a single public error for the whole crate: a boxed inner (so `size_of::<Error>()`
+//! stays at one pointer, R1), a `#[non_exhaustive]` [`ErrorKind`], the classification accessors
+//! ([`Error::status`], [`Error::b2_code`], [`Error::request_id`], [`Error::retry_after`],
+//! [`Error::is_retryable`], R2–R3), and a preserved [`std::error::Error::source`] chain that never
+//! exposes `reqwest::Error` in the public API (R4).
+//!
+//! This folds in the minimal error the transport-auth foundation shipped: construction lives in
+//! `pub(crate)` helpers used by `client`, `auth`, `transport` and the retry executor. Every message
+//! is secret-free by construction — an application key or authorization token is never placed into
+//! an error (R4, secret canary).
 
+use crate::types::error_body::ErrorBody;
+use bytes::Bytes;
+use http::Response;
+use std::error::Error as StdError;
 use std::fmt;
+use std::time::Duration;
 
-/// An error from client construction, authorization, host validation or transport.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A boxed, sendable underlying cause (I/O, TLS, serde) kept off the public API.
+pub type BoxError = Box<dyn StdError + Send + Sync + 'static>;
+
+/// The category of an [`Error`]. New variants may be added, so a `match` on it from another crate
+/// must carry a wildcard arm (`#[non_exhaustive]`, R1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Error {
+pub enum ErrorKind {
+    /// B2 answered with an error status and (usually) a B2 error code — see [`Error::b2_code`].
+    Api,
+    /// The HTTP exchange could not be completed before the request was sent (DNS, connect, TLS,
+    /// reset). Treated as a pre-transmission failure by the retry rules (R8).
+    Transport,
+    /// A request was sent but no response arrived in time (outcome unknown). A non-idempotent call
+    /// is not retried after this (R8).
+    Timeout,
+    /// A downloaded or uploaded body failed its SHA-1 check. Never retried (R3).
+    ChecksumMismatch,
+    /// A URL adopted from configuration or an authorize response failed host validation (R3).
+    InvalidUrlHost,
     /// A caller-supplied option is invalid (for example a `User-Agent` suffix containing CR/LF).
-    InvalidConfig(String),
-    /// A URL adopted from configuration or an authorize response failed host validation (R6).
-    InvalidUrlHost(String),
-    /// The HTTP exchange could not be completed at all (connect, TLS, timeout).
-    Transport(String),
-    /// Authorization failed, or a non-upload request stayed `401` after a single re-authorize (R4).
-    Auth(String),
+    InvalidConfig,
     /// A response body could not be parsed into its expected shape.
-    Serialization(String),
-    /// A session store could not be read or written.
-    Store(String),
+    Serialization,
+    /// A caller-supplied stream could not be read. Never retried (R8).
+    StreamIo,
+}
+
+/// The heap-allocated body of an [`Error`]. Private: the public surface is the accessors.
+#[derive(Debug)]
+struct ErrorImpl {
+    kind: ErrorKind,
+    status: Option<u16>,
+    code: Option<String>,
+    message: String,
+    request_id: Option<String>,
+    retry_after_secs: Option<u64>,
+    source: Option<BoxError>,
+}
+
+/// The one error every B2 SDK operation returns.
+///
+/// The inner data is boxed so the type is a single pointer wide (R1). Use [`Error::kind`] and the
+/// classification accessors rather than matching the internal shape.
+pub struct Error(Box<ErrorImpl>);
+
+impl Error {
+    /// Builds an error of `kind` carrying `message`, with everything else absent.
+    pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Error(Box::new(ErrorImpl {
+            kind,
+            status: None,
+            code: None,
+            message: message.into(),
+            request_id: None,
+            retry_after_secs: None,
+            source: None,
+        }))
+    }
+
+    /// A caller-supplied option is invalid.
+    pub(crate) fn invalid_config(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::InvalidConfig, message)
+    }
+
+    /// A URL failed host validation.
+    pub(crate) fn invalid_url_host(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::InvalidUrlHost, message)
+    }
+
+    /// A pre-transmission HTTP failure (connect, DNS, TLS, reset).
+    pub(crate) fn transport(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Transport, message)
+    }
+
+    // The three constructors below name `ErrorKind`s no foundation code path produces yet (a read
+    // timeout, a download checksum failure, a caller-stream read error); the download and upload
+    // feature waves emit them. They are exercised now by the retry executor's timeout handling and
+    // the R4 secret canary over every kind.
+
+    /// A request timed out after being sent (outcome unknown).
+    #[allow(dead_code)]
+    pub(crate) fn timeout(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Timeout, message)
+    }
+
+    /// A body failed its SHA-1 check.
+    #[allow(dead_code)]
+    pub(crate) fn checksum_mismatch(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::ChecksumMismatch, message)
+    }
+
+    /// A response body could not be parsed.
+    pub(crate) fn serialization(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Serialization, message)
+    }
+
+    /// A caller-supplied stream could not be read.
+    #[allow(dead_code)]
+    pub(crate) fn stream_io(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::StreamIo, message)
+    }
+
+    /// An API-level error at `status` with `message`, no parsed body code.
+    pub(crate) fn api_status(status: u16, message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Api, message).with_status(status)
+    }
+
+    /// Sets the HTTP status.
+    pub(crate) fn with_status(mut self, status: u16) -> Self {
+        self.0.status = Some(status);
+        self
+    }
+
+    /// Attaches the underlying cause for the [`source`](StdError::source) chain (R4).
+    pub(crate) fn with_source(mut self, source: BoxError) -> Self {
+        self.0.source = Some(source);
+        self
+    }
+
+    /// Builds an API error from a non-success response: status from the HTTP line, `code`/`message`
+    /// from the B2 error JSON (a non-JSON body becomes the message), and the `Retry-After` and
+    /// `X-Bz-Request-Id` headers (R2).
+    pub(crate) fn from_api_response(response: &Response<Bytes>) -> Self {
+        let status = response.status().as_u16();
+        let body = response.body();
+        let (code, message) = match serde_json::from_slice::<ErrorBody>(body) {
+            Ok(parsed) => {
+                let message = parsed
+                    .message
+                    .or_else(|| parsed.code.clone())
+                    .unwrap_or_else(|| format!("B2 returned HTTP {status}"));
+                (parsed.code, message)
+            }
+            // A non-JSON body becomes the message text, as in blazer `mkErr`.
+            Err(_) if body.is_empty() => (None, format!("B2 returned HTTP {status}")),
+            Err(_) => (None, String::from_utf8_lossy(body).into_owned()),
+        };
+        let request_id = header_str(response, "x-bz-request-id").map(str::to_owned);
+        let retry_after_secs = header_str(response, "retry-after").and_then(parse_retry_after_secs);
+        Error(Box::new(ErrorImpl {
+            kind: ErrorKind::Api,
+            status: Some(status),
+            code,
+            message,
+            request_id,
+            retry_after_secs,
+            source: None,
+        }))
+    }
+
+    /// The error category (R1).
+    pub fn kind(&self) -> ErrorKind {
+        self.0.kind
+    }
+
+    /// The HTTP status, when the error came from a response (R2).
+    pub fn status(&self) -> Option<u16> {
+        self.0.status
+    }
+
+    /// The machine-readable B2 error code, when present (R2). A missing field is `None`, never a
+    /// default.
+    pub fn b2_code(&self) -> Option<&str> {
+        self.0.code.as_deref()
+    }
+
+    /// The `X-Bz-Request-Id` header, when present (R2).
+    pub fn request_id(&self) -> Option<&str> {
+        self.0.request_id.as_deref()
+    }
+
+    /// The server-requested retry delay from `Retry-After`, parsed as integer seconds; a
+    /// non-integer (for example an HTTP-date) or a value `<= 0` is absent (R2, R6).
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.0.retry_after_secs.map(Duration::from_secs)
+    }
+
+    /// Whether this error is transient and may be retried by an idempotent operation: `408`, `429`,
+    /// `500`, `502`, `503`, `504`, or a transport/timeout failure. `400`, `403`, `cap_exceeded`,
+    /// `unauthorized`, a checksum mismatch and an invalid URL host are permanent. A `401` is not
+    /// retried here — it is handed to transport-auth's refresh gate (R3).
+    pub fn is_retryable(&self) -> bool {
+        match self.0.kind {
+            ErrorKind::Transport | ErrorKind::Timeout => true,
+            ErrorKind::Api => matches!(self.0.status, Some(408 | 429 | 500 | 502 | 503 | 504)),
+            ErrorKind::ChecksumMismatch
+            | ErrorKind::InvalidUrlHost
+            | ErrorKind::InvalidConfig
+            | ErrorKind::Serialization
+            | ErrorKind::StreamIo => false,
+        }
+    }
+
+    /// The human-readable message (secret-free by construction).
+    pub(crate) fn message(&self) -> &str {
+        &self.0.message
+    }
+}
+
+/// Reads a header as UTF-8, if present and valid.
+fn header_str<'a>(response: &'a Response<Bytes>, name: &str) -> Option<&'a str> {
+    response.headers().get(name).and_then(|v| v.to_str().ok())
+}
+
+/// Parses `Retry-After` as positive integer seconds; anything else (HTTP-date, `<= 0`) is `None`
+/// (blazer `parseRetryAfterSeconds`).
+fn parse_retry_after_secs(raw: &str) -> Option<u64> {
+    let n: i64 = raw.trim().parse().ok()?;
+    (n > 0).then_some(n as u64)
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidConfig(m) => write!(f, "invalid configuration: {m}"),
-            Self::InvalidUrlHost(m) => write!(f, "invalid URL host: {m}"),
-            Self::Transport(m) => write!(f, "transport error: {m}"),
-            Self::Auth(m) => write!(f, "authorization error: {m}"),
-            Self::Serialization(m) => write!(f, "serialization error: {m}"),
-            Self::Store(m) => write!(f, "session store error: {m}"),
+        match self.0.kind {
+            ErrorKind::Api => {
+                write!(f, "B2 API error")?;
+                if let Some(status) = self.0.status {
+                    write!(f, " (HTTP {status}")?;
+                    if let Some(code) = &self.0.code {
+                        write!(f, " {code}")?;
+                    }
+                    write!(f, ")")?;
+                }
+                write!(f, ": {}", self.0.message)
+            }
+            ErrorKind::Transport => write!(f, "transport error: {}", self.0.message),
+            ErrorKind::Timeout => write!(f, "request timed out: {}", self.0.message),
+            ErrorKind::ChecksumMismatch => write!(f, "checksum mismatch: {}", self.0.message),
+            ErrorKind::InvalidUrlHost => write!(f, "invalid URL host: {}", self.0.message),
+            ErrorKind::InvalidConfig => write!(f, "invalid configuration: {}", self.0.message),
+            ErrorKind::Serialization => write!(f, "serialization error: {}", self.0.message),
+            ErrorKind::StreamIo => write!(f, "stream I/O error: {}", self.0.message),
         }
     }
 }
 
-impl std::error::Error for Error {}
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Field-by-field, so the output is stable and still secret-free (every field is).
+        f.debug_struct("Error")
+            .field("kind", &self.0.kind)
+            .field("status", &self.0.status)
+            .field("code", &self.0.code)
+            .field("message", &self.0.message)
+            .field("request_id", &self.0.request_id)
+            .field("retry_after_secs", &self.0.retry_after_secs)
+            .field("source", &self.0.source)
+            .finish()
+    }
+}
+
+impl StdError for Error {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.0
+            .source
+            .as_deref()
+            .map(|s| s as &(dyn StdError + 'static))
+    }
+}
 
 impl From<crate::types::CoreError> for Error {
     fn from(e: crate::types::CoreError) -> Self {
-        match e {
-            crate::types::CoreError::InvalidConfig(m) => Self::InvalidConfig(m),
-            crate::types::CoreError::Serialization(m) => Self::Serialization(m),
-        }
+        let kind = match e {
+            crate::types::CoreError::InvalidConfig(_) => ErrorKind::InvalidConfig,
+            crate::types::CoreError::Serialization(_) => ErrorKind::Serialization,
+        };
+        Self::new(kind, e.to_string()).with_source(Box::new(e))
     }
 }
 
 impl From<crate::transport::TransportError> for Error {
     fn from(e: crate::transport::TransportError) -> Self {
-        Self::Transport(e.to_string())
+        Self::transport(e.to_string()).with_source(Box::new(e))
     }
 }
+
+#[cfg(test)]
+#[path = "error_tests.rs"]
+mod tests;
