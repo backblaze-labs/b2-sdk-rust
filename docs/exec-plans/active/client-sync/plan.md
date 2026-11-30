@@ -43,3 +43,19 @@ Skipped in the autonomous run (deferred). Applies when this feature is built:
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/client_sync.rs` filled; `cargo run` (simulator) reports `client-sync` PASS (not PENDING).
 If not green after 3 attempts: file issue "client-sync: <blocker>", mark the stub Skipped with the link, continue.
+
+## Conformance subchecks (Rust demo), TDD
+
+Fill `../rust-sdk-demo/src/capabilities/client_sync.rs` with a thorough set of named subchecks via the shared
+`Checks` harness (`Checks::new("client-sync")`, then `.check(name, || async { … }).await` per case) — **one per
+behavior, edge (nil vs empty, clearing, filters, boundaries) and error path this capability's spec lists**,
+covering as many client-facing possibilities as it has. The blazer demo runs 7–15 per capability; aim for
+comparable breadth. **TDD:** write each subcheck first so it fails against the unimplemented code, then
+implement, then green. **If you see conformance cases beyond what the spec enumerates — more real client
+usage worth exercising — add them.** What each subcheck asserts comes from this capability's Rust spec
+(which encodes the deliberate differences from blazer), not blazer's Go.
+
+This capability's **Done** condition is extended: `cargo run` in simulator mode reports `client-sync` with
+**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
+Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
+remain the offline gate.

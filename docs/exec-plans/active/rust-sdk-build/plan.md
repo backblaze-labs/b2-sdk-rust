@@ -92,9 +92,12 @@ against the SDK's in-crate simulator (offline, no credentials), so it is part of
 
 - After **Wave 0**, enable the SDK dependency in `../rust-sdk-demo/Cargo.toml` (uncomment the `b2-sdk` path
   line) and wire the `DemoCtx` to build a simulator-backed `Client`. From then on the demo compiles.
-- Each feature's plan includes filling that capability's stub (`../rust-sdk-demo/src/capabilities/<mod>.rs`)
-  so `cargo run` reports it `PASS` in simulator mode. That flip from `PENDING` to `PASS` is part of the
-  feature's green condition.
+- Each feature's plan includes filling that capability's demo module (`../rust-sdk-demo/src/capabilities/<mod>.rs`)
+  with a **thorough set of named conformance subchecks** — one per behavior, edge and error path the spec
+  lists (the blazer-demo `runAll`/`subcheck` pattern; 7–15 per capability), written **TDD** (red → green),
+  via the shared `Checks` harness. The capability reports `PASS` only when **every** subcheck passes. That
+  is part of the feature's green condition. See each plan's "Conformance subchecks" section and the demo
+  README.
 - The **foundation** has no demo stub — it is proven by its own unit tests (`make verify`) and exercised
   indirectly by every feature the demo runs.
 - Live B2 (`B2_DEMO_MODE=live`) is a **separate, human-triggered** pass, never part of the overnight loop.
