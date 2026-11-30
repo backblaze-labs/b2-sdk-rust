@@ -1,0 +1,121 @@
+---
+type: Spec
+title: "Large-file multipart upload"
+description: "Numbered requirements and design for the start, part upload, finish and cancel protocol with ordered part SHA-1s."
+status: draft
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+implements: docs/product-specs/features/large-multipart/intent.md
+---
+
+# Spec: Large-file multipart upload
+From: intent.md (Felipe Fumero). Status: ready for review.
+Covers capability: `large.multipart`.
+
+## What it does
+Starts a large file with `b2_start_large_file`, splits the source into parts, uploads each part with
+`b2_get_upload_part_url` and `b2_upload_part` (SHA-1 per part), finishes with `b2_finish_large_file` and
+the ordered `partSha1Array`, and cancels an unfinished upload with `b2_cancel_large_file`. It records the
+whole-file SHA-1 as `large_file_sha1` in file info.
+
+## What it does not do
+No parallel uploads (`large-concurrent-parts`, which wraps this protocol); no resume of an unfinished
+upload (`large-resume`); no unknown-length streaming (`large-unbound-incremental`); no server-side copy
+parts (`large-compose-mixed`); no single-request upload (`files-upload`); no progress callback.
+
+## Limits & caveats
+Large file size is 5 MB to 10 TB, with 2 to 10,000 parts and no gaps. Every part except the last is at
+least 5 MB and at most 5 GB. B2 returns `contentSha1: none` for a large file, so downloads verify with
+`large_file_sha1` from file info. Part size defaults to the recommended part size from authorize (100 MB
+if unknown). Peak memory for this sequential capability is one part. A file of exactly the part size is a
+single upload, not a one-part large file. File info is limited to 10 entries, and `large_file_sha1` counts toward them. Uncancelled unfinished large files keep billable parts.
+
+Sources: Core SDKs page §9 (part sizes, checksums, retries), the Go SDK usage guide "Upload files" and
+compose limits, wire rules "Sizes" and "Large-file checksum". Where the research and the Core SDKs page
+disagree, the Core SDKs page wins.
+
+Verified against blazer: start body `bucketId`, `fileName`, `contentType`, `fileInfo` and finish body `fileId`,
+`partSha1Array` (`internal/b2types/b2types.go:321-370`); `X-Bz-Part-Number`, exact `Content-Length`,
+`X-Bz-Content-Sha1` on parts (`base/base.go:1749-1790`); part ceiling 5e9 (`base/base.go:1583`), minimum 5e6 and
+numbers 1 to 10000 (`docs/b2-contracts.md` Large files; `b2/compose.go:125`); 10 TB (`b2/compose.go:205`); file of
+exactly `ChunkSize` is a single upload (`b2/writer.go:63-70`); finish orders hashes by part index
+(`base/base.go` `FinishLargeFile`); `large_file_sha1` is written to start info from caller `Attrs.SHA1`
+(`b2/writer.go:906`) and read back in place of `none` on download (`base/base.go:2233`). Recommendations where
+blazer is silent or differs: default part size from authorize (blazer fixes 1e8); cancel on every failure by default
+(blazer cancels only with the opt-in `WithCancelOnError`, `b2/writer.go:1039`); finish reconciliation (R9); computing
+`large_file_sha1` for the caller.
+
+## Requirements
+
+- **R1.** `large().upload(...)` MUST call `b2_start_large_file` with bucket id, name, content type and
+  file info (percent-encoded name and info per `files-upload` R4) and use the returned `fileId` for all
+  later calls. — Verify: `large_start_sends_name_info_and_type` on the mock transport.
+- **R2.** Part boundaries MUST be fixed by the configured part size (default: recommended part size from
+  authorize, 100 MB if unknown; minimum 5 MB); configuration below 5 MB MUST fail with `InvalidConfig`
+  before any request. — Verify: `large_rejects_part_size_below_5mb` and `large_default_part_size_from_session`.
+- **R3.** The part count MUST be between 2 and 10,000 and parts MUST be numbered 1..=N without gaps; a
+  known source that would exceed 10,000 parts at the chosen size MUST fail with `InvalidConfig` and name
+  the size needed, and a known size above 10 TB MUST fail. — Verify: `large_part_count_limits` at 1, 2,
+  10,000 and 10,001 parts and `large_rejects_over_10tb`.
+- **R4.** Every non-final part MUST be at least 5 MB and at most 5 GB; the final part MAY be smaller. —
+  Verify: `large_part_sizes_non_final_minimum` over a table of source sizes including exact multiples.
+- **R5.** Each part MUST be uploaded with `b2_get_upload_part_url` then `b2_upload_part`, with
+  `X-Bz-Part-Number`, an exact `Content-Length`, no chunked encoding and `X-Bz-Content-Sha1` of that
+  part; a part SHA-1 mismatch response MUST NOT be retried silently. — Verify: `large_part_headers` and
+  `large_part_sha1_mismatch_is_error`.
+- **R6.** On a retryable part failure the SDK MUST discard the part upload URL, get a new one (at most 5
+  attempts) and retry the part (up to 20 tries), and MUST NOT call `b2_authorize_account`. — Verify:
+  `large_part_503_gets_new_part_url_no_reauthorize`.
+- **R7.** `b2_finish_large_file` MUST receive `partSha1Array` in part-number order, equal in length to the
+  part count. — Verify: `large_finish_orders_part_sha1s` with parts completed out of order in the mock.
+- **R8.** The whole-file SHA-1 (computed in one pass over a seekable source, or supplied by the caller) MUST be
+  sent as `large_file_sha1` in the file info at start, counted toward the 10-entry limit and rejected with
+  `InvalidConfig` if it would exceed it (blazer silently drops it, `b2/writer.go:896-908`, recommendation), and the
+  result's `contentSha1` of `none` MUST be exposed as absent, not as a valid digest. — Verify:
+  `large_file_sha1_in_info` and `large_none_content_sha1_is_absent` against a v4 fixture.
+- **R9.** If `b2_finish_large_file` times out and the retry returns 400, the SDK MUST call
+  MUST call `b2_get_file_info` and return success if the file is finalized (rule owned by errors-retries;
+  blazer silent). — Verify:
+  `large_finish_timeout_reconciles_via_get_file_info`.
+- **R10.** On an unrecoverable error or caller cancellation the SDK MUST call `b2_cancel_large_file`
+  best-effort and report the original error; the cancel failure MUST NOT mask it (default on; blazer makes it opt-in). — Verify:
+  `large_failure_cancels_upload` and `large_cancel_failure_does_not_mask_error`.
+
+## Design
+
+A `LargeUpload` job owns the started `fileId`, a part planner and the retry executor. The planner turns
+`(source length, part size)` into numbered `PartSpec { number, offset, len }` and enforces R2 to R4 before
+the first request. Each part reads its slice from a seekable source (or a buffered slab; see
+`large-unbound-incremental`), hashes it, fetches a part upload URL and sends it. A `Vec<Option<Sha1Digest>>`
+indexed by part number feeds the ordered finish call.
+
+This capability runs parts sequentially behind the same `upload_part` function that
+`large-concurrent-parts` drives under a semaphore, so correctness is defined once. The job uses a drop
+guard that spawns a best-effort cancel if the future is dropped before finish. Code lives in
+`src/large/`.
+
+## How each constraint in the intent is met
+
+| Constraint | Met by |
+| --- | --- |
+| 5 MB to 10 TB; 2 to 10,000 parts; part size limits | R2, R3, R4 |
+| Part size default and minimum | R2 |
+| `contentSha1: none`; `large_file_sha1` in info | R8 |
+| Part SHA-1 and exact `Content-Length` | R5 |
+| No reauthorize on part failure | R6 |
+| Cancel abandoned uploads | R10 |
+
+## Open questions from the intent
+
+- Whole-file SHA-1 timing: resolved, a seekable source is hashed in one pass before start; unknown-length
+  sources are in `large-unbound-incremental`. Source: blazer takes the digest from the caller (`b2/writer.go:906`),
+  so the one-pass hash is a Rust recommendation. (R8)
+- Finish reconciliation: resolved, the rule is in errors-retries and this spec requires the behavior (R9).
+  Blazer silent; source is the Core SDKs page.
+
+## Areas of concern
+
+1. A wrong part-number or `partSha1Array` order produces a corrupt file that B2 may accept. Owner:
+   Applied AI. Covered by R7's out-of-order test and a surviving-mutant gate.
+2. Abandoned unfinished large files keep billable storage. Owner: Applied AI. Covered by R10.
+3. Reporting `none` as a checksum could make verification pass vacuously. Owner: Applied AI. Covered by R8.
