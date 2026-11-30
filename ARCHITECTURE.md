@@ -62,6 +62,11 @@ seam, to B2. Login runs on the side and supplies the token and endpoints every r
   public signature.
 - The `HttpTransport` trait is the single test seam: unit tests run against an in-memory transport with
   no sockets; wire tests exercise the real `reqwest` framing.
+- A module above may be a single file or a directory as the feature's spec dictates (`buckets.rs` or
+  `buckets/` with `cors.rs`, `lifecycle.rs`, …; `retry.rs` or `retry/`). Features add modules the table
+  does not list — `src/codec.rs` (the `X-Bz-File-Name` / `X-Bz-Info-*` percent-encoding), `src/urls.rs`
+  (native download URLs and download authorization), `src/progress.rs`, `src/sync/` (deferred) — each
+  introduced by its feature's plan.
 
 ## Test seam
 

@@ -1,0 +1,45 @@
+---
+type: Plan
+title: "Report upload and download progress"
+description: "Files, order of work and green condition for the per-transfer progress callback on uploads and downloads."
+status: draft
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+implements: docs/product-specs/features/client-progress/spec.md
+---
+
+# Plan: Report upload and download progress (from intent.md and spec.md)
+Wave: 3. Depends on: foundation (Wave 0), `files-upload` and `files-download-content` (hooks into their body wrapper and download stream; resume credit also touches `large-resume` if present).
+
+## Files that change
+- `src/progress.rs` (new; not in the ARCHITECTURE module map, add it there): `ProgressReporter` (atomic pending bytes, `Notify`, stop flag, owner task, `catch_unwind`), drop guard, per-part high-water meter.
+- `src/files/upload.rs`: optional `progress(...)` on the upload builder; metered body wrapper counting polled bytes; resume credit when a completed part is reached; exclude the trailing 40-byte SHA1.
+- `src/files/download.rs`: optional `progress(...)` on the download builders; stream adapter; `total` from `Content-Length` or `Content-Range`; zero-length range issues no request.
+- `src/lib.rs`: re-export the callback type if public.
+- `tests/client_progress.rs` (new): the spec's tests on the simulator / `MockTransport`.
+- `../rust-sdk-demo/src/capabilities/client_progress.rs`: fill the stub.
+- `.changes/unreleased/<fragment>.yaml`.
+
+## Order of work
+1. Reporter with no-op when unset: builders accept `progress(Fn(u64, i64) + Send + Sync + 'static)`; unset creates no task or counter (R1). Test `progress_is_optional_and_unset_by_default`.
+2. Owner task: producers do atomic add + notify only; the owner coalesces, calls the callback outside any lock, serialized and monotonic (R2, R10). Tests `concurrent_part_uploads_report_serialized_monotonic_progress`, `callback_can_reenter_client_without_deadlock`, `slow_callback_does_not_stall_transfer`.
+3. Terminal call: `finish()` sets stop, notifies and awaits the owner; drop guard covers error and cancellation; exactly once, nothing after (R6). Tests `terminal_callback_fires_on_error_and_cancel_and_result_is_err`, `zero_byte_transfer_emits_terminal`, `no_callback_after_terminal`.
+4. Upload totals: known length, `-1` for unbounded streams, `0` for empty (R3); final `done` equals payload bytes (R5).
+5. Per-part high-water mark with `fetch_max`, capped at part length, excluding trailing SHA1 (R8). Tests `retry_does_not_regress_or_double_count`, `trailing_sha1_bytes_are_not_counted`.
+6. Resume credit for completed parts through the normal callbacks (R7), `resume_credits_completed_parts`.
+7. Download totals: whole object from `Content-Length` else `-1`; finite range clipped at EOF from `Content-Range`; zero range total `0` with no request (R4).
+8. Panic isolation: `catch_unwind`, disable further callbacks, log without payload (R9).
+9. Fill the demo stub and add the changie fragment.
+
+## Risks
+- Area 1 (terminal call depends on `finish()` or the drop guard): test success, error, cancel and zero-byte paths (R6).
+- Area 2 (per-part high-water accounting under retry): R8 tests; run a mutation check on the meter if tooling exists.
+- Area 3 (coalescing means callers cannot rely on intermediate values or call counts): assert only on monotonicity and the terminal value, never on call count.
+- Resume credit depends on the `large-resume` part-matching API; if that feature is not built, mark R7 test as blocked and report it rather than weakening it.
+
+## Done — green condition (ALL hold before the next feature)
+- `make verify` green; paste output.
+- These tests pass and each FAILS when reverted: `progress_is_optional_and_unset_by_default`, `concurrent_part_uploads_report_serialized_monotonic_progress`, `callback_can_reenter_client_without_deadlock`, `known_and_unknown_totals`, `download_total_from_content_length_or_minus_one`, `range_total_is_clipped_at_eof_and_zero_range_makes_no_request`, `terminal_done_equals_bytes_on_success`, `terminal_callback_fires_on_error_and_cancel_and_result_is_err`, `zero_byte_transfer_emits_terminal`, `no_callback_after_terminal`, `resume_credits_completed_parts`, `retry_does_not_regress_or_double_count`, `trailing_sha1_bytes_are_not_counted`, `panicking_callback_does_not_fail_transfer`, `slow_callback_does_not_stall_transfer`.
+- A `.changes/unreleased` changie fragment added.
+- The demo stub `../rust-sdk-demo/src/capabilities/client_progress.rs` filled; `cargo run` (simulator) reports `client-progress` PASS (not PENDING).
+If not green after 3 attempts: file issue "client-progress: <blocker>", mark the stub Skipped with the link, continue.

@@ -1,0 +1,43 @@
+---
+type: Plan
+title: "Plan: Bounded concurrent part upload"
+description: "Steps, files and green condition for semaphore-bounded parallel part upload with abort, drop-cancel and memory bound."
+status: draft
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+implements: docs/product-specs/features/large-concurrent-parts/spec.md
+---
+
+# Plan: Bounded concurrent part upload (from intent.md and spec.md)
+Wave: 2. Depends on: foundation (Wave 0), large-multipart.
+
+## Files that change
+- `src/files/upload.rs` (`concurrency` option, semaphore-bounded part scheduler, task abort guard)
+- `tests/large_concurrent_parts.rs` (mock transport recording peak in-flight calls, buffer gauge)
+- `tests/fixtures/v4/` (reuse the large-file fixtures; add delayed/failing scripted responses)
+- `../rust-sdk-demo/src/capabilities/large_concurrent_parts.rs`
+
+## Order of work
+1. Add `concurrency` option, default 4, reject 0 and above 32 (R1).
+2. Semaphore acquired before the part is read from the source (R2); permit held across per-part retries (R8).
+3. Buffer gauge and release on finish/fail; assert `concurrency x part size` bound (R3).
+4. Record results by part number so finish gets ordered `partSha1Array` (R5); `concurrency = 1` equals sequential request order (R4).
+5. First unrecoverable error aborts siblings, cancels the large file, returns the first error, discards later ones (R6).
+6. Drop guard aborts every spawned task and cancels the large file (R7).
+7. Distinct upload URL per in-flight part (R8); all futures `Send + 'static` (R10).
+8. Property test: concurrent result equals sequential result (R9).
+9. Fill the demo stub, changie fragment, `make verify`.
+
+## Risks
+- Spec area 1: task leaks after error or drop keep uploading and billing; R6, R7.
+- Spec area 2: permit released before buffer drop, or mishandled per retry, breaks the memory bound; R3, R8.
+- Spec area 3: account-level connection and 429 pressure at high concurrency; absorbed by `errors-retries` `Retry-After`, callers lower the bound.
+
+## Done — green condition (ALL hold before the next feature)
+
+- `make verify` green; paste output.
+- These tests pass and each FAILS when reverted: `concurrency_default_is_4`, `concurrency_rejects_0_and_33_accepts_1_and_32`, `concurrency_never_exceeds_bound`, `concurrency_peak_buffered_bytes_bounded`, `concurrency_1_matches_sequential_request_order`, `concurrent_out_of_order_completion_orders_finish`, `concurrent_part_failure_aborts_siblings_and_cancels`, `concurrent_drop_aborts_all_tasks`, `concurrent_retry_keeps_permit_and_bound`, `concurrent_equals_sequential_result` (property), and the compile-time `assert_send` test.
+- A `.changes/unreleased` changie fragment added.
+- The demo stub `../rust-sdk-demo/src/capabilities/large_concurrent_parts.rs` filled; `cargo run` (simulator) reports `large-concurrent-parts` PASS (not PENDING).
+
+If not green after 3 attempts: file issue "large-concurrent-parts: <blocker>", mark the stub Skipped with the link, continue.

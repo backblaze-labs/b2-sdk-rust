@@ -1,0 +1,45 @@
+---
+type: Plan
+title: "Sync a local directory to a bucket prefix"
+description: "Files, order of work and green condition for the one-way local-directory push to a bucket prefix (deferred)."
+status: draft
+stale_after: 2027-05-30T00:00:00Z
+owner: team:applied-ai
+implements: docs/product-specs/features/client-sync/spec.md
+---
+
+# Plan: Sync a local directory to a bucket prefix (from intent.md and spec.md)
+Deferred — not built in this run. Wave: deferred (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `files-list` (and `large-multipart` above the part-size threshold).
+
+## Files that change
+- `src/sync/mod.rs` (new; not in the ARCHITECTURE module map, add it there): `sync`, `SyncOptions`, `SyncResult`, `SyncError`, `Comparator` (mod-time, size, SHA-1, none).
+- `src/sync/walk.rs`, `src/sync/platform.rs` (new): `walkdir` traversal without symlink follow below the root; `cfg`-selected `Unsupported` stub for other targets.
+- `src/lib.rs`: re-export the sync surface. `Cargo.toml`: add `walkdir`.
+- `tests/client_sync.rs` (new): the spec's tests on the simulator.
+- `../rust-sdk-demo/src/capabilities/client_sync.rs`: fill the stub (when built).
+- `.changes/unreleased/<fragment>.yaml`.
+
+## Order of work
+1. Options validation: conflicting compare mode or concurrency is `InvalidConfig` before any I/O; concurrency below 1 rejected (R10).
+2. Platform guard: `Unsupported` naming OS/arch before any filesystem or network access; crate builds everywhere (R11).
+3. Resolve root (follow a symlinked root, reject a non-directory before any B2 request) and walk without following inner symlinks (R8).
+4. Remote naming: `prefix + relative path`, `/` separators, trailing `/` on prefix, over-1,024-byte names are `failed` (R9).
+5. Phase 1 listing from the `files-list` info (no per-object fetch); a listing error aborts with no uploads (R12, R4).
+6. Comparator table and upload metadata (`src_last_modified_millis`, SHA-1, `large_file_sha1`) (R2, R3, R7).
+7. Bounded-concurrency uploads via `Semaphore`; reopen and recheck each file, length and SHA-1 verification, cancel a started large file on failure; dry run issues no writes (R5, R6, R1).
+8. Collect `SyncResult` (sorted `uploaded`, `skipped`, `failed`, `bytes_uploaded`) and the aggregate error (R1, R6).
+9. Fill the demo stub and add the changie fragment.
+
+## Risks
+- Area 1 (destructive overwrite of a newer remote): dry run and docs are the safeguard (R5, R7).
+- Area 2 (API shape must stay compatible with `files-upload` and `large-resume` as they land): revisit the plan against the landed APIs before implementing.
+- Area 3 (file changes during upload): reopen, recheck and verify length/SHA-1 (R6).
+- R11's unsupported-target compile check may be not verifiable locally if no such target is installed.
+
+## Done — green condition (ALL hold before the next feature)
+Skipped in the autonomous run (deferred). Applies when this feature is built:
+- `make verify` green; paste output.
+- These tests pass and each FAILS when reverted: `sync_uploads_new_and_changed_files`, `compare_modes_table_test`, `identical_files_are_skipped_with_no_upload_calls`, `cloud_only_objects_untouched`, `dry_run_makes_no_write_calls`, `failure_is_reported_in_failed_and_aggregate_error`, `file_changed_after_walk_is_failed_not_uploaded`, `remote_newer_is_still_overwritten_when_compare_says_differs`, `symlink_root_followed_inner_symlinks_ignored`, `file_root_is_rejected`, `windows_style_paths_map_to_slash_keys`, `prefix_gets_trailing_slash`, `overlong_name_is_failed_not_truncated`, `concurrency_bounded_and_conflicting_options_rejected`, `listing_error_aborts_without_uploads`, `no_per_object_info_calls`.
+- A `.changes/unreleased` changie fragment added.
+- The demo stub `../rust-sdk-demo/src/capabilities/client_sync.rs` filled; `cargo run` (simulator) reports `client-sync` PASS (not PENDING).
+If not green after 3 attempts: file issue "client-sync: <blocker>", mark the stub Skipped with the link, continue.
