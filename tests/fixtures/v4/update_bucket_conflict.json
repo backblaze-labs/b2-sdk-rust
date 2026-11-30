@@ -1,0 +1,5 @@
+{
+  "status": 409,
+  "code": "conflict",
+  "message": "ifRevisionIs does not match the bucket revision"
+}

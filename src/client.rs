@@ -220,6 +220,16 @@ impl Client {
         self.inner.current().0.account_id.clone()
     }
 
+    /// The bucket CRUD sub-client (a cheap view sharing this client's session).
+    pub fn buckets(&self) -> crate::buckets::BucketsClient {
+        crate::buckets::BucketsClient::new(self.clone())
+    }
+
+    /// The key's scope from the current session (which buckets it is limited to).
+    pub(crate) fn allowed(&self) -> crate::types::auth::Allowed {
+        self.inner.current().0.allowed.clone()
+    }
+
     /// Sends an authorized JSON `POST` to the B2 Native API `endpoint` (for example
     /// `"b2_list_buckets"`), re-authorizing once on a refresh-eligible `401` (R4).
     ///

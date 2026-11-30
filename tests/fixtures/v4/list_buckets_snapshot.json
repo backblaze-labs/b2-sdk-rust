@@ -1,0 +1,14 @@
+{
+  "buckets": [
+    {
+      "accountId": "0123456789ab",
+      "bucketId": "4a48fe8875c6214145260818",
+      "bucketName": "example-snapshot",
+      "bucketType": "snapshot",
+      "bucketInfo": {},
+      "corsRules": [],
+      "lifecycleRules": [],
+      "revision": 3
+    }
+  ]
+}

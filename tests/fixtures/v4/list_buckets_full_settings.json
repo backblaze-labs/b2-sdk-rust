@@ -1,0 +1,21 @@
+{
+  "buckets": [
+    {
+      "accountId": "0123456789ab",
+      "bucketId": "5b59ff9986d7325256371929",
+      "bucketName": "example-full",
+      "bucketType": "allPublic",
+      "bucketInfo": {"team": "ai", "env": "prod"},
+      "corsRules": [
+        {"corsRuleName": "web", "allowedOrigins": ["https://example.com"], "allowedOperations": ["b2_download_file_by_name"], "allowedHeaders": ["*"], "exposeHeaders": ["x-bz-content-sha1"], "maxAgeSeconds": 3600}
+      ],
+      "lifecycleRules": [
+        {"fileNamePrefix": "logs/", "daysFromUploadingToHiding": 30, "daysFromHidingToDeleting": 1}
+      ],
+      "defaultServerSideEncryption": {"mode": "SSE-B2", "algorithm": "AES256"},
+      "fileLockConfiguration": {"isClientAuthorizedToRead": true, "value": {"isFileLockEnabled": true, "defaultRetention": {"mode": "governance", "period": {"duration": 7, "unit": "days"}}}},
+      "replicationConfiguration": {"isClientAuthorizedToRead": false, "value": null},
+      "revision": 7
+    }
+  ]
+}

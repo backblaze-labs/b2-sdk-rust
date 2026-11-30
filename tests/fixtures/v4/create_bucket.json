@@ -1,0 +1,13 @@
+{
+  "accountId": "0123456789ab",
+  "bucketId": "4a48fe8875c6214145260818",
+  "bucketName": "example-bucket",
+  "bucketType": "allPrivate",
+  "bucketInfo": {"team": "ai"},
+  "corsRules": [],
+  "lifecycleRules": [],
+  "defaultServerSideEncryption": {"mode": "none"},
+  "fileLockConfiguration": {"isClientAuthorizedToRead": true, "value": {"isFileLockEnabled": false, "defaultRetention": {"mode": null, "period": null}}},
+  "replicationConfiguration": {"isClientAuthorizedToRead": true, "value": null},
+  "revision": 1
+}
