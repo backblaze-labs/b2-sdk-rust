@@ -66,7 +66,13 @@ download authorization"; Core SDKs page §9.
   `Authorization=<token>` and, when given, `b2ContentDisposition=<value>`, encoded as Go's `url.Values.Encode`
   does (form encoding, keys sorted: `Authorization` before `b2ContentDisposition`, space as `+`). A disposition
   containing CR or LF MUST be rejected with `InvalidConfig` before any request (recommendation; blazer does not
-  check). — Verify: `auth_url_includes_token_and_disposition` and `auth_url_rejects_crlf_disposition`.
+  check). Obtain the identity with `Bucket::bucket_ref` from create/list/get/update or
+  `Client::allowed_bucket_ref` for a named allowed bucket. Issuing a token requires `shareFiles`. An unrestricted
+  key ordinarily needs `listBuckets` to list/get or `writeBuckets` to update a known ID; create also lists first
+  and needs both. A restricted key with a named allowed bucket needs no additional bucket lookup or capability
+  for its reference; a reference can also be reused across clients. Delete responses are not bound. — Verify:
+  `auth_url_includes_token_and_disposition`, `auth_url_rejects_crlf_disposition` and capture, permission, and
+  delete-response tests in `tests/urls_identity.rs`.
 - **R6.** The returned token and any URL embedding it MUST be wrapped in a redacting type: `Debug` and `Display`
   print a placeholder, and the raw value is available only through an explicit `expose()` method. — Verify:
   `download_token_canary_not_leaked` asserting substring count 0 in `{:?}`, `{}` and error output.

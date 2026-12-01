@@ -33,7 +33,10 @@ impl HttpTransport for IdentityMock {
                 } else {
                     include_str!("fixtures/v4/list_buckets.json").to_owned()
                 }
-            } else if path.ends_with("b2_create_bucket") || path.ends_with("b2_update_bucket") {
+            } else if path.ends_with("b2_create_bucket")
+                || path.ends_with("b2_update_bucket")
+                || path.ends_with("b2_delete_bucket")
+            {
                 let fixture: serde_json::Value =
                     serde_json::from_str(include_str!("fixtures/v4/list_buckets.json")).unwrap();
                 fixture["buckets"][0].to_string()
@@ -234,4 +237,34 @@ async fn update_captures_identity() {
         .await
         .unwrap();
     assert_fixture_identity(&bucket);
+}
+
+#[tokio::test]
+async fn delete_response_has_no_identity_for_a_deleted_bucket() {
+    let (client, _) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let deleted = client
+        .buckets()
+        .delete(&BucketId::new("4a48fe8875c6214145260818").unwrap())
+        .await
+        .unwrap();
+    assert!(
+        deleted.bucket_ref().is_none(),
+        "a deleted bucket has no usable bound identity"
+    );
+}
+
+#[test]
+fn authorized_url_documents_identity_sources_and_permissions() {
+    let docs = include_str!("../src/urls.rs");
+    let spec = include_str!("../docs/product-specs/features/urls-native-download/spec.md");
+    for text in [docs, spec] {
+        assert!(text.contains("Bucket::bucket_ref"));
+        assert!(text.contains("Client::allowed_bucket_ref"));
+        assert!(text.contains("listBuckets"));
+        assert!(text.contains("writeBuckets"));
+        assert!(text.contains("shareFiles"));
+        assert!(text.contains("named allowed bucket"));
+    }
+    let plan = include_str!("../docs/exec-plans/active/urls-native-download/plan.md");
+    assert!(plan.contains("delete responses are excluded"));
 }

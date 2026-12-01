@@ -127,6 +127,13 @@ impl UrlClient {
 
     /// Obtain a prefix-scoped bearer credential URL; the entire name is the authorized prefix.
     /// The opaque bucket reference supplies the matched ID and name without a lookup.
+    /// Obtain it via `Bucket::bucket_ref` from a create, list, get or update response, or via
+    /// `Client::allowed_bucket_ref` for a named allowed bucket in the current session. Issuing the
+    /// token requires `shareFiles`. An unrestricted key generally needs `listBuckets` to obtain a
+    /// list/get response, or `writeBuckets` to update an already known ID; create also lists first
+    /// and needs both capabilities. A restricted key with a named allowed bucket needs no extra
+    /// bucket lookup or capability to obtain its reference. A reference may also be reused across
+    /// clients.
     /// The URL also authorizes files whose names start with that prefix, not just this file.
     /// The returned string preserves `.` and `..`; use an HTTP client that does not normalize
     /// the path when sending it.
