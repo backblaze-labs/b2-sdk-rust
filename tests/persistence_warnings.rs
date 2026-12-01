@@ -123,7 +123,15 @@ async fn run(clear: bool, save: bool) {
         let rendered = format!("{:?} {}", warning.error, warning.error);
         assert!(!rendered.contains("test-session-token"));
         assert_eq!(warning.error.kind(), b2_sdk::ErrorKind::SessionStore);
-        assert!(std::error::Error::source(&warning.error).is_some());
+        let cause = std::error::Error::source(&warning.error)
+            .and_then(|cause| cause.downcast_ref::<SessionStoreError>())
+            .expect("the original store error is retained");
+        let expected = match warning.operation {
+            PersistenceOperation::Clear => "synthetic clear failure",
+            PersistenceOperation::Save => "synthetic save failure",
+            _ => panic!("unexpected operation"),
+        };
+        assert!(cause.to_string().contains(expected));
     }
     assert!(client.take_persistence_warnings().warnings.is_empty());
 }
