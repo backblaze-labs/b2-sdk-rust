@@ -9,7 +9,7 @@ implements: docs/product-specs/features/files-server-side-copy/intent.md
 ---
 
 # Spec: Server-side copy of files and ranges
-From: intent.md (Felipe Fumero). Status: ready for review.
+From: [intent](intent.md) (Felipe Fumero). Status: ready for review.
 Covers capability: `files.server_side_copy`.
 
 ## What it does
@@ -27,13 +27,13 @@ lookup of sources.
 Single-copy output is under 5 GB; B2 enforces it with `source_too_large` and the SDK maps the error. A lost
 response followed by a retry can leave an additional version. When metadata is replaced the caller supplies the
 content type and the complete info map; unspecified keys are not merged. Supplying a content type or info with
-the copy directive is rejected locally (blazer `b2/copy.go` `validate`). When a destination SSE-C key is given
+the copy directive is rejected locally (blazer [b2/copy.go](https://github.com/Backblaze/blazer/blob/main/b2/copy.go) `validate`). When a destination SSE-C key is given
 (with `COPY` metadata) the SDK first reads the source's metadata and switches to `REPLACE` unless the source's
 `sse_c_key_id` already equals the destination's key ID; the destination key ID replaces the source ID, or the ID
 is removed when the destination key has none.
 
-Sources: blazer `b2/copy.go` (`Copy`, `CopyWithMetadata`, `validate`, `prepareCopySSECMetadata`,
-`copyInfoWithSSECKeyID`), `base/base.go` (`CopyFileWithSSEC`, `CopyPart`), `internal/b2types/b2types.go`
+Sources: blazer [b2/copy.go](https://github.com/Backblaze/blazer/blob/main/b2/copy.go) (`Copy`, `CopyWithMetadata`, `validate`, `prepareCopySSECMetadata`,
+`copyInfoWithSSECKeyID`), [base/base.go](https://github.com/Backblaze/blazer/blob/main/base/base.go) (`CopyFileWithSSEC`, `CopyPart`), [internal/b2types/b2types.go](https://github.com/Backblaze/blazer/blob/main/internal/b2types/b2types.go)
 (`CopyFileRequest`, `CopyPartRequest`, `ServerSideEncryption`), `docs/b2-contracts.md` "SSE-C keys and
 identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in the fact sheet.
 
@@ -69,9 +69,11 @@ identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in
   source, keep `COPY` only if the source `sse_c_key_id` already equals the destination ID, and otherwise MUST
   switch to `REPLACE` with the source content type (an empty source content type is an error) and the source
   info with `sse_c_key_id` swapped or removed (blazer `prepareCopySSECMetadata`, `copyInfoWithSSECKeyID`).
-  Match that key case-insensitively; remove all differently cased source entries before inserting the new ID,
+  When a source SSE-C key has an ID but no destination key is supplied, use the same source-info lookup and
+  REPLACE path to remove the stale ID; this follows b2sdk rather than blazer's early return. Match that key
+  case-insensitively; remove all differently cased source entries before inserting the new ID,
   and reject a conflicting caller-supplied ID on REPLACE, as the upload path does. —
-  Verify: `copy_rekey_key_id_case_insensitive`, `copy_sse_c_source_and_rekey_bodies`, `copy_sse_c_wrong_key_length`,
+  Verify: `copy_source_only_key_removes_id`, `copy_rekey_key_id_case_insensitive`, `copy_sse_c_source_and_rekey_bodies`, `copy_sse_c_wrong_key_length`,
   `copy_rekey_swaps_key_id_via_replace`, `copy_rekey_same_id_keeps_copy`,
   `copy_rekey_empty_source_content_type_errors`; plus one `#[ignore]`d live test of re-key against a real
   account (not a build blocker).
@@ -82,7 +84,7 @@ identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in
   an optional inclusive range, with no SSE-C argument in v1, returning the part's `fileId`, `partNumber`,
   `contentLength` and `contentSha1`; part numbers outside 1..=10,000 MUST be rejected locally (recommendation:
   blazer does not check), and a response with a different `fileId` or `partNumber`, a non-positive or
-  over-5,000,000,000 `contentLength`, or an empty `contentSha1` MUST be an error (blazer `base/base.go`
+  over-5,000,000,000 `contentLength`, or an empty `contentSha1` MUST be an error (blazer [base/base.go](https://github.com/Backblaze/blazer/blob/main/base/base.go)
   `CopyPart`). — Verify: `copy_part_body_and_part_number_bounds` and `copy_part_inconsistent_response_errors`.
 - **R9.** A service error with `b2_code() == "source_too_large"` MUST surface as `ErrorKind::Api` whose message
   is extended with a pointer to `large-compose-mixed` and the note that a range can select a smaller part; no
@@ -94,8 +96,9 @@ identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in
 
 ## Design
 
-`copy_file` and `copy_part` are two request builders over one `CopyOptions` struct (`range`, metadata
-directive, source and destination `SseCKey`; `copy_part` ignores the metadata and SSE fields by construction).
+`copy_file` takes `CopyOptions` (`range`, metadata directive, source and destination `SseCustomerKey`).
+`copy_part` takes a distinct `CopyPartOptions` containing only `range`, so metadata and SSE-C options cannot
+be passed and silently ignored.
 The SSE-C types and body derivation live with `enc-sse-c`. The metadata directive is an enum with `Copy` and
 `Replace { content_type, info }`, so replace without a content type is unrepresentable at the call site and
 validated at the boundary for deserialized input; `Copy` carries no content type or info. The re-key path is a

@@ -31,9 +31,9 @@ Wave: 2. Depends on: foundation (Wave 0), enc-sse-c foundation for the `SseCKey`
 2. Destination name validation: non-empty UTF-8, at most 1,024 bytes (R2).
 3. Typed inclusive byte range sent as `bytes=a-b`; reject `a > b` and unparsable values locally (R3).
 4. Metadata directive: default `COPY` sends no `contentType`/`fileInfo`; `Replace` requires content type and always sends the full `fileInfo` map (`{}` when empty); reject `COPY` with content type or info and unknown directives (R4, R5).
-5. SSE-C: source as `sourceServerSideEncryption` object, destination as `destinationServerSideEncryption`; re-key swaps or removes key IDs case-insensitively via `REPLACE` using the extra `b2_get_file_info`; reject a conflicting caller-supplied ID, same key ID keeps `COPY`, empty source content type errors; wrong key length rejected (R6). Add mixed-case ID tests.
+5. SSE-C: source as `sourceServerSideEncryption` object, destination as `destinationServerSideEncryption`; re-key swaps or removes key IDs case-insensitively via `REPLACE` using the extra `b2_get_file_info`; reject a conflicting caller-supplied ID, same key ID keeps `COPY`, empty source content type errors; when only a source SSE-C key with an ID is supplied, look up source info and remove the stale ID via REPLACE. Wrong key length is rejected (R6). Add mixed-case and source-only tests.
 6. Redaction of keys and MD5 including request-body logging (R7).
-7. `copy_part` primitive: `sourceFileId`, `largeFileId`, `partNumber` (1..=10,000 checked locally) and optional range; validate the response `fileId`, `partNumber`, positive length at most 5,000,000,000 and non-empty SHA-1; keep the interface stable because `large-compose-mixed` depends on it (R8).
+7. `copy_part` has a distinct range-only `CopyPartOptions`, so metadata and SSE-C options cannot be ignored. The primitive: `sourceFileId`, `largeFileId`, `partNumber` (1..=10,000 checked locally) and optional range; validate the response `fileId`, `partNumber`, positive length at most 5,000,000,000 and non-empty SHA-1; keep the interface stable because `large-compose-mixed` depends on it (R8).
 8. `source_too_large` maps to `ErrorKind::Api` with an extended message pointing to `large-compose-mixed` (R9).
 9. Single coalesced 401 refresh, 404 as `ErrorKind::Api` with `status() == 404`, test the separate retry matrices: non-idempotent copy_file retries only pre-send transport errors and 408/429/503, not 500/502/504 or read timeouts; idempotent copy_part retries the full transient set, including 500. Docs state retried copies can leave another version (R10).
 10. Add the changie fragment; fill the demo stub; run the green condition below.
@@ -56,6 +56,7 @@ Each test uses the named requirement in the [copy spec](../../../product-specs/f
 | `copy_sse_c_source_and_rekey_bodies` | Source and destination encryption JSON | Live decryption | R6 |
 | `copy_sse_c_wrong_key_length` | Invalid key length rejected | Key secrecy | R6 |
 | `copy_rekey_swaps_key_id_via_replace` | Rekey changes ID and preserves info | Live rekey | R6 |
+| `copy_source_only_key_removes_id` | Source-only SSE-C removes stale ID via REPLACE | Live rekey | R6 and b2sdk copy behavior |
 | `copy_rekey_key_id_case_insensitive` | Mixed-case ID swap/removal and conflict rejection | Live storage | R6 and `docs/b2-contracts.md` |
 | `copy_rekey_same_id_keeps_copy` | Equal key ID keeps COPY | Key equivalence | R6 |
 | `copy_rekey_empty_source_content_type_errors` | Missing source type rejected | Other metadata | R6 |
@@ -76,7 +77,7 @@ Each test uses the named requirement in the [copy spec](../../../product-specs/f
 ## Done — green condition (ALL hold before the next feature)
 
 - `make verify` green; paste output.
-- These tests pass and each FAILS when reverted: `copy_always_sends_destination_bucket`, `copy_empty_destination_rejected`, `copy_name_validation`, `copy_range_inclusive_and_malformed`, `copy_metadata_directive_copy_vs_replace`, `copy_with_copy_and_info_rejected`, `replace_requires_content_type`, `replace_empty_info_sends_empty_object`, `replace_info_oversize_surfaces_server_error`, `copy_sse_c_source_and_rekey_bodies`, `copy_sse_c_wrong_key_length`, `copy_rekey_swaps_key_id_via_replace`, `copy_rekey_key_id_case_insensitive`, `copy_rekey_same_id_keeps_copy`, `copy_rekey_empty_source_content_type_errors`, `copy_sse_c_canary_not_leaked`, `copy_part_body_and_part_number_bounds`, `copy_part_inconsistent_response_errors`, `copy_too_large_maps_to_typed_error`, `copy_refreshes_once_on_401`, `copy_source_404_not_found`, `copy_retry_only_retryable`.
+- These tests pass and each FAILS when reverted: `copy_always_sends_destination_bucket`, `copy_empty_destination_rejected`, `copy_name_validation`, `copy_range_inclusive_and_malformed`, `copy_metadata_directive_copy_vs_replace`, `copy_with_copy_and_info_rejected`, `replace_requires_content_type`, `replace_empty_info_sends_empty_object`, `replace_info_oversize_surfaces_server_error`, `copy_sse_c_source_and_rekey_bodies`, `copy_sse_c_wrong_key_length`, `copy_rekey_swaps_key_id_via_replace`, `copy_rekey_key_id_case_insensitive`, `copy_source_only_key_removes_id`, `copy_rekey_same_id_keeps_copy`, `copy_rekey_empty_source_content_type_errors`, `copy_sse_c_canary_not_leaked`, `copy_part_body_and_part_number_bounds`, `copy_part_inconsistent_response_errors`, `copy_too_large_maps_to_typed_error`, `copy_refreshes_once_on_401`, `copy_source_404_not_found`, `copy_retry_only_retryable`.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/files_server_side_copy.rs` filled; `cargo run` (simulator) reports `files-server-side-copy` PASS (not PENDING).
 
