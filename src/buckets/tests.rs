@@ -226,10 +226,12 @@ fn single_field_updates() -> Vec<(&'static str, BucketUpdate, Value)> {
         (
             "corsRules",
             BucketUpdate {
-                cors_rules: Some(vec![json!({"corsRuleName": "x"})]),
+                cors_rules: Some(vec![
+                    json!({"corsRuleName": "validrule", "allowedOrigins": ["https"], "allowedOperations": ["b2_download_file_by_name"], "maxAgeSeconds": 60}),
+                ]),
                 ..Default::default()
             },
-            json!([{"corsRuleName": "x"}]),
+            json!([{"corsRuleName": "validrule", "allowedOrigins": ["https"], "allowedOperations": ["b2_download_file_by_name"], "maxAgeSeconds": 60}]),
         ),
         (
             "lifecycleRules",

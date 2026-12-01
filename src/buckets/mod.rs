@@ -5,6 +5,10 @@
 //! `accountId` comes from the session. Update serialization is the data-loss hot spot: `None`
 //! omits a key (keep), `Some(empty)` sends `{}` / `[]` (clear) (R5, R6).
 
+/// Typed CORS rules (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod cors;
+
 use crate::client::Client;
 use crate::error::Error;
 use crate::types::bucket::ListBucketsResponse;
@@ -160,6 +164,8 @@ impl BucketsClient {
     /// `attrs` are not applied, which `existed` reports. A `duplicate_bucket_name` 409 from a race
     /// with another creator is surfaced, not retried.
     pub async fn create(&self, name: &str, attrs: BucketCreate) -> Result<CreatedBucket, Error> {
+        #[cfg(feature = "unstable-data-plane")]
+        cors::validate_rules(attrs.cors_rules.as_deref())?;
         let filter = BucketFilter {
             bucket_name: Some(name.to_string()),
             ..Default::default()
@@ -261,6 +267,8 @@ impl BucketsClient {
         bucket_id: &BucketId,
         update: BucketUpdate,
     ) -> Result<Bucket, Error> {
+        #[cfg(feature = "unstable-data-plane")]
+        cors::validate_rules(update.cors_rules.as_deref())?;
         let account_id = self.client.account_id();
         self.call(
             "b2_update_bucket",

@@ -37,3 +37,9 @@ fn copy_metadata_and_part_options_cannot_accept_inapplicable_fields() {
     cases.compile_fail("tests/ui/copy_metadata_fields.rs");
     cases.compile_fail("tests/ui/copy_part_sse.rs");
 }
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn cors_max_age_cannot_be_negative() {
+    trybuild::TestCases::new().compile_fail("tests/ui/cors_negative_age.rs");
+}
