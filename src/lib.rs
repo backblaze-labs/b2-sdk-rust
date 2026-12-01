@@ -20,6 +20,9 @@ pub mod files;
 pub mod keys;
 #[cfg(feature = "unstable-data-plane")]
 mod listing;
+/// Inbound event notification verification and parsing (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod notifications;
 pub mod retry;
 pub mod secret;
 pub mod transport;
