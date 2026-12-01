@@ -68,8 +68,10 @@ identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in
   destination key ID (or removed when it has none); with `COPY`, the SDK MUST call `b2_get_file_info` for the
   source, keep `COPY` only if the source `sse_c_key_id` already equals the destination ID, and otherwise MUST
   switch to `REPLACE` with the source content type (an empty source content type is an error) and the source
-  info with `sse_c_key_id` swapped or removed (blazer `prepareCopySSECMetadata`, `copyInfoWithSSECKeyID`). —
-  Verify: `copy_sse_c_source_and_rekey_bodies`, `copy_sse_c_wrong_key_length`,
+  info with `sse_c_key_id` swapped or removed (blazer `prepareCopySSECMetadata`, `copyInfoWithSSECKeyID`).
+  Match that key case-insensitively; remove all differently cased source entries before inserting the new ID,
+  and reject a conflicting caller-supplied ID on REPLACE, as the upload path does. —
+  Verify: `copy_rekey_key_id_case_insensitive`, `copy_sse_c_source_and_rekey_bodies`, `copy_sse_c_wrong_key_length`,
   `copy_rekey_swaps_key_id_via_replace`, `copy_rekey_same_id_keeps_copy`,
   `copy_rekey_empty_source_content_type_errors`; plus one `#[ignore]`d live test of re-key against a real
   account (not a build blocker).
