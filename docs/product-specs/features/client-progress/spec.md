@@ -29,8 +29,8 @@ retry restarts a part's reads but `done` never decreases or double-counts). Does
 value: updates may be coalesced.
 
 ## Limits & caveats
-`total = -1` when an upload source's length cannot be probed (an unbounded stream) or a download's length is
-unknown; `total = 0` for an empty source or a zero-length range. The terminal call is always made and may repeat
+`total = -1` when an upload source's length cannot be probed (an unbounded stream) or a download fails
+before its length is known; `total = 0` for an empty source or a zero-length range. The terminal call is always made and may repeat
 the previous `done`, so a caller cannot tell it apart by value. Always check the transfer's returned `Result`. The
 callback runs on its own task, never under a transfer lock, so a slow callback delays later updates but not the
 transfer, and re-entering the client from it is safe. A panic in the callback is caught, logged without payload,
@@ -53,12 +53,12 @@ length.
   report the source length remaining at transfer start as `total` (including reused parts credited by R7); a stream of unknown length MUST report `-1`; an empty source MUST report
   `0`. (Blazer sets the total only from a successful size probe in `ReadFrom`, otherwise `-1`.) — Verify:
   `known_and_unknown_totals`.
-- **R4.** A whole-object download MUST report `Content-Length` as `total`, and `-1` when it is absent
-  (recommendation: blazer reports `-1` for every whole-object read). A finite range MUST report the bytes actually
-  available, `min(object_size - offset, length)` floored at 0, taken from the `206`/`Content-Range` response, or
-  `-1` if it cannot be determined; a zero-length range MUST report total `0` and issue no download request (blazer
+- **R4.** A successful whole-object download MUST report `Content-Length` as `total`; required content length
+  and range validation remain unchanged, so missing required headers are errors. A finite range MUST report the bytes
+  actually available, `min(object_size - offset, length)` floored at 0, from the `206`/`Content-Range` response;
+  errors before a total is known report `-1`; a zero-length range MUST report total `0` and issue no download request (blazer
   `Reader.Progress` doc, `initFunc`, `TestProgressRangeBeyondEOFUsesActualTotal`,
-  `TestProgressRangeUnknownWhenHEADUnavailable`). — Verify: `download_total_from_content_length_or_minus_one`,
+  `TestProgressRangeUnknownWhenHEADUnavailable`). — Verify: `download_total_from_content_length_and_pre_response_error`,
   `range_total_is_clipped_at_eof_and_zero_range_makes_no_request`.
 - **R5.** The final reported `done` for a fully successful transfer MUST equal the payload bytes transferred. —
   Verify: `terminal_done_equals_bytes_on_success`.
@@ -87,7 +87,7 @@ length.
 ## Design
 
 A `ProgressReporter` (created only when a callback is set) holds the `Arc<dyn Fn(u64, i64) + Send + Sync>`, the
-`total`, an `AtomicU64` of pending bytes, a `tokio::sync::Notify` and a stop flag, and spawns one owner that dispatches synchronous callbacks on a blocking thread.
+an initially unknown `total` set after valid response headers, an `AtomicU64` of pending bytes, a `tokio::sync::Notify` and a stop flag, and spawns one owner that dispatches synchronous callbacks on a blocking thread.
 Producers (the upload body wrapper and the download stream adapter) call `reporter.add(n)`, which is an atomic add
 plus a notify and never calls user code. The owner loops: on wake it takes the pending bytes, adds them to a local
 cumulative `completed`, and calls the callback with `(completed, total)` outside any lock; on stop it takes any
