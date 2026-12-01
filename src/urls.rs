@@ -79,6 +79,8 @@ impl UrlClient {
     }
 
     /// Obtain a prefix-scoped bearer credential; holders may read all matching file names.
+    /// B2 accepts 1–604,800 seconds. Zero and longer lifetimes below 1,000 days are sent for
+    /// the service to reject; positive subsecond and 1,000-day-or-longer values are rejected locally.
     pub async fn auth_token(
         &self,
         bucket: &BucketId,

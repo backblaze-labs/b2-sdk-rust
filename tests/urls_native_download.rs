@@ -111,19 +111,30 @@ async fn auth_token_request_body_and_response() {
 #[tokio::test]
 async fn auth_token_lifetime_table() {
     let (client, mock) = setup().await;
-    for (duration, expected) in [
-        (Duration::ZERO, 0),
-        (Duration::from_secs(1), 1),
-        (Duration::from_millis(1900), 1),
-        (Duration::from_secs(604800), 604800),
-        (Duration::from_secs(604801), 604801),
-        (Duration::from_secs(86_399_999), 86_399_999),
+    for (duration, expected, server_accepts) in [
+        (Duration::ZERO, 0, false),
+        (Duration::from_secs(1), 1, true),
+        (Duration::from_millis(1900), 1, true),
+        (Duration::from_secs(604800), 604800, true),
+        (Duration::from_secs(604801), 604801, false),
+        (Duration::from_secs(86_399_999), 86_399_999, false),
     ] {
-        client
-            .urls()
-            .auth_token(&bucket_id(), "x", duration)
-            .await
-            .unwrap();
+        if !server_accepts {
+            mock.replies.lock().unwrap().push_back((
+                400,
+                r#"{"status":400,"code":"bad_request","message":"invalid duration"}"#.into(),
+            ));
+        }
+        let result = client.urls().auth_token(&bucket_id(), "x", duration).await;
+        if server_accepts {
+            assert!(result.is_ok());
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(
+                (error.kind(), error.status(), error.b2_code()),
+                (ErrorKind::Api, Some(400), Some("bad_request"))
+            );
+        }
         assert_eq!(
             mock.calls.lock().unwrap().last().unwrap().2["validDurationInSeconds"],
             expected
