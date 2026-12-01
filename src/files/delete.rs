@@ -6,7 +6,8 @@ use bytes::Bytes;
 use serde::Deserialize;
 
 /// Explicitly request governance-retention bypass. The application key must hold the required
-/// capability; this does not bypass compliance retention or a legal hold.
+/// capability; this does not bypass compliance retention or a legal hold. The SDK emits no
+/// audit log; applications are responsible for recording bypass requests.
 #[derive(Debug, Clone, Copy)]
 pub struct BypassGovernance;
 

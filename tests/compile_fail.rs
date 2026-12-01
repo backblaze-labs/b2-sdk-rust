@@ -63,3 +63,9 @@ fn bucket_ref_cannot_be_constructed_or_mutated_externally() {
     cases.compile_fail("tests/ui/bucket_ref_literal.rs");
     cases.compile_fail("tests/ui/bucket_ref_mutation.rs");
 }
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn governance_bypass_has_no_client_level_switch() {
+    trybuild::TestCases::new().compile_fail("tests/ui/client_level_bypass.rs");
+}

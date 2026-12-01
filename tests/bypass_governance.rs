@@ -171,3 +171,28 @@ async fn bypass_retry_keeps_flag() {
     assert_eq!(calls[0].1, calls[1].1);
     assert_eq!(calls[1].1["bypassGovernance"], true);
 }
+
+#[test]
+fn governance_audit_contract_is_explicit_and_has_no_logging_dependency() {
+    let spec = include_str!("../docs/product-specs/features/lock-bypass-governance/spec.md");
+    assert!(spec.contains("The SDK emits no log output"));
+    assert!(spec.contains("the application owns audit logging"));
+    assert!(!spec.contains("Bypass requests MUST be logged at `debug`"));
+    let public_docs = include_str!("../src/files/delete.rs");
+    assert!(public_docs.contains("The SDK emits no"));
+    assert!(public_docs.contains("applications are responsible for recording bypass requests"));
+    let manifest = include_str!("../Cargo.toml");
+    let direct_dependencies = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .unwrap()
+        .split("[target.")
+        .next()
+        .unwrap();
+    assert!(
+        !direct_dependencies
+            .lines()
+            .any(|line| line.trim_start().starts_with("log =")
+                || line.trim_start().starts_with("tracing ="))
+    );
+}
