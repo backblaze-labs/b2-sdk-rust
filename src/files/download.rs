@@ -5,7 +5,7 @@ use crate::files::FilesClient;
 use crate::transport::ResponseBody;
 use crate::types::{BucketName, FileId};
 use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
+use futures_util::Stream;
 use sha1::{Digest, Sha1};
 use std::future::Future;
 use std::pin::Pin;
@@ -17,16 +17,24 @@ use std::task::{Context, Poll};
 pub struct DownloadOptions {
     offset: i64,
     length: i64,
+    sse_customer_key: Option<crate::encryption::SseCustomerKey>,
 }
 impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
             offset: 0,
             length: -1,
+            sse_customer_key: None,
         }
     }
 }
 impl DownloadOptions {
+    /// Supply the customer-managed key for an SSE-C encrypted object.
+    pub fn sse_customer_key(mut self, key: crate::encryption::SseCustomerKey) -> Self {
+        self.sse_customer_key = Some(key);
+        self
+    }
+
     /// Select an offset and length; zero returns no bytes and a negative length means the remainder.
     /// Download operations reject a negative offset with `InvalidConfig`,
     /// including when the length is zero; this builder does not validate it.
@@ -113,7 +121,7 @@ pub(crate) fn validate_range_reply(
 }
 
 /// Metadata available before response bytes are read.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct DownloadMetadata {
     /// Content length in bytes.
@@ -126,6 +134,24 @@ pub struct DownloadMetadata {
     pub content_sha1: Option<String>,
     /// Percent-decoded custom file metadata.
     pub file_info: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for DownloadMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DownloadMetadata")
+            .field("content_length", &self.content_length)
+            .field("file_id", &self.file_id.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "content_type",
+                &self.content_type.as_ref().map(|_| "[OMITTED]"),
+            )
+            .field(
+                "content_sha1",
+                &self.content_sha1.as_ref().map(|_| "[OMITTED]"),
+            )
+            .field("file_info", &"[OMITTED]")
+            .finish()
+    }
 }
 
 /// Whether a completed read has a verified checksum.
@@ -156,6 +182,8 @@ pub struct DownloadReader {
     verification: Verification,
     finished: bool,
     client: Option<Client>,
+    resume_id: Option<FileId>,
+    sse_headers: Option<http::HeaderMap>,
     start_offset: u64,
     object_total: Option<u64>,
     transferred: u64,
@@ -174,7 +202,7 @@ impl DownloadReader {
         self.verification
     }
     fn start_resume(&mut self, original: Error) -> Result<(), Error> {
-        let Some(id) = self.metadata.file_id.as_ref() else {
+        let Some(id) = self.resume_id.as_ref() else {
             return Err(original);
         };
         let Some(client) = self.client.clone() else {
@@ -198,24 +226,25 @@ impl DownloadReader {
         };
         let path = format!(
             "/b2api/v4/b2_download_file_by_id?fileId={}",
-            crate::codec::encode_info(id.as_str())
+            crate::codec::encode_info(id.as_str()).replace("%20", "+")
         );
         let requested = self.bounded.then_some(remaining);
         let budget = 20 - self.attempts;
         let failed_attempt = self.attempts;
         let object_total = self.object_total;
+        let sse_headers = self.sse_headers.clone();
         self.resume = Some(Box::pin(async move {
             client.download_retry_delay(failed_attempt).await;
             let (result, used) = client
-                .download_with_retry(&path, Some(&range), budget)
+                .download_with_retry(&path, Some(&range), budget, sse_headers.as_ref())
                 .await;
+            let result = match result {
+                Ok(response) if !response.status().is_success() => Err(client
+                    .download_error(response, &path, sse_headers.as_ref())
+                    .await),
+                other => other,
+            };
             let result = result.and_then(|response| {
-                if !response.status().is_success() {
-                    return Err(Error::api_status(
-                        response.status().as_u16(),
-                        "download resume failed",
-                    ));
-                }
                 let resumed_length =
                     validate_range_reply(response.status(), response.headers(), start, requested)?;
                 let resumed_total = if response.status() == http::StatusCode::OK {
@@ -306,17 +335,19 @@ impl Stream for DownloadReader {
                     self.hasher.update(&chunk[..n]);
                     return Poll::Ready(Some(Ok(chunk.slice(..n))));
                 }
-                Poll::Ready(Some(Err(error))) => match self.start_resume(error.into()) {
-                    Ok(()) => {
-                        cx.waker().wake_by_ref();
-                        return Poll::Pending;
+                Poll::Ready(Some(Err(_))) => {
+                    match self.start_resume(Error::transport("download response body failed")) {
+                        Ok(()) => {
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
+                        }
+                        Err(error) => {
+                            self.finished = true;
+                            self.verification = Verification::Unavailable;
+                            return Poll::Ready(Some(Err(error)));
+                        }
                     }
-                    Err(error) => {
-                        self.finished = true;
-                        self.verification = Verification::Unavailable;
-                        return Poll::Ready(Some(Err(error)));
-                    }
-                },
+                }
                 Poll::Ready(None) => {
                     if self.remaining != Some(0) {
                         match self
@@ -381,6 +412,48 @@ impl FilesClient {
         name: &str,
         options: DownloadOptions,
     ) -> Result<DownloadReader, Error> {
+        let path = crate::codec::encode_download_name(name)
+            .map(|encoded| {
+                format!(
+                    "/file/{}/{encoded}",
+                    crate::codec::encode_info(bucket.as_str())
+                )
+            });
+        self.download_from_path(path, options, None).await
+    }
+
+    /// Download one immutable file version by its validated file ID.
+    ///
+    /// For an SSE-C version, supply the same customer key used to encrypt it. The service does not
+    /// retain that key. Inspect [`Error::kind`] and [`Error::status`] to classify failures.
+    ///
+    /// ```no_run
+    /// # async fn example(client: &b2_sdk::Client, id: &b2_sdk::types::FileId, key: [u8; 32]) -> Result<(), b2_sdk::Error> {
+    /// use b2_sdk::encryption::SseCustomerKey;
+    /// use b2_sdk::files::download::DownloadOptions;
+    /// let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new(key));
+    /// let reader = client.files().download_by_id(id, options).await?;
+    /// # let _ = reader;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn download_by_id(
+        &self,
+        file_id: &FileId,
+        options: DownloadOptions,
+    ) -> Result<DownloadReader, Error> {
+        let encoded = crate::codec::encode_info(file_id.as_str()).replace("%20", "+");
+        let path = Ok(format!("/b2api/v4/b2_download_file_by_id?fileId={encoded}"));
+        self.download_from_path(path, options, Some(file_id.clone()))
+            .await
+    }
+
+    async fn download_from_path(
+        &self,
+        path: Result<String, Error>,
+        options: DownloadOptions,
+        pinned_id: Option<FileId>,
+    ) -> Result<DownloadReader, Error> {
         if options.offset < 0 {
             return Err(Error::invalid_config(
                 "download offset must not be negative",
@@ -403,6 +476,8 @@ impl FilesClient {
                 verification: Verification::Unavailable,
                 finished: false,
                 client: None,
+                resume_id: None,
+                sse_headers: None,
                 start_offset: 0,
                 object_total: None,
                 transferred: 0,
@@ -425,14 +500,15 @@ impl FilesClient {
                 .ok_or_else(|| Error::invalid_config("download range overflows"))?;
             Some(format!("bytes={}-{end}", options.offset))
         };
-        let path = format!(
-            "/file/{}/{}",
-            crate::codec::encode_info(bucket.as_str()),
-            crate::codec::encode_download_name(name)?
-        );
+        let path = path?;
+        let sse_headers = options
+            .sse_customer_key
+            .as_ref()
+            .map(|key| key.headers())
+            .transpose()?;
         let (response, attempts) = self
             .client
-            .download_with_retry(&path, range.as_deref(), 20)
+            .download_with_retry(&path, range.as_deref(), 20, sse_headers.as_ref())
             .await;
         let response = response?;
         if response.status() == http::StatusCode::RANGE_NOT_SATISFIABLE {
@@ -452,6 +528,8 @@ impl FilesClient {
                 verification: Verification::Unavailable,
                 finished: false,
                 client: None,
+                resume_id: None,
+                sse_headers: None,
                 start_offset: 0,
                 object_total: None,
                 transferred: 0,
@@ -465,19 +543,10 @@ impl FilesClient {
             response.status(),
             http::StatusCode::OK | http::StatusCode::PARTIAL_CONTENT
         ) {
-            let (parts, mut body) = response.into_parts();
-            let mut data = bytes::BytesMut::new();
-            while let Some(chunk) = body.next().await {
-                let chunk = chunk?;
-                if data.len().saturating_add(chunk.len()) > 65_536 {
-                    break;
-                }
-                data.extend_from_slice(&chunk);
-            }
-            return Err(Error::from_api_response(&http::Response::from_parts(
-                parts,
-                data.freeze(),
-            )));
+            return Err(self
+                .client
+                .download_error(response, &path, sse_headers.as_ref())
+                .await);
         }
         let headers = response.headers();
         let length = if range.is_some() {
@@ -548,6 +617,7 @@ impl FilesClient {
             .get(http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        let resume_id = pinned_id.or_else(|| file_id.clone());
         Ok(DownloadReader {
             metadata: DownloadMetadata {
                 content_length: length,
@@ -564,6 +634,8 @@ impl FilesClient {
             verification: Verification::Pending,
             finished: false,
             client: Some(self.client.clone()),
+            resume_id,
+            sse_headers,
             start_offset: options.offset as u64,
             object_total: total,
             transferred: 0,

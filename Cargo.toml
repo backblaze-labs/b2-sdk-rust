@@ -15,6 +15,10 @@ http = "1.5.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha1 = "0.11.0"
+secrecy = "0.10.3"
+zeroize = "1.9.2"
+md-5 = "0.11.0"
+base64 = "0.23.1"
 # The refresh gate and shared session need tokio's sync primitives; the retry executor's backoff
 # sleeps on tokio's timer.
 tokio = { version = "1.54.1", features = ["sync", "time", "io-util"] }

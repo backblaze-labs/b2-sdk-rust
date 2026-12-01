@@ -141,9 +141,15 @@ impl ClientInner {
 }
 
 /// An async B2 client. Cheap to clone; clones share one authorized session.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client").finish_non_exhaustive()
+    }
 }
 
 impl Client {
@@ -264,13 +270,15 @@ impl Client {
         &self,
         path: &str,
         range: Option<&str>,
+        extra_headers: Option<&http::HeaderMap>,
     ) -> Result<Response<crate::transport::ResponseBody>, Error> {
         use futures_util::StreamExt;
         let mut refreshed = false;
         loop {
             let (session, generation) = self.inner.current();
             let url = format!("{}{}", session.download_url.trim_end_matches('/'), path);
-            host::validate(&url, self.inner.host_policy)?;
+            host::validate(&url, self.inner.host_policy)
+                .map_err(|_| Error::invalid_url_host("invalid download host"))?;
             let mut token = HeaderValue::from_str(session.token()).map_err(|_| {
                 Error::invalid_config("authorization token is not a valid header value")
             })?;
@@ -284,17 +292,28 @@ impl Client {
             if let Some(range) = range {
                 builder = builder.header(header::RANGE, range);
             }
+            if let Some(headers) = extra_headers {
+                for (name, value) in headers {
+                    builder = builder.header(name, value.clone());
+                }
+            }
             let request = builder
                 .body(Bytes::new())
                 .map_err(|_| Error::invalid_config("building download request"))?;
-            let response = self.inner.transport.execute_stream(request).await?;
+            let response = self
+                .inner
+                .transport
+                .execute_stream(request)
+                .await
+                .map_err(|_| Error::transport("streaming download request failed"))?;
             if response.status() != StatusCode::UNAUTHORIZED {
                 return Ok(response);
             }
             let (parts, mut body) = response.into_parts();
             let mut data = bytes::BytesMut::new();
             while let Some(chunk) = body.next().await {
-                let chunk = chunk?;
+                let chunk = chunk
+                    .map_err(|_| Error::transport("download authorization response failed"))?;
                 if data.len().saturating_add(chunk.len()) > 65_536 {
                     return Err(Error::api_status(
                         401,
@@ -340,8 +359,8 @@ impl Client {
         path: &str,
         range: Option<&str>,
         budget: u32,
+        extra_headers: Option<&http::HeaderMap>,
     ) -> (Result<Response<crate::transport::ResponseBody>, Error>, u32) {
-        use futures_util::StreamExt;
         use std::sync::atomic::{AtomicU32, Ordering};
         let attempts = AtomicU32::new(0);
         let mut policy = self.inner.policy;
@@ -354,27 +373,42 @@ impl Client {
             self.inner.next_seed(),
             |_| async {
                 attempts.fetch_add(1, Ordering::SeqCst);
-                let response = self.download_response(path, range).await?;
+                let response = self.download_response(path, range, extra_headers).await?;
                 if !is_retryable_status(response.status().as_u16()) {
                     return Ok(response);
                 }
-                let (parts, mut body) = response.into_parts();
-                let mut data = bytes::BytesMut::new();
-                while let Some(chunk) = body.next().await {
-                    let chunk = chunk?;
-                    if data.len().saturating_add(chunk.len()) > 65_536 {
-                        break;
-                    }
-                    data.extend_from_slice(&chunk);
-                }
-                Err(Error::from_api_response(&Response::from_parts(
-                    parts,
-                    data.freeze(),
-                )))
+                Err(self.download_error(response, path, extra_headers).await)
             },
         )
         .await;
         (result, attempts.load(Ordering::SeqCst))
+    }
+
+    /// Read a bounded error body and classify it without exposing request or SSE-C secrets.
+    pub(crate) async fn download_error(
+        &self,
+        response: Response<crate::transport::ResponseBody>,
+        path: &str,
+        extra_headers: Option<&http::HeaderMap>,
+    ) -> Error {
+        use futures_util::StreamExt;
+        let (parts, mut body) = response.into_parts();
+        let mut data = bytes::BytesMut::new();
+        while let Some(chunk) = body.next().await {
+            let Ok(chunk) = chunk else {
+                return Error::transport("download error response failed");
+            };
+            if data.len().saturating_add(chunk.len()) > 65_536 {
+                break;
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Error::from_download_response(
+            &Response::from_parts(parts, data.freeze()),
+            path,
+            extra_headers,
+            extra_headers.is_none(),
+        )
     }
 
     /// Sends an authorized JSON `POST` to the B2 Native API `endpoint` (for example

@@ -1,0 +1,11 @@
+error[E0599]: no associated function or constant named `default` found for struct `SseCustomerKey` in the current scope
+ --> tests/ui/sse_key_default.rs:3:29
+  |
+3 |     let _ = SseCustomerKey::default();
+  |                             ^^^^^^^ associated function or constant not found in `SseCustomerKey`
+  |
+note: if you're trying to build a new `SseCustomerKey`, consider using `SseCustomerKey::new` which returns `SseCustomerKey`
+ --> src/encryption.rs
+  |
+  |     pub fn new(key: [u8; 32]) -> Self {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

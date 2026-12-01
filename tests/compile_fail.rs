@@ -20,3 +20,11 @@ fn key_scope_requires_bucket_id_type() {
 fn customer_key_fingerprint_is_private() {
     trybuild::TestCases::new().compile_fail("tests/ui/customer_key_fingerprint.rs");
 }
+
+#[test]
+fn sse_customer_key_is_not_default_serializable_or_displayable() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/ui/sse_key_default.rs");
+    cases.compile_fail("tests/ui/sse_key_serialize.rs");
+    cases.compile_fail("tests/ui/sse_key_display.rs");
+}

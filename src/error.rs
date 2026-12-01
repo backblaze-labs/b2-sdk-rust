@@ -187,6 +187,92 @@ impl Error {
         self
     }
 
+    /// Classify a download failure without exposing its body, URL, ID, or SSE-C values.
+    pub(crate) fn from_download_response(
+        response: &Response<Bytes>,
+        path: &str,
+        headers: Option<&http::HeaderMap>,
+        missing_key: bool,
+    ) -> Self {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use zeroize::Zeroizing;
+        let mut error = Self::from_api_response(response);
+        let status = response.status().as_u16();
+        let json_error = serde_json::from_slice::<ErrorBody>(response.body()).is_ok();
+        let original_message = Zeroizing::new(std::mem::take(&mut error.0.message));
+        let mut patterns: Vec<Zeroizing<String>> = vec![Zeroizing::new(path.to_owned())];
+        if let Some((_, value)) = path.split_once("?fileId=") {
+            patterns.push(Zeroizing::new(value.to_owned()));
+            if let Ok(decoded) = crate::codec::decode_info(value) {
+                patterns.push(Zeroizing::new(decoded));
+            }
+        }
+        if let Some(headers) = headers {
+            for name in [
+                "x-bz-server-side-encryption-customer-key",
+                "x-bz-server-side-encryption-customer-key-md5",
+            ] {
+                if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+                    patterns.push(Zeroizing::new(value.to_owned()));
+                    patterns.push(Zeroizing::new(crate::codec::encode_info(value)));
+                    if let Ok(decoded) = STANDARD.decode(value) {
+                        let decoded = Zeroizing::new(decoded);
+                        patterns.push(Zeroizing::new(
+                            decoded.iter().map(|b| format!("{b:02x}")).collect(),
+                        ));
+                        patterns.push(Zeroizing::new(
+                            decoded.iter().map(|b| format!("{b:02X}")).collect(),
+                        ));
+                        if let Ok(text) = std::str::from_utf8(&decoded) {
+                            patterns.push(Zeroizing::new(text.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        patterns.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        if json_error {
+            let mut remaining = original_message.as_str();
+            let mut clean = String::with_capacity(remaining.len());
+            while !remaining.is_empty() {
+                if let Some(secret) = patterns
+                    .iter()
+                    .find(|p| !p.is_empty() && remaining.starts_with(p.as_str()))
+                {
+                    clean.push_str("[REDACTED]");
+                    remaining = &remaining[secret.len()..];
+                } else {
+                    let ch = remaining.chars().next().expect("nonempty string");
+                    clean.push(ch);
+                    remaining = &remaining[ch.len_utf8()..];
+                }
+            }
+            error.0.message = clean;
+        } else {
+            error.0.message = format!("B2 returned HTTP {status}");
+        }
+        let contains_secret = |value: &str| {
+            patterns
+                .iter()
+                .any(|p| !p.is_empty() && value.contains(p.as_str()))
+        };
+        if error.0.code.as_deref().is_some_and(contains_secret) {
+            error.0.code = None;
+        }
+        if error.0.request_id.as_deref().is_some_and(contains_secret) {
+            error.0.request_id = None;
+        }
+        if missing_key
+            && (status == 400 || (status == 403 && error.b2_code() == Some("access_denied")))
+        {
+            error
+                .0
+                .message
+                .push_str(" (if this version is SSE-C encrypted, supply the key)");
+        }
+        error
+    }
+
     /// The error category (R1).
     pub fn kind(&self) -> ErrorKind {
         self.0.kind
