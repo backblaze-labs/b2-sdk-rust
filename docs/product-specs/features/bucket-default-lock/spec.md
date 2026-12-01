@@ -40,7 +40,7 @@ anything blazer does not define is labeled "recommendation (blazer silent)".
 
 ## Design
 
-`src/buckets/lock.rs` defines `DefaultRetention` (`mode: RetentionMode`, `period: RetentionPeriod`), an extensible `RetentionMode`, and `RetentionPeriod` with a `Days(u32)` / `Years(u32)` unit enum; `RetentionMode` is shared with the file-level lock specs through `core-types`. `BucketCreate` gains `file_lock_enabled` only; `BucketUpdate` gains `file_lock_enabled` and `default_retention` (an update enum of `Keep` (default), `Set(DefaultRetention)`, `Clear`). Validation is a pure function in `build()`.
+`src/buckets/lock.rs` defines `DefaultRetention` (`mode: RetentionMode`, `period: RetentionPeriod`), an extensible `RetentionMode`, and `RetentionPeriod` with a `Days(u32)` / `Years(u32)` unit enum; `RetentionMode` is shared with the file-level lock specs through `core-types`. `BucketCreate` gains `file_lock_enabled` only; `BucketUpdate` gains `file_lock_enabled` and `default_retention` (an update enum of `Keep` (default), `Set(DefaultRetention)`, `Clear`). Validation occurs in the typed constructor and before bucket requests. Existing raw response fields remain available alongside a typed accessor. A request to enable Object Lock reads the bucket by ID; if the envelope is hidden or the read fails, it returns a typed unreadable-state error and sends no update. The update carries the read revision unless the caller supplied one. Public optional enable flags treat false as omitted and cannot send a disable request. The service owns the upper retention bound, including conversion of years.
 
 ## How each constraint in the intent is met
 
