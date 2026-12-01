@@ -57,7 +57,8 @@ length.
   errors before a total is known report `-1`; a zero-length range MUST report total `0` and issue no download request (blazer
   `Reader.Progress` doc, `initFunc`, `TestProgressRangeBeyondEOFUsesActualTotal`,
   `TestProgressRangeUnknownWhenHEADUnavailable`). — Verify: `terminal_progress_is_emitted_for_pre_response_errors`,
-  `range_progress_covers_zero_beyond_eof_and_open_ended`.
+  `range_progress_covers_zero_beyond_eof_and_open_ended`, `whole_object_download_reports_content_length_total`,
+  and `download_missing_length_reports_terminal_error`.
 - **R5.** The final reported `done` for a fully successful transfer MUST equal the payload bytes transferred. —
   Verify: `async_read_small_buffers_count_bytes_once`.
 - **R6.** Except after a callback panic (R9), a terminal callback MUST be emitted exactly once on success, failure and
