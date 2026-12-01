@@ -700,3 +700,22 @@ async fn refresh_recovers_when_real_file_store_becomes_corrupt() {
     assert_eq!(sim.calls().get("b2_authorize_account"), Some(&2));
     assert!(store.load("synthetic-id").unwrap().is_some());
 }
+
+#[test]
+fn file_store_mode_migration_is_explicit() {
+    let entry =
+        include_str!("../.changes/unreleased/Changed-20261201-client-auth-persistence.yaml");
+    for required in [
+        "**Breaking:**",
+        "0700",
+        "0600",
+        "construction",
+        "refresh",
+        "warnings",
+    ] {
+        assert!(entry.contains(required), "changelog omits {required}");
+    }
+    let docs = include_str!("../src/auth/store.rs");
+    assert!(docs.contains("dedicated private directory"));
+    assert!(docs.contains("does not change existing permissions"));
+}

@@ -155,6 +155,9 @@ impl SessionStore for InMemoryStore {
 /// rather than cross-process locks, so the last complete write wins. A keyed clear checks the
 /// cached key before removing it, but that check is not atomic with a concurrent process's write;
 /// avoid sharing one cache path between different application keys.
+/// When migrating from a store that accepted loose modes, use a dedicated private directory
+/// (0700 on Unix) and a 0600 session file. The store does not change existing permissions; an
+/// unsafe parent or file causes construction to return a session-store I/O error.
 ///
 /// ```no_run
 /// use std::sync::Arc;

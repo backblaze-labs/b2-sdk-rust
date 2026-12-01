@@ -35,7 +35,7 @@ Async-only (tokio); file I/O runs on the blocking pool. Missing, corrupt, oversi
 files cause a fresh authorize; genuine I/O errors (permissions, disk full, a file not mode 0600 or a parent
 directory with group/other bits on POSIX) are returned during construction, not swallowed, and so is a failure to write the initial
 session after authorizing. During refresh, clear or save failures are reported through `Client::take_persistence_warnings` while the refreshed session remains usable. The shared warning queue retains 64 records and reports an overflow count; callers must drain it. Keep the file and its parent directory private and out of source control, logs and
-shared backups. The directory is created 0700 but an existing parent must already be private (blazer parity). On
+shared backups. The directory is created 0700 but an existing parent must already be private. This matches blazer `b2/accountinfo.go` at commit `cc4052204b1728ced3f93c9e512083383f984058` (parent and file checks on load); it is a breaking change from this SDK's earlier permissive cache. Use a dedicated 0700 parent and 0600 file. On
 Windows, mode bits do not make the file private; use a protected user-profile directory. A caller that reads the
 store directly sees `Invalid` for a corrupt or oversized file; `Client::new` treats it as a cache miss. Construction errors are returned per call. Refresh warnings are shared by clones of one client and atomically drained; separate clients do not share them.
 
