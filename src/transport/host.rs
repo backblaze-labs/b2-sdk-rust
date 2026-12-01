@@ -122,6 +122,28 @@ mod tests {
     }
 
     #[test]
+    fn host_matching_is_case_insensitive_and_rejects_mixed_case_lookalikes() {
+        for trusted in [
+            "https://API000.BackblazeB2.com/path",
+            "https://Pod-000.BACKBLAZE.COM/path",
+        ] {
+            assert!(
+                validate(trusted, HostPolicy::Strict).is_ok(),
+                "expected trusted host: {trusted}"
+            );
+        }
+        for untrusted in [
+            "https://Evil.COM/BackblazeB2.com",
+            "https://NotBackblaze.COM/path",
+        ] {
+            assert!(
+                validate(untrusted, HostPolicy::Strict).is_err(),
+                "expected rejection: {untrusted}"
+            );
+        }
+    }
+
+    #[test]
     fn strict_host_rejects_invalid_explicit_ports() {
         for url in [
             "https://api.backblazeb2.com:65536/path",
