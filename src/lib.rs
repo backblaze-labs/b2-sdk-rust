@@ -19,8 +19,10 @@ pub mod retry;
 pub mod secret;
 pub mod transport;
 pub mod types;
+pub mod urls;
 
 pub use client::{Client, ClientOptions};
 pub use error::{Error, ErrorKind};
 pub use secret::Secret;
 pub use types::CoreError;
+pub use urls::{AuthorizedUrl, DownloadToken, UrlClient};

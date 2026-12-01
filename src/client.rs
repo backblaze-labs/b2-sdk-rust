@@ -230,6 +230,20 @@ impl Client {
         crate::files::FilesClient::new(self.clone())
     }
 
+    /// Access native download URL and authorization operations.
+    pub fn urls(&self) -> crate::urls::UrlClient {
+        crate::urls::UrlClient::new(self.clone())
+    }
+
+    pub(crate) fn download_base(&self) -> String {
+        self.inner
+            .current()
+            .0
+            .download_url
+            .trim_end_matches('/')
+            .to_owned()
+    }
+
     /// Access application-key operations.
     pub fn keys(&self) -> crate::keys::KeysClient {
         crate::keys::KeysClient::new(self.clone())

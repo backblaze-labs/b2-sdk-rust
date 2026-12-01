@@ -47,6 +47,7 @@ seam, to B2. Login runs on the side and supplies the token and endpoints every r
 | `src/buckets.rs` | Bucket CRUD and settings (lifecycle, CORS, default encryption, Object Lock, replication config). |
 | `src/keys.rs` | Application keys: create (single/multi-bucket), list, delete. |
 | `src/files/` | `upload.rs` (single + large/multipart + resume), `download.rs` (ranges, verify, by-id), `copy.rs`, and file ops (info, hide, delete version). |
+| `src/urls.rs` | Native download URLs and prefix-scoped download authorizations. |
 | `src/listing.rs` | Lazy `Stream` paginators for file names, versions, parts, unfinished large files and keys. |
 | `src/encryption.rs` | SSE-B2 and SSE-C helpers (key wrapping, MD5, headers). |
 | `src/object_lock.rs` | Per-file retention and legal hold. |

@@ -1,0 +1,168 @@
+//! Native B2 download URLs and prefix-scoped download authorization.
+//!
+//! A download token and a URL containing it are bearer credentials: anyone holding either can
+//! download files covered by its prefix until expiry. An authorized URL uses the whole object name
+//! as its prefix, so it also authorizes longer names beginning with that name. It is not an
+//! exact-resource signed URL. Both values redact their `Debug` and `Display` output.
+
+use crate::Secret;
+use crate::client::Client;
+use crate::error::Error;
+use crate::types::{BucketId, BucketName};
+use bytes::Bytes;
+use serde::Deserialize;
+use std::fmt;
+use std::time::Duration;
+
+/// A prefix-scoped bearer credential returned by B2. Expose it only when deliberately sharing it.
+#[derive(Debug, Clone)]
+pub struct DownloadToken(Secret<String>);
+impl DownloadToken {
+    /// Explicitly access the secret token.
+    pub fn expose(&self) -> &String {
+        self.0.expose()
+    }
+}
+impl fmt::Display for DownloadToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A bearer credential URL granting access to a prefix, redacted when formatted.
+#[derive(Debug, Clone)]
+pub struct AuthorizedUrl(Secret<String>);
+impl AuthorizedUrl {
+    /// Explicitly access the URL, including its authorization token.
+    pub fn expose(&self) -> &String {
+        self.0.expose()
+    }
+}
+impl fmt::Display for AuthorizedUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Native URL construction and temporary download authorization.
+#[derive(Debug, Clone)]
+pub struct UrlClient {
+    client: Client,
+}
+impl UrlClient {
+    pub(crate) fn new(client: Client) -> Self {
+        Self { client }
+    }
+
+    /// Build an unauthenticated URL using the current session's validated download host.
+    pub fn download_url(&self, bucket: &BucketName, name: &str) -> Result<String, Error> {
+        let name = crate::codec::encode_file_name(name)
+            .map_err(|_| Error::invalid_config("invalid file name"))?;
+        Ok(format!(
+            "{}/file/{}/{}",
+            self.client.download_base(),
+            crate::codec::encode_info(bucket.as_str()),
+            name
+        ))
+    }
+
+    /// Build an unauthenticated file-ID download URL. Empty IDs are rejected.
+    pub fn download_url_by_id(&self, file_id: &str) -> Result<String, Error> {
+        if file_id.is_empty() {
+            return Err(Error::invalid_config("file ID must not be empty"));
+        }
+        Ok(format!(
+            "{}/b2api/v4/b2_download_file_by_id?fileId={}",
+            self.client.download_base(),
+            form(file_id)
+        ))
+    }
+
+    /// Obtain a prefix-scoped bearer credential; holders may read all matching file names.
+    pub async fn auth_token(
+        &self,
+        bucket: &BucketId,
+        prefix: &str,
+        ttl: Duration,
+    ) -> Result<DownloadToken, Error> {
+        self.auth_token_with_disposition(bucket, prefix, ttl, None)
+            .await
+    }
+
+    async fn auth_token_with_disposition(
+        &self,
+        bucket: &BucketId,
+        prefix: &str,
+        ttl: Duration,
+        disposition: Option<&str>,
+    ) -> Result<DownloadToken, Error> {
+        let seconds = validate_ttl(ttl)?;
+        let mut body = serde_json::json!({"bucketId": bucket, "fileNamePrefix": prefix, "validDurationInSeconds": seconds});
+        if let Some(value) = disposition {
+            body["b2ContentDisposition"] = value.into();
+        }
+        let response = self
+            .client
+            .send_api(
+                "b2_get_download_authorization",
+                Bytes::from(body.to_string()),
+            )
+            .await?;
+        if !response.status().is_success() {
+            return Err(Error::from_api_response(&response));
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct TokenResponse {
+            authorization_token: String,
+        }
+        let token: TokenResponse = serde_json::from_slice(response.body())
+            .map_err(|_| Error::serialization("invalid download authorization response"))?;
+        Ok(DownloadToken(Secret::new(token.authorization_token)))
+    }
+
+    /// Obtain a prefix-scoped bearer credential URL; the entire name is the authorized prefix.
+    /// The URL also authorizes files whose names start with that prefix, not just this file.
+    pub async fn auth_url(
+        &self,
+        bucket_id: &BucketId,
+        bucket: &BucketName,
+        name: &str,
+        ttl: Duration,
+        disposition: Option<&str>,
+    ) -> Result<AuthorizedUrl, Error> {
+        if disposition.is_some_and(|v| v.contains(['\r', '\n'])) {
+            return Err(Error::invalid_config(
+                "content disposition must not contain CR or LF",
+            ));
+        }
+        // Validate before issuing a credential, then use the current host after any auth refresh.
+        crate::codec::encode_file_name(name)
+            .map_err(|_| Error::invalid_config("invalid file name"))?;
+        let token = self
+            .auth_token_with_disposition(bucket_id, name, ttl, disposition)
+            .await?;
+        let url = self.download_url(bucket, name)?;
+        let mut url = format!("{url}?Authorization={}", form(token.expose()));
+        if let Some(value) = disposition {
+            url.push_str("&b2ContentDisposition=");
+            url.push_str(&form(value));
+        }
+        Ok(AuthorizedUrl(Secret::new(url)))
+    }
+}
+
+fn validate_ttl(ttl: Duration) -> Result<u64, Error> {
+    if (ttl > Duration::ZERO && ttl < Duration::from_secs(1))
+        || ttl >= Duration::from_secs(86_400_000)
+    {
+        return Err(Error::invalid_config(
+            "duration must be zero or between one second and 1000 days",
+        ));
+    }
+    Ok(ttl.as_secs())
+}
+
+fn form(value: &str) -> String {
+    crate::codec::encode_info(value).replace("%20", "+")
+}
