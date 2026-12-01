@@ -18,8 +18,8 @@ Parity target: blazer `x/b2sim/sim.go` (package doc, `RoundTrip`, `upload`, `upl
 counterpart.
 
 ## What it does
-Provides `Simulator`, an `HttpTransport` that answers a subset of `/b2api/v4/` calls from in-memory state and the
-verbatim v4 fixtures. Supported (the same list as blazer): `b2_authorize_account`, `b2_create_bucket`,
+Provides `Simulator`, an `HttpTransport` that answers selected `/b2api/v4/` calls and v3 `b2_create_key`
+from in-memory state and the verbatim v4 fixtures. Supported (including these operations from blazer): `b2_authorize_account`, `b2_create_bucket`,
 `b2_list_buckets`, `b2_update_bucket`, `b2_delete_bucket`, `b2_get_upload_url`, `b2_upload_file`,
 `b2_start_large_file`, `b2_get_upload_part_url`, `b2_upload_part`, `b2_finish_large_file`, `b2_cancel_large_file`,
 download by name (GET and HEAD, ranges) and by ID, `b2_list_file_names`, `b2_list_file_versions`,
@@ -37,9 +37,11 @@ standalone simulator of any integration harness.
 Subset only. After valid simulator authorization, these return HTTP 501 `unsupported_operation` with a B2-shaped
 error body (`status`, `code`, `message`): `b2_hide_file`, `b2_list_unfinished_large_files` and `b2_list_parts` (so
 resume is not exercisable), `b2_copy_file`, `b2_copy_part`, `b2_get_download_authorization`, the bucket
-notification-rule calls, `b2_update_file_retention`, `b2_update_file_legal_hold`, `b2_create_key`, `b2_list_keys`,
-`b2_delete_key`, and every other v4 endpoint not in the supported list. Paths outside `/b2api/v4/` (including v3)
-return 404 `not_found`. A call without the simulator token (other than authorize) returns 401 `bad_auth_token`, and
+notification-rule calls, `b2_update_file_retention`, `b2_update_file_legal_hold`, and every other v4 endpoint
+not in the supported list. The simulator also implements v3 and v4 `b2_create_key`, v4 `b2_list_keys` and
+`b2_delete_key`, with synthetic secrets returned once and deterministic pagination; this models key management
+but does not enforce key credentials or capabilities. Other paths outside `/b2api/v4/` return 404 `not_found`.
+A call without the simulator token (other than authorize) returns 401 `bad_auth_token`, and
 authorize without HTTP Basic returns 401 `unauthorized`. Every request, including rejected and unsupported ones,
 is counted in `calls()`. Do not report an example as verified because a simpler transfer passed. Behind the
 `simulator` cargo feature (recommendation, blazer silent; on in the crate's own tests and in `--all-features` CI).
@@ -69,8 +71,9 @@ Not for production use; the host allowlist override it needs is the `danger_`-pr
   `list_paginates_and_delete_removes`.
 - **R5.** Unsupported v4 endpoints MUST return 501 `unsupported_operation` with a B2-shaped JSON error naming the
   endpoint and be recorded in `calls()`; they MUST NOT return success. Paths outside `/b2api/v4/` MUST return 404
-  `not_found`. — Verify: `unsupported_endpoint_returns_501_and_is_recorded` (table over the 501 list above,
-  including `b2_hide_file`, `b2_copy_file`, `b2_create_key`), `non_v4_path_returns_404`.
+  `not_found`, except for supported v3 `b2_create_key`. — Verify:
+  `unsupported_endpoint_returns_501_and_is_recorded` (table over the 501 list above, including `b2_hide_file`,
+  `b2_copy_file`, and unknown operations), `non_v4_path_returns_404`.
 - **R6.** The simulator MUST NOT enforce application-key credentials or capabilities (any key authorizes), MUST
   require its own token on calls after authorize, and the docs MUST say so. — Verify:
   `wrong_key_still_authorizes_documented_non_enforcement`, `missing_token_is_rejected_with_401`.

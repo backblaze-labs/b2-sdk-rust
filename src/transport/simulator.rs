@@ -1,6 +1,6 @@
 //! Offline in-memory B2 backend implementing [`HttpTransport`].
 //!
-//! Answers a subset of `/b2api/v4/` from in-memory state. Not for production use.
+//! Answers a subset of `/b2api/v4/` and v3 key creation from in-memory state. Not for production use.
 //!
 //! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
 //! capabilities, cryptographic encryption, Object Lock, replication, CORS, lifecycle and
@@ -163,6 +163,7 @@ fn require_customer_key(
 struct State {
     next: u64,
     buckets: Vec<Bucket>,
+    keys: BTreeMap<String, Value>,
     files: HashMap<String, Vec<StoredFile>>,
     large: HashMap<String, LargeFile>,
     calls: BTreeMap<String, u64>,
@@ -335,6 +336,8 @@ fn operation_name(path: &str) -> String {
         "b2_upload_part".into()
     } else if path.starts_with("/file/") {
         "b2_download_file_by_name".into()
+    } else if path == "/b2api/v3/b2_create_key" {
+        "b2_create_key".into()
     } else if let Some(op) = path.strip_prefix("/b2api/v4/") {
         op.trim_end_matches('/').into()
     } else {
@@ -403,6 +406,9 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         return Err(err(401, "bad_auth_token", "Authorization token is invalid"));
     }
     match op {
+        "b2_create_key" => create_key(st, req),
+        "b2_list_keys" => list_keys(st, req),
+        "b2_delete_key" => delete_key(st, req),
         "b2_create_bucket" => create_bucket(st, req),
         "b2_list_buckets" => list_buckets(st, req),
         "b2_update_bucket" => update_bucket(st, req),
@@ -452,6 +458,149 @@ fn bucket_index(st: &State, v: &Value) -> Result<usize, Reply> {
     let id = field(v, "bucketId")?;
     st.bucket_by_id(id)
         .ok_or_else(|| err(400, "bad_bucket_id", format!("Bucket {id} does not exist")))
+}
+
+fn create_key(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    if field(&body, "accountId")? != ACCOUNT_ID {
+        return Err(bad_request(
+            "accountId does not match the simulator account",
+        ));
+    }
+    let name = field(&body, "keyName")?;
+    if name.is_empty()
+        || name.len() > 100
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        return Err(bad_request("invalid keyName"));
+    }
+    let capabilities = body
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad_request("capabilities must be an array"))?;
+    if !capabilities.iter().all(Value::is_string) {
+        return Err(bad_request("capabilities must contain strings"));
+    }
+    if body.get("bucketId").is_some() && body.get("bucketIds").is_some() {
+        return Err(bad_request("bucketId and bucketIds cannot both be set"));
+    }
+    if (req.uri().path().starts_with("/b2api/v3/") && body.get("bucketIds").is_some())
+        || (req.uri().path().starts_with("/b2api/v4/") && body.get("bucketId").is_some())
+    {
+        return Err(bad_request("bucket scope field does not match API version"));
+    }
+    let ids: Vec<&str> = if let Some(value) = body.get("bucketIds") {
+        let values = value
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| bad_request("bucketIds must be a nonempty array"))?;
+        values
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| bad_request("invalid bucketId"))
+            })
+            .collect::<Result<_, _>>()?
+    } else if let Some(id) = body.get("bucketId") {
+        vec![
+            id.as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| bad_request("invalid bucketId"))?,
+        ]
+    } else {
+        Vec::new()
+    };
+    let mut unique = std::collections::HashSet::new();
+    for id in &ids {
+        if !unique.insert(*id) {
+            return Err(bad_request("duplicate bucketId"));
+        }
+        if st.bucket_by_id(id).is_none() {
+            return Err(err(400, "bad_bucket_id", "bucket does not exist"));
+        }
+    }
+    let prefix = body.get("namePrefix");
+    if prefix.is_some_and(|p| !p.is_string()) {
+        return Err(bad_request("namePrefix must be a string"));
+    }
+    let expiry = if let Some(value) = body.get("validDurationInSeconds") {
+        let duration = value
+            .as_u64()
+            .filter(|v| *v > 0 && *v < 86_400_000)
+            .ok_or_else(|| bad_request("invalid key duration"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| bad_request("invalid system time"))?
+            .as_millis();
+        Some(
+            u64::try_from(now)
+                .unwrap_or(u64::MAX)
+                .saturating_add(duration * 1000),
+        )
+    } else {
+        None
+    };
+    let id = format!("key{:021}", st.bump());
+    let mut key = json!({"accountId": ACCOUNT_ID, "applicationKeyId": id, "keyName": name, "capabilities": capabilities, "expirationTimestamp": expiry, "namePrefix": prefix});
+    if body.get("bucketId").is_some() {
+        key["bucketId"] = json!(ids[0]);
+    }
+    if body.get("bucketIds").is_some() {
+        key["bucketIds"] = json!(ids);
+    }
+    st.keys.insert(id.clone(), key.clone());
+    key["applicationKey"] = json!(format!("simulated-secret-{id}"));
+    ok_json(&key)
+}
+
+fn key_v4(mut key: Value) -> Value {
+    if let Some(bucket_id) = key
+        .as_object_mut()
+        .and_then(|object| object.remove("bucketId"))
+    {
+        key["bucketIds"] = json!([bucket_id]);
+    }
+    key
+}
+
+fn list_keys(st: &State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    if field(&body, "accountId")? != ACCOUNT_ID {
+        return Err(bad_request(
+            "accountId does not match the simulator account",
+        ));
+    }
+    let limit = match body.get("maxKeyCount") {
+        None => 100,
+        Some(v) => v
+            .as_u64()
+            .filter(|v| *v > 0 && *v <= 10_000)
+            .ok_or_else(|| bad_request("invalid maxKeyCount"))? as usize,
+    };
+    let cursor = match body.get("startApplicationKeyId") {
+        None => "",
+        Some(v) => v
+            .as_str()
+            .ok_or_else(|| bad_request("invalid startApplicationKeyId"))?,
+    };
+    let mut items = st
+        .keys
+        .range(cursor.to_string()..)
+        .map(|(_, value)| value.clone());
+    let keys: Vec<_> = items.by_ref().take(limit).map(key_v4).collect();
+    let next = items.next().map(|key| key["applicationKeyId"].clone());
+    ok_json(&json!({"keys":keys, "nextApplicationKeyId":next}))
+}
+
+fn delete_key(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    let id = field(&body, "applicationKeyId")?;
+    let key = st
+        .keys
+        .remove(id)
+        .ok_or_else(|| err(404, "not_found", "application key not found"))?;
+    ok_json(&key_v4(key))
 }
 
 fn create_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {

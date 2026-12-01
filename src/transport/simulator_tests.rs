@@ -496,9 +496,6 @@ async fn unsupported_endpoint_returns_501_and_is_recorded() {
         "b2_get_bucket_notification_rules",
         "b2_update_file_retention",
         "b2_update_file_legal_hold",
-        "b2_create_key",
-        "b2_list_keys",
-        "b2_delete_key",
         "b2_something_new",
     ];
     for op in ops {
@@ -711,4 +708,132 @@ async fn bucket_error_responses_match_b2_shape() {
             .status(),
         200
     );
+}
+
+#[tokio::test]
+async fn application_keys_create_list_paginate_and_delete_without_secret_echo() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("keys-test");
+    let create = |name: &str| json!({"accountId": ACCOUNT_ID, "keyName": name, "capabilities": ["readFiles"], "bucketId": bucket, "validDurationInSeconds": 120});
+    let first = raw(
+        &sim,
+        "POST",
+        "/b2api/v3/b2_create_key",
+        &[("authorization", TOKEN)],
+        create("first").to_string(),
+    )
+    .await;
+    assert_eq!(first.status(), 200);
+    let first_json = json_of(&first);
+    let first_id = first_json["applicationKeyId"].as_str().unwrap();
+    let secret = first_json["applicationKey"].as_str().unwrap();
+    assert!(!secret.is_empty());
+    assert_eq!(first_json["bucketId"], bucket.as_str());
+    assert!(first_json["expirationTimestamp"].as_i64().unwrap() > 0);
+    let second = raw(
+        &sim,
+        "POST",
+        "/b2api/v3/b2_create_key",
+        &[("authorization", TOKEN)],
+        create("second").to_string(),
+    )
+    .await;
+    assert_eq!(second.status(), 200);
+    let second_json = json_of(&second);
+    let second_id = second_json["applicationKeyId"].as_str().unwrap();
+    assert_ne!(first_id, second_id);
+    let page = api(
+        &sim,
+        "b2_list_keys",
+        json!({"accountId": ACCOUNT_ID, "maxKeyCount": 1}),
+    )
+    .await;
+    assert_eq!(page.status(), 200);
+    let page_json = json_of(&page);
+    assert_eq!(page_json["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(page_json["keys"][0]["applicationKeyId"], first_id);
+    assert_eq!(page_json["keys"][0]["bucketIds"], json!([bucket]));
+    assert!(page_json["keys"][0].get("bucketId").is_none());
+    assert!(page_json["keys"][0].get("applicationKey").is_none());
+    assert!(!String::from_utf8_lossy(page.body()).contains(secret));
+    let cursor = page_json["nextApplicationKeyId"].as_str().unwrap();
+    let next = api(
+        &sim,
+        "b2_list_keys",
+        json!({"accountId": ACCOUNT_ID, "maxKeyCount": 1, "startApplicationKeyId": cursor}),
+    )
+    .await;
+    assert_eq!(json_of(&next)["keys"][0]["applicationKeyId"], second_id);
+    assert!(json_of(&next)["nextApplicationKeyId"].is_null());
+    let deleted = api(&sim, "b2_delete_key", json!({"applicationKeyId": first_id})).await;
+    assert_eq!(deleted.status(), 200);
+    assert_eq!(json_of(&deleted)["bucketIds"], json!([bucket]));
+    assert!(json_of(&deleted).get("bucketId").is_none());
+    assert!(json_of(&deleted).get("applicationKey").is_none());
+    let missing = api(&sim, "b2_delete_key", json!({"applicationKeyId": first_id})).await;
+    assert_eq!(missing.status(), 404);
+    assert_eq!(code(&missing), "not_found");
+    let remaining = api(&sim, "b2_list_keys", json!({"accountId": ACCOUNT_ID})).await;
+    assert_eq!(json_of(&remaining)["keys"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn application_key_invalid_bucket_scope_does_not_create_a_key() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("keys-scope");
+    let invalid = api(&sim, "b2_create_key", json!({"accountId": ACCOUNT_ID, "keyName": "bad", "capabilities": ["readFiles"], "bucketIds": [bucket, "missing"]})).await;
+    assert_eq!(invalid.status(), 400);
+    assert_eq!(code(&invalid), "bad_bucket_id");
+    let page = api(&sim, "b2_list_keys", json!({"accountId": ACCOUNT_ID})).await;
+    assert_eq!(page.status(), 200);
+    assert!(json_of(&page)["keys"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn application_key_multi_bucket_scope_round_trips_and_rejects_duplicates() {
+    let sim = Simulator::new();
+    let first = sim.seed("scope-first");
+    let second = sim.seed("scope-second");
+    let request = json!({"accountId": ACCOUNT_ID, "keyName": "multi", "capabilities": ["readFiles"], "bucketIds": [first, second], "namePrefix": "prefix/"});
+    let created = api(&sim, "b2_create_key", request).await;
+    assert_eq!(created.status(), 200);
+    let created_json = json_of(&created);
+    let key_id = created_json["applicationKeyId"].as_str().unwrap();
+    assert_eq!(created_json["bucketIds"], json!([first, second]));
+    assert_eq!(created_json["namePrefix"], "prefix/");
+    let listed = api(&sim, "b2_list_keys", json!({"accountId": ACCOUNT_ID})).await;
+    assert_eq!(
+        json_of(&listed)["keys"][0]["bucketIds"],
+        json!([first, second])
+    );
+    let duplicate = api(&sim, "b2_create_key", json!({"accountId": ACCOUNT_ID, "keyName": "bad", "capabilities": [], "bucketIds": [first, first]})).await;
+    assert_eq!(duplicate.status(), 400);
+    let listed = api(&sim, "b2_list_keys", json!({"accountId": ACCOUNT_ID})).await;
+    assert_eq!(json_of(&listed)["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(json_of(&listed)["keys"][0]["applicationKeyId"], key_id);
+}
+
+#[tokio::test]
+async fn application_key_creation_rejects_scope_fields_for_wrong_api_version() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("scope-version");
+    let v4_legacy = api(&sim, "b2_create_key", json!({"accountId": ACCOUNT_ID, "keyName": "legacy", "capabilities": [], "bucketId": bucket})).await;
+    assert_eq!(v4_legacy.status(), 400);
+    let v3_multi = raw(&sim, "POST", "/b2api/v3/b2_create_key", &[("authorization", TOKEN)], json!({"accountId": ACCOUNT_ID, "keyName": "multi", "capabilities": [], "bucketIds": [bucket]}).to_string()).await;
+    assert_eq!(v3_multi.status(), 400);
+    let page = api(&sim, "b2_list_keys", json!({"accountId": ACCOUNT_ID})).await;
+    assert!(json_of(&page)["keys"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn application_key_listing_defaults_to_one_hundred_results() {
+    let sim = Simulator::new();
+    for number in 0..101 {
+        let response = api(&sim, "b2_create_key", json!({"accountId": ACCOUNT_ID, "keyName": format!("key-{number}"), "capabilities": []})).await;
+        assert_eq!(response.status(), 200);
+    }
+    let page = api(&sim, "b2_list_keys", json!({"accountId": ACCOUNT_ID})).await;
+    let page = json_of(&page);
+    assert_eq!(page["keys"].as_array().unwrap().len(), 100);
+    assert!(page["nextApplicationKeyId"].is_string());
 }
