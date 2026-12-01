@@ -32,6 +32,9 @@ pub struct FileVersion {
     /// Retention envelope, absent when B2 omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_retention: Option<Box<super::bucket::ReadAuthorized>>,
+    /// Legal-hold envelope, absent when B2 omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legal_hold: Option<Box<super::bucket::ReadAuthorized>>,
     /// Upload time.
     pub upload_timestamp: B2TimestampMillis,
 }

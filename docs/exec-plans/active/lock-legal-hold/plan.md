@@ -14,20 +14,20 @@ Wave: 3. Depends on: foundation (Wave 0); `files-metadata` and `files-list` (Wav
 ## Files that change
 - `src/object_lock.rs` — `update_legal_hold`, `UpdatedLegalHold`, `LegalHoldState`, request/response wire structs.
 - `src/types/` (core-types) — `LegalHold` (`On`/`Off`/`Unknown(String)`).
-- `src/client.rs` / `src/files/` — expose `files().update_legal_hold`; wire the `legalHold` envelope into file-info and listing parsing.
+- `src/client.rs` / `src/files/` — expose `files().update_legal_hold`; keep the existing raw file-info envelope and add typed accessors; add an optional boxed envelope on file versions.
 - `tests/object_lock.rs` (or `tests/legal_hold.rs` if the file is already large) — the tests named below.
-- `tests/fixtures/v4/` — verbatim `b2_update_file_legal_hold` responses (bare string and envelope), unauthorized and null-value file-info fixtures, a 400 Object-Lock-disabled error.
+- `tests/fixtures/v4/` — synthetic schema-shaped `b2_update_file_legal_hold` response (bare string), unauthorized and null-value file-info fixtures, a 400 Object-Lock-disabled error.
 - `.changes/unreleased/` — changie fragment.
 - `../rust-sdk-demo/src/capabilities/lock_legal_hold.rs` — fill the stub.
 
 ## Order of work
 1. Add `LegalHold` with exact `"on"`/`"off"` strings and an `Unknown(String)` read-only catch-all (R2).
 2. Implement `files().update_legal_hold(file_id, file_name, LegalHold)` posting exactly `fileId`, `fileName`, `legalHold` to `/b2api/v4/b2_update_file_legal_hold` through the shared authorized helper (R1, R8).
-3. Reject `Unknown` and empty identifiers locally before any request (R2, R7).
+3. Reject `Unknown` and an empty name with `ErrorKind::InvalidConfig`; `FileId` already rejects an empty ID (R2, R7).
 4. Guarantee the body carries no retention fields or `bypassGovernance` (R5).
-5. Parse the response into `UpdatedLegalHold`, accepting the bare string and the `{ isClientAuthorizedToRead, value }` envelope (R3).
+5. Parse the documented bare-string response into `UpdatedLegalHold` with `legal_hold: LegalHold` (R3).
 6. Decode read-path `legalHold` into `LegalHoldState::{Known, Unset, Unauthorized}`; unauthorized never maps to on, off or unset (R4).
-7. Confirm 4xx refusals surface via the shared classifier, non-retryable (R6); assert the future is `Send` (R9).
+7. Confirm permanent 4xx refusals surface via the shared classifier; transient 408/429 and 5xx use shared retry policy (R6); assert the future is `Send` (R9).
 8. Rustdoc: a held file cannot be deleted, and a hold is independent of retention and not bypassable.
 9. Add the changie fragment and fill the demo stub (simulator tracks hold state per version).
 

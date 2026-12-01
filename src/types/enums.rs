@@ -145,3 +145,13 @@ string_enum! {
         Compliance => "compliance",
     }
 }
+
+string_enum! {
+    /// A file-version legal-hold value. Unknown response values are preserved.
+    LegalHold {
+        /// The version is held.
+        On => "on",
+        /// The version is not held.
+        Off => "off",
+    }
+}

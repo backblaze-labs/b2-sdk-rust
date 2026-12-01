@@ -551,6 +551,7 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_info: info,
         file_name: name,
         file_retention: None,
+        legal_hold: None,
         upload_timestamp: timestamp(seq),
     };
     st.files
@@ -588,6 +589,7 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_info: file_info.clone(),
         file_name: file_name.clone(),
         file_retention: None,
+        legal_hold: None,
         upload_timestamp: timestamp(seq),
     };
     st.large.insert(
@@ -694,6 +696,7 @@ fn finish_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_info,
         file_name: large.file_name,
         file_retention: None,
+        legal_hold: None,
         upload_timestamp: timestamp(seq),
     };
     st.files
