@@ -8,6 +8,72 @@ use serde::Deserialize;
 /// A stored file version as returned by listing.
 pub use crate::types::file::FileVersion;
 
+/// Metadata for a file version returned without downloading its body.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct FileInfo {
+    /// Standard file version metadata.
+    pub version: FileVersion,
+    /// Non-secret server-side encryption metadata, when reported.
+    pub server_side_encryption: Option<EncryptionMetadata>,
+    /// Retention setting and whether the caller may read it.
+    pub file_retention: Option<crate::types::bucket::ReadAuthorized>,
+    /// Legal-hold setting and whether the caller may read it.
+    pub legal_hold: Option<crate::types::bucket::ReadAuthorized>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileInfoWire {
+    #[serde(flatten)]
+    version: FileVersion,
+    server_side_encryption: Option<EncryptionMetadata>,
+    file_retention: Option<crate::types::bucket::ReadAuthorized>,
+    legal_hold: Option<crate::types::bucket::ReadAuthorized>,
+}
+impl<'de> Deserialize<'de> for FileInfo {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        // B2 specifies a null checksum for hide markers, unlike uploaded versions.
+        if value.get("action").and_then(serde_json::Value::as_str) == Some("hide")
+            && value.get("contentSha1") == Some(&serde_json::Value::Null)
+        {
+            value["contentSha1"] = "none".into();
+        }
+        let wire: FileInfoWire = serde_json::from_value(value)
+            .map_err(|_| serde::de::Error::custom("invalid file metadata"))?;
+        Ok(Self {
+            version: wire.version,
+            server_side_encryption: wire.server_side_encryption,
+            file_retention: wire.file_retention,
+            legal_hold: wire.legal_hold,
+        })
+    }
+}
+
+impl FileInfo {
+    /// Whole-file SHA-1 carried in file info for a large file, when reported.
+    pub fn large_file_sha1(&self) -> Option<&str> {
+        self.version
+            .file_info
+            .get("large_file_sha1")
+            .map(String::as_str)
+    }
+}
+
+/// Server-reported encryption details; customer keys are never retained.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct EncryptionMetadata {
+    /// Encryption mode, when reported.
+    pub mode: Option<String>,
+    /// Encryption algorithm, when reported.
+    pub algorithm: Option<String>,
+    /// MD5 of the customer key, never the customer key itself.
+    pub customer_key_md5: Option<String>,
+}
+
 /// Listing options, with omitted filters sent as absent fields.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -74,6 +140,54 @@ impl FilesClient {
     pub(crate) fn new(client: Client) -> Self {
         Self { client }
     }
+    /// Read metadata by version ID without transferring file contents.
+    pub async fn info_by_id(&self, id: &FileId) -> Result<FileInfo, Error> {
+        let body = serde_json::to_vec(&serde_json::json!({"fileId": id}))
+            .map_err(|_| Error::serialization("encoding file info request"))?;
+        let response = self
+            .client
+            .send_api("b2_get_file_info", Bytes::from(body))
+            .await?;
+        if !response.status().is_success() {
+            return Err(Error::from_api_response(&response));
+        }
+        serde_json::from_slice(response.body())
+            .map_err(|_| Error::serialization("parsing file metadata"))
+    }
+
+    /// Read metadata for the exact current visible name without transferring file contents.
+    pub async fn info_by_name(&self, bucket: &BucketId, name: &str) -> Result<FileInfo, Error> {
+        let not_found = || Error::api_status(404, "file not found").with_code("not_found");
+        if name.is_empty() {
+            return Err(not_found());
+        }
+        let body = serde_json::to_vec(&serde_json::json!({"bucketId": bucket, "maxFileCount": 1, "startFileName": name, "prefix": name}))
+            .map_err(|_| Error::serialization("encoding file info request"))?;
+        let response = self
+            .client
+            .send_api("b2_list_file_names", Bytes::from(body))
+            .await?;
+        if !response.status().is_success() {
+            return Err(Error::from_api_response(&response));
+        }
+        #[derive(Deserialize)]
+        struct InfoPage {
+            files: Vec<serde_json::Value>,
+        }
+        let page: InfoPage = serde_json::from_slice(response.body())
+            .map_err(|_| Error::serialization("parsing file metadata listing"))?;
+        let entry = page.files.into_iter().next().ok_or_else(not_found)?;
+        if entry.get("fileName").and_then(serde_json::Value::as_str) != Some(name)
+            || matches!(
+                entry.get("action").and_then(serde_json::Value::as_str),
+                Some("hide" | "folder" | "start")
+            )
+        {
+            return Err(not_found());
+        }
+        serde_json::from_value(entry).map_err(|_| Error::serialization("parsing file metadata"))
+    }
+
     /// List current visible names. Names whose newest version is hidden are omitted by B2.
     pub fn list_names(
         &self,
