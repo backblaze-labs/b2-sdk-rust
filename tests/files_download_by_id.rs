@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 struct Mock {
     requests: Mutex<Vec<(String, String, String)>>,
     headers: Mutex<Vec<http::HeaderMap>>,
+    wrong_sha1: Mutex<bool>,
 }
 impl HttpTransport for Mock {
     fn execute(&self, _: Request<Bytes>) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
@@ -42,7 +43,11 @@ impl HttpTransport for Mock {
             .header("x-bz-file-id", "file-canary-sensitive")
             .header(
                 "x-bz-content-sha1",
-                "a9993e364706816aba3e25717850c26c9cd0d89d",
+                if *self.wrong_sha1.lock().unwrap() {
+                    "0000000000000000000000000000000000000000"
+                } else {
+                    "a9993e364706816aba3e25717850c26c9cd0d89d"
+                },
             )
             .body(stream)
             .unwrap();
@@ -1171,4 +1176,27 @@ async fn missing_sse_key_400_preserves_error_and_hint() {
             .to_string()
             .ends_with("(if this version is SSE-C encrypted, supply the key)")
     );
+}
+
+#[tokio::test]
+async fn by_id_reports_checksum_mismatch() {
+    let mock = Arc::new(Mock::default());
+    *mock.wrong_sha1.lock().unwrap() = true;
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+        .await
+        .unwrap();
+    let mut reader = client
+        .files()
+        .download_by_id(&FileId::new("id").unwrap(), DownloadOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"abc")
+    );
+    assert_eq!(
+        reader.next().await.unwrap().unwrap_err().kind(),
+        b2_sdk::ErrorKind::ChecksumMismatch
+    );
+    assert_eq!(reader.verification(), Verification::Failed);
 }

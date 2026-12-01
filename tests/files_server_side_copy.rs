@@ -908,3 +908,22 @@ async fn copy_key_id_values_are_case_sensitive() {
     assert_eq!(calls[1].1["metadataDirective"], "REPLACE");
     assert_eq!(calls[1].1["fileInfo"]["sse_c_key_id"], "old");
 }
+
+#[tokio::test]
+async fn copy_part_accepts_inclusive_length_boundaries() {
+    let (client, mock) = setup().await;
+    let large = FileId::new("large-id").unwrap();
+    for length in [1u64, 5_000_000_000] {
+        mock.replies.lock().unwrap().push_back((
+            200,
+            json!({"fileId":"large-id","partNumber":2,"contentLength":length,"contentSha1":"abc"})
+                .to_string(),
+        ));
+        let response = client
+            .files()
+            .copy_part(&source(), &large, 2, CopyPartOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(response.content_length, length);
+    }
+}
