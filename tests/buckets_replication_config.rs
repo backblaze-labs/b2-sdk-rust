@@ -50,6 +50,7 @@ struct Capture {
     calls: Mutex<Vec<(String, Value)>>,
     list_override: Mutex<Option<Value>>,
     fail_list: Mutex<bool>,
+    fail_list_status: Mutex<u16>,
 }
 impl HttpTransport for Capture {
     fn execute(
@@ -64,12 +65,16 @@ impl HttpTransport for Capture {
             ));
         }
         if path.ends_with("b2_list_buckets") && *self.fail_list.lock().unwrap() {
-            return Box::pin(async {
+            let status = *self.fail_list_status.lock().unwrap();
+            return Box::pin(async move {
+                let body = if status == 503 {
+                    br#"{"code":"service_unavailable","message":"retry"}"#.as_slice()
+                } else {
+                    br#"{"code":"access_denied","message":"denied"}"#.as_slice()
+                };
                 Ok(Response::builder()
-                    .status(403)
-                    .body(Bytes::from_static(
-                        br#"{"code":"access_denied","message":"denied"}"#,
-                    ))
+                    .status(status)
+                    .body(Bytes::copy_from_slice(body))
                     .unwrap())
             });
         }
@@ -94,6 +99,7 @@ async fn setup() -> (Client, Arc<Capture>) {
         calls: Mutex::new(Vec::new()),
         list_override: Mutex::new(None),
         fail_list: Mutex::new(false),
+        fail_list_status: Mutex::new(403),
     });
     let client = Client::new(
         "id",
@@ -542,4 +548,63 @@ async fn replication_accepts_two_rules_at_upper_boundary() {
         .await
         .unwrap();
     assert_eq!(capture.calls.lock().unwrap()[0].1["replicationConfiguration"]["asReplicationSource"]["replicationRules"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn replication_read_failure_preserves_service_error_as_source() {
+    use std::error::Error as _;
+    let (client, capture) = setup().await;
+    let id = capture.simulator.seed("replication-read-source");
+    *capture.fail_list.lock().unwrap() = true;
+    let options = BucketUpdate::default()
+        .with_replication_configuration(ReplicationConfiguration::new(None, Some(destination())))
+        .unwrap();
+    let error = client.buckets().update(&id, options).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ReplicationUnreadable);
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<b2_sdk::Error>())
+        .expect("original B2 error retained");
+    assert_eq!(
+        (source.status(), source.b2_code()),
+        (Some(403), Some("access_denied"))
+    );
+    assert!(
+        capture
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| !path.ends_with("b2_update_bucket"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn replication_read_failure_preserves_transient_retry_classification() {
+    use std::error::Error as _;
+    let (client, capture) = setup().await;
+    let id = capture.simulator.seed("replication-transient-read");
+    *capture.fail_list.lock().unwrap() = true;
+    *capture.fail_list_status.lock().unwrap() = 503;
+    let options = BucketUpdate::default()
+        .with_replication_configuration(ReplicationConfiguration::new(None, Some(destination())))
+        .unwrap();
+    let error = client.buckets().update(&id, options).await.unwrap_err();
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<b2_sdk::Error>())
+        .expect("original B2 error retained");
+    assert_eq!(
+        (source.status(), source.b2_code()),
+        (Some(503), Some("service_unavailable"))
+    );
+    assert!(source.is_retryable());
+    assert!(
+        capture
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| !path.ends_with("b2_update_bucket"))
+    );
 }

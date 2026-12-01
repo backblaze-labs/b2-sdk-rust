@@ -196,7 +196,7 @@ impl crate::buckets::BucketsClient {
                 ..Default::default()
             })
             .await
-            .map_err(|_| unreadable())?
+            .map_err(|error| unreadable().with_source(Box::new(error)))?
             .into_iter()
             .find(|bucket| &bucket.bucket_id == id)
             .ok_or_else(unreadable)?;

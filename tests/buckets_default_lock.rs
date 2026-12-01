@@ -137,6 +137,7 @@ struct Capture {
     calls: Mutex<Vec<(String, Value)>>,
     hidden: Mutex<bool>,
     fail_list: Mutex<bool>,
+    fail_list_status: Mutex<u16>,
     fail_update: Mutex<bool>,
 }
 impl HttpTransport for Capture {
@@ -163,12 +164,16 @@ impl HttpTransport for Capture {
         }
         if path.ends_with("b2_list_buckets") {
             if *self.fail_list.lock().unwrap() {
-                return Box::pin(async {
+                let status = *self.fail_list_status.lock().unwrap();
+                return Box::pin(async move {
+                    let body = if status == 503 {
+                        br#"{"code":"service_unavailable","message":"retry"}"#.as_slice()
+                    } else {
+                        br#"{"code":"access_denied","message":"denied"}"#.as_slice()
+                    };
                     Ok(Response::builder()
-                        .status(403)
-                        .body(Bytes::from_static(
-                            br#"{"code":"access_denied","message":"denied"}"#,
-                        ))
+                        .status(status)
+                        .body(Bytes::copy_from_slice(body))
                         .unwrap())
                 });
             }
@@ -191,6 +196,7 @@ async fn setup() -> (Client, Arc<Capture>) {
         calls: Mutex::new(Vec::new()),
         hidden: Mutex::new(false),
         fail_list: Mutex::new(false),
+        fail_list_status: Mutex::new(403),
         fail_update: Mutex::new(false),
     });
     let client = Client::new(
@@ -496,4 +502,86 @@ fn bucket_update_documents_implicit_reads_and_revision_pinning() {
             "update docs omit {required}"
         );
     }
+}
+
+#[tokio::test]
+async fn object_lock_read_failure_preserves_service_error_as_source() {
+    use std::error::Error as _;
+    let (client, capture) = setup().await;
+    let id = capture.simulator.seed("lock-read-source");
+    *capture.fail_list.lock().unwrap() = true;
+    let error = client
+        .buckets()
+        .update(
+            &id,
+            BucketUpdate {
+                file_lock_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ObjectLockUnreadable);
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<b2_sdk::Error>())
+        .expect("original B2 error retained");
+    assert_eq!(
+        (source.status(), source.b2_code()),
+        (Some(403), Some("access_denied"))
+    );
+    assert!(
+        capture
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| !path.ends_with("b2_update_bucket"))
+    );
+}
+
+#[test]
+fn bucket_update_breaking_migration_is_documented() {
+    let entry =
+        include_str!("../.changes/unreleased/Changed-20261201-bucket-update-migration.yaml");
+    assert!(entry.contains("**Breaking:**"));
+    assert!(entry.contains("BucketUpdate"));
+    assert!(entry.contains("..Default::default()"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn object_lock_read_failure_preserves_transient_retry_classification() {
+    use std::error::Error as _;
+    let (client, capture) = setup().await;
+    let id = capture.simulator.seed("lock-transient-read");
+    *capture.fail_list.lock().unwrap() = true;
+    *capture.fail_list_status.lock().unwrap() = 503;
+    let error = client
+        .buckets()
+        .update(
+            &id,
+            BucketUpdate {
+                file_lock_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<b2_sdk::Error>())
+        .expect("original B2 error retained");
+    assert_eq!(
+        (source.status(), source.b2_code()),
+        (Some(503), Some("service_unavailable"))
+    );
+    assert!(source.is_retryable());
+    assert!(
+        capture
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| !path.ends_with("b2_update_bucket"))
+    );
 }

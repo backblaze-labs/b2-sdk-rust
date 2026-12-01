@@ -323,7 +323,10 @@ impl BucketsClient {
     /// `readBucketRetentions`. A partial replication update also reads it first, requiring
     /// `listBuckets` and `readBucketReplications`. If the caller did not set `ifRevisionIs`,
     /// these read-modify-write paths pin the observed revision to avoid overwriting concurrent
-    /// changes. A stale revision fails with [`Error::is_conflict`] and is not retried. Other
+    /// changes. If the read fails, the typed unreadable error retains the original error as its
+    /// source; downcast `std::error::Error::source()` to `Error` to inspect its status and retry
+    /// classification. The outer unreadable error itself is not retryable. A stale revision fails with
+    /// [`Error::is_conflict`] and is not retried. Other
     /// updates use last-writer-wins unless the caller supplies a revision.
     pub async fn update(
         &self,
