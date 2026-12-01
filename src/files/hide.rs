@@ -95,23 +95,17 @@ impl FilesClient {
                 ));
             }
         };
-        let body = serde_json::to_vec(
-            &serde_json::json!({"fileName":marker.file_name,"fileId":marker.file_id}),
-        )
-        .map_err(|_| Error::serialization("encoding reveal deletion"))?;
-        let response = self
-            .client
-            .send_api("b2_delete_file_version", Bytes::from(body))
-            .await?;
-        if response.status().is_success() {
-            return Ok(Revealed::Removed);
-        }
-        let error = Error::from_api_response(&response);
-        if error.is_not_found()
-            || (error.status() == Some(400) && error.b2_code() == Some("file_not_present"))
+        match self
+            .delete_version(
+                &marker.file_id,
+                &marker.file_name,
+                super::delete::DeleteVersionOptions::default(),
+            )
+            .await
         {
-            return Ok(Revealed::Removed);
+            Ok(_) => Ok(Revealed::Removed),
+            Err(error) if error.is_not_found() => Ok(Revealed::Removed),
+            Err(error) => Err(error),
         }
-        Err(error)
     }
 }

@@ -61,6 +61,7 @@ struct ErrorImpl {
     message: String,
     request_id: Option<String>,
     retry_after_secs: Option<u64>,
+    delete_lock_refusal: bool,
     source: Option<BoxError>,
 }
 
@@ -80,6 +81,7 @@ impl Error {
             message: message.into(),
             request_id: None,
             retry_after_secs: None,
+            delete_lock_refusal: false,
             source: None,
         }))
     }
@@ -177,6 +179,7 @@ impl Error {
             message,
             request_id,
             retry_after_secs,
+            delete_lock_refusal: false,
             source: None,
         }))
     }
@@ -413,9 +416,26 @@ impl Error {
             && self.0.code.as_deref() == Some("conflict")
     }
 
-    /// Whether the requested resource was not found (HTTP `404`).
+    /// Whether the service reported HTTP 404 or B2's HTTP 400 `file_not_present`.
     pub fn is_not_found(&self) -> bool {
-        self.0.kind == ErrorKind::Api && self.0.status == Some(404)
+        self.0.kind == ErrorKind::Api
+            && (self.0.status == Some(404)
+                || (self.0.status == Some(400)
+                    && self.0.code.as_deref() == Some("file_not_present")))
+    }
+
+    /// Whether deletion returned HTTP 401 `access_denied`. This can mean retention or a missing
+    /// capability; the service's status, code, and message remain available for diagnosis.
+    pub fn is_lock_refusal(&self) -> bool {
+        self.0.delete_lock_refusal
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn mark_delete_refusal(mut self) -> Self {
+        self.0.delete_lock_refusal = self.0.kind == ErrorKind::Api
+            && self.0.status == Some(401)
+            && self.0.code.as_deref() == Some("access_denied");
+        self
     }
 
     /// The human-readable message (secret-free by construction).

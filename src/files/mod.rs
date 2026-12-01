@@ -3,6 +3,9 @@
 /// Server-side file and part copies.
 pub mod copy;
 
+/// Permanent single-version deletion.
+pub mod delete;
+
 /// Streaming file downloads.
 pub mod download;
 
