@@ -89,6 +89,27 @@ pub trait UploadBody: Send + Sync {
     }
 }
 
+struct TrackedUploadBody<'a, B> {
+    body: &'a B,
+    opened: Arc<std::sync::atomic::AtomicBool>,
+}
+impl<B: UploadBody> UploadBody for TrackedUploadBody<'_, B> {
+    fn len(&self) -> Option<u64> {
+        self.body.len()
+    }
+    fn replayable(&self) -> bool {
+        self.body.replayable()
+    }
+    fn checksum(&self) -> Option<crate::types::Sha1Digest> {
+        self.body.checksum()
+    }
+    fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+        self.opened
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.body.open()
+    }
+}
+
 impl UploadBody for Bytes {
     fn len(&self) -> Option<u64> {
         Some(Bytes::len(self) as u64)
@@ -271,6 +292,7 @@ pub struct UploadOptions {
     pub(super) legal_hold: Option<crate::types::LegalHold>,
     pub(super) whole_file_sha1: Option<crate::types::Sha1Digest>,
     pub(super) part_size: Option<u64>,
+    pub(super) concurrency: usize,
 }
 impl Default for UploadOptions {
     fn default() -> Self {
@@ -282,6 +304,7 @@ impl Default for UploadOptions {
             legal_hold: None,
             whole_file_sha1: None,
             part_size: None,
+            concurrency: 4,
         }
     }
 }
@@ -311,6 +334,17 @@ impl UploadOptions {
     /// account's recommended part size is used.
     pub fn part_size(mut self, bytes: u64) -> Self {
         self.part_size = Some(bytes);
+        self
+    }
+    /// Set the maximum number of multipart uploads in flight (default 4).
+    ///
+    /// Values must be between 1 and 32 inclusive; invalid values are rejected before upload
+    /// requests. Each in-flight part may require one part-size buffer; an unknown-length
+    /// source may additionally retain one lookahead slab while selecting the upload path.
+    /// Caller-provided stream chunks are retained until consumed; if a source yields chunks
+    /// larger than a part, their memory is additional to the SDK's part buffers.
+    pub fn concurrency(mut self, limit: usize) -> Self {
+        self.concurrency = limit;
         self
     }
     /// Supply a whole-file SHA-1 to verify and record for multipart uploads.
@@ -432,10 +466,18 @@ impl FilesClient {
         options: UploadOptions,
     ) -> Result<UploadResult, Error> {
         let replayable = body.replayable();
-        self.upload_inner(bucket, name, body, options)
+        let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tracked = TrackedUploadBody {
+            body: &body,
+            opened: opened.clone(),
+        };
+        self.upload_inner(bucket, name, tracked, options)
             .await
             .map_err(|error| {
-                if !replayable && error.is_retryable() {
+                if !replayable
+                    && opened.load(std::sync::atomic::Ordering::Acquire)
+                    && error.is_retryable()
+                {
                     Error::non_replayable_upload(error)
                 } else {
                     error
@@ -450,6 +492,11 @@ impl FilesClient {
         body: B,
         options: UploadOptions,
     ) -> Result<UploadResult, Error> {
+        if !(1..=32).contains(&options.concurrency) {
+            return Err(Error::invalid_config(
+                "concurrency must be between 1 and 32",
+            ));
+        }
         let part_size = options
             .part_size
             .unwrap_or_else(|| self.client.recommended_part_size());
@@ -497,7 +544,7 @@ impl FilesClient {
             sleeper,
             seed,
             || {
-                let cached = if first_url {
+                let cached = if first_url && body.replayable() {
                     self.client.take_upload_url(bucket)
                 } else {
                     None

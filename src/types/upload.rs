@@ -6,6 +6,8 @@ use serde::{Deserialize, Deserializer};
 
 /// The `b2_get_upload_url` response. The upload token is redacted and this response cannot be
 /// serialized, so formatting or serializing it cannot accidentally expose the credential.
+/// Code migrating from a string token can call `authorization_token.expose()` only at the
+/// request boundary; do not serialize this credential-bearing response.
 #[derive(Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

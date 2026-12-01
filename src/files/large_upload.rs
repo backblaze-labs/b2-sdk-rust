@@ -70,16 +70,45 @@ async fn hash_source<B: UploadBody>(body: &B, length: Option<u64>) -> Result<Sha
     Ok(Sha1Digest(hash.finalize().into()))
 }
 
+fn check_part_task(result: Result<Result<(), Error>, tokio::task::JoinError>) -> Result<(), Error> {
+    match result {
+        Ok(result) => result,
+        Err(_) => Err(Error::stream_io("multipart upload task failed")),
+    }
+}
+
+async fn next_source_chunk(
+    source: &mut RequestBody,
+    tasks: &mut tokio::task::JoinSet<Result<(), Error>>,
+) -> Result<Option<Result<Bytes, std::io::Error>>, Error> {
+    loop {
+        tokio::select! {
+            joined = tasks.join_next(), if !tasks.is_empty() => {
+                if let Some(joined) = joined { check_part_task(joined)?; }
+            }
+            chunk = source.next() => return Ok(chunk),
+        }
+    }
+}
+
 struct CancelOnDrop {
     client: crate::Client,
     id: Option<FileId>,
     runtime: Option<tokio::runtime::Handle>,
+    tasks: Option<tokio::task::JoinSet<Result<(), Error>>>,
 }
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
+        let mut tasks = self.tasks.take();
+        if let Some(tasks) = tasks.as_mut() {
+            tasks.abort_all();
+        }
         if let (Some(id), Some(handle)) = (self.id.take(), self.runtime.as_ref()) {
             let client = self.client.clone();
             handle.spawn(async move {
+                if let Some(tasks) = tasks.as_mut() {
+                    while tasks.join_next().await.is_some() {}
+                }
                 let body = serde_json::json!({"fileId": id}).to_string();
                 let _ = client
                     .send_api("b2_cancel_large_file", Bytes::from(body))
@@ -87,6 +116,14 @@ impl Drop for CancelOnDrop {
             });
         }
     }
+}
+
+struct PartUploadSettings<'a> {
+    length: u64,
+    part_size: usize,
+    concurrency: usize,
+    expected_digest: Option<Sha1Digest>,
+    secure_headers: Option<&'a http::HeaderMap>,
 }
 
 #[derive(Clone)]
@@ -136,15 +173,20 @@ impl FilesClient {
             client: self.client.clone(),
             id: Some(id.clone()),
             runtime: tokio::runtime::Handle::try_current().ok(),
+            tasks: Some(tokio::task::JoinSet::new()),
         };
         let result = self
             .send_large_parts(
                 &id,
                 body,
-                length,
-                part_size_bytes,
-                digest,
-                secure_headers.as_ref(),
+                PartUploadSettings {
+                    length,
+                    part_size: part_size_bytes,
+                    concurrency: options.concurrency,
+                    expected_digest: digest,
+                    secure_headers: secure_headers.as_ref(),
+                },
+                guard.tasks.as_mut().expect("multipart task set exists"),
             )
             .await;
         if result.is_err() {
@@ -226,71 +268,104 @@ impl FilesClient {
         &self,
         id: &FileId,
         body: &B,
-        length: u64,
-        part_size: usize,
-        expected_digest: Option<Sha1Digest>,
-        secure_headers: Option<&http::HeaderMap>,
+        settings: PartUploadSettings<'_>,
+        tasks: &mut tokio::task::JoinSet<Result<(), Error>>,
     ) -> Result<FileVersion, Error> {
+        let PartUploadSettings {
+            length,
+            part_size,
+            concurrency,
+            expected_digest,
+            secure_headers,
+        } = settings;
         let mut source = body
             .open()
             .await
             .map_err(|e| Error::stream_io("opening upload body failed").with_source(Box::new(e)))?;
-        let mut remainder = Bytes::new();
-        let mut remaining = length;
-        let mut hashes = Vec::new();
-        let mut whole_hash = Sha1::new();
-        while remaining > 0 {
-            let expected = remaining.min(part_size as u64) as usize;
-            let mut part = BytesMut::with_capacity(expected);
-            while part.len() < expected {
-                if remainder.is_empty() {
-                    remainder = match source.next().await {
-                        Some(Ok(chunk)) => chunk,
-                        Some(Err(e)) => {
-                            return Err(Error::stream_io("reading upload body failed")
-                                .with_source(Box::new(e)));
-                        }
-                        None => {
-                            return Err(Error::stream_io(
-                                "upload body shorter than declared length",
-                            ));
-                        }
-                    };
-                    if remainder.is_empty() {
-                        continue;
-                    }
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
+        let result: Result<Vec<String>, Error> = async {
+            let mut remainder = Bytes::new();
+            let mut remaining = length;
+            let mut hashes = Vec::new();
+            let mut whole_hash = Sha1::new();
+            while remaining > 0 {
+                while tasks.len() >= concurrency {
+                    check_part_task(tasks.join_next().await.expect("task set is nonempty"))?;
                 }
-                let count = (expected - part.len()).min(remainder.len());
-                part.extend_from_slice(&remainder.split_to(count));
+                // Hold the permit from before the read through all retries of this part.
+                let permit = semaphore
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| Error::stream_io("multipart scheduler stopped"))?;
+                let expected = remaining.min(part_size as u64) as usize;
+                let mut part = BytesMut::with_capacity(expected);
+                while part.len() < expected {
+                    if remainder.is_empty() {
+                        remainder = match next_source_chunk(&mut source, tasks).await? {
+                            Some(Ok(chunk)) => chunk,
+                            Some(Err(e)) => {
+                                return Err(Error::stream_io("reading upload body failed")
+                                    .with_source(Box::new(e)));
+                            }
+                            None => {
+                                return Err(Error::stream_io(
+                                    "upload body shorter than declared length",
+                                ));
+                            }
+                        };
+                        if remainder.is_empty() {
+                            continue;
+                        }
+                    }
+                    let count = (expected - part.len()).min(remainder.len());
+                    part.extend_from_slice(&remainder.split_to(count));
+                }
+                let part = part.freeze();
+                whole_hash.update(&part);
+                let digest = Sha1Digest(Sha1::digest(&part).into()).to_string();
+                let number = hashes.len() as u32 + 1;
+                hashes.push(digest.clone());
+                let client = self.clone();
+                let file_id = id.clone();
+                let headers = secure_headers.cloned();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    client
+                        .send_large_part(&file_id, number, part, &digest, headers.as_ref())
+                        .await
+                });
+                remaining -= expected as u64;
             }
-            let part = part.freeze();
-            whole_hash.update(&part);
-            let digest = Sha1Digest(Sha1::digest(&part).into()).to_string();
-            let n = hashes.len() as u32 + 1;
-            self.send_large_part(id, n, part, &digest, secure_headers)
-                .await?;
-            hashes.push(digest);
-            remaining -= expected as u64;
-        }
-        if !remainder.is_empty() {
-            return Err(Error::stream_io("upload body exceeds declared length"));
-        }
-        while let Some(chunk) = source.next().await {
-            let chunk = chunk.map_err(|e| {
-                Error::stream_io("reading upload body failed").with_source(Box::new(e))
-            })?;
-            if !chunk.is_empty() {
+            if !remainder.is_empty() {
                 return Err(Error::stream_io("upload body exceeds declared length"));
             }
+            while let Some(chunk) = next_source_chunk(&mut source, tasks).await? {
+                let chunk = chunk.map_err(|e| {
+                    Error::stream_io("reading upload body failed").with_source(Box::new(e))
+                })?;
+                if !chunk.is_empty() {
+                    return Err(Error::stream_io("upload body exceeds declared length"));
+                }
+            }
+            if expected_digest
+                .is_some_and(|expected| Sha1Digest(whole_hash.finalize().into()) != expected)
+            {
+                return Err(Error::checksum_mismatch(
+                    "upload source changed or checksum did not match",
+                ));
+            }
+            while let Some(joined) = tasks.join_next().await {
+                check_part_task(joined)?;
+            }
+            Ok(hashes)
         }
-        if expected_digest
-            .is_some_and(|expected| Sha1Digest(whole_hash.finalize().into()) != expected)
-        {
-            return Err(Error::checksum_mismatch(
-                "upload source changed or checksum did not match",
-            ));
+        .await;
+        if result.is_err() {
+            tasks.abort_all();
+            while tasks.join_next().await.is_some() {}
         }
-        self.finish_large(id, hashes).await
+        self.finish_large(id, result?).await
     }
 
     async fn finish_large(&self, id: &FileId, hashes: Vec<String>) -> Result<FileVersion, Error> {
@@ -413,7 +488,10 @@ impl FilesClient {
             client: self.client.clone(),
             id: Some(id.clone()),
             runtime: tokio::runtime::Handle::try_current().ok(),
+            tasks: Some(tokio::task::JoinSet::new()),
         };
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(options.concurrency));
+        let tasks = guard.tasks.as_mut().expect("multipart task set exists");
         let result = async {
             let mut hashes = Vec::new();
             let mut whole_hash = Sha1::new();
@@ -430,21 +508,35 @@ impl FilesClient {
                 if total > 10_000_000_000_000 {
                     return Err(Error::invalid_config("unknown stream exceeds 10 TB"));
                 }
+                while tasks.len() >= options.concurrency {
+                    check_part_task(tasks.join_next().await.expect("task set is nonempty"))?;
+                }
+                let permit = semaphore
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| Error::stream_io("multipart scheduler stopped"))?;
                 whole_hash.update(&current);
                 let digest = Sha1Digest(Sha1::digest(&current).into()).to_string();
-                self.send_large_part(
-                    &id,
-                    hashes.len() as u32 + 1,
-                    current,
-                    &digest,
-                    secure_headers.as_ref(),
-                )
-                .await?;
-                hashes.push(digest);
+                let number = hashes.len() as u32 + 1;
+                hashes.push(digest.clone());
+                let client = self.clone();
+                let file_id = id.clone();
+                let headers = secure_headers.clone();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    client
+                        .send_large_part(&file_id, number, current, &digest, headers.as_ref())
+                        .await
+                });
                 if current_ends_stream {
                     break;
                 }
-                let (next, eof) = read_slab(&mut stream, &mut remainder, part_size).await?;
+                while tasks.len() >= options.concurrency {
+                    check_part_task(tasks.join_next().await.expect("task set is nonempty"))?;
+                }
+                let (next, eof) =
+                    read_slab_active(&mut stream, &mut remainder, part_size, tasks).await?;
                 if next.is_empty() && eof {
                     break;
                 }
@@ -458,10 +550,15 @@ impl FilesClient {
                     "upload source checksum did not match",
                 ));
             }
+            while let Some(joined) = tasks.join_next().await {
+                check_part_task(joined)?;
+            }
             self.finish_large(&id, hashes).await
         }
         .await;
         if result.is_err() {
+            tasks.abort_all();
+            while tasks.join_next().await.is_some() {}
             let cancel = serde_json::json!({"fileId":id}).to_string();
             let _ = self
                 .client
@@ -583,6 +680,34 @@ async fn read_slab(
     while slab.len() < limit {
         if remainder.is_empty() {
             match stream.next().await {
+                None => return Ok((slab.freeze(), true)),
+                Some(Ok(bytes)) => *remainder = bytes,
+                Some(Err(e)) => {
+                    return Err(
+                        Error::stream_io("reading upload body failed").with_source(Box::new(e))
+                    );
+                }
+            }
+            if remainder.is_empty() {
+                continue;
+            }
+        }
+        let count = (limit - slab.len()).min(remainder.len());
+        slab.extend_from_slice(&remainder.split_to(count));
+    }
+    Ok((slab.freeze(), false))
+}
+
+async fn read_slab_active(
+    stream: &mut RequestBody,
+    remainder: &mut Bytes,
+    limit: usize,
+    tasks: &mut tokio::task::JoinSet<Result<(), Error>>,
+) -> Result<(Bytes, bool), Error> {
+    let mut slab = BytesMut::new();
+    while slab.len() < limit {
+        if remainder.is_empty() {
+            match next_source_chunk(stream, tasks).await? {
                 None => return Ok((slab.freeze(), true)),
                 Some(Ok(bytes)) => *remainder = bytes,
                 Some(Err(e)) => {

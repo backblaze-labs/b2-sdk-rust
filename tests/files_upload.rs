@@ -1051,7 +1051,12 @@ async fn unknown_stream_read_failure_after_first_part_cancels() {
     .unwrap();
     let result = client
         .files()
-        .upload(&bucket, "stream", BrokenAfterPart, UploadOptions::default())
+        .upload(
+            &bucket,
+            "stream",
+            BrokenAfterPart,
+            UploadOptions::default().concurrency(1),
+        )
         .await
         .unwrap_err();
     assert_eq!(result.kind(), b2_sdk::ErrorKind::StreamIo);
@@ -2219,7 +2224,12 @@ async fn single_pass_failure_mid_parts_does_not_finish() {
     .unwrap();
     let error = client
         .files()
-        .upload(&bucket, "broken", Broken, UploadOptions::default())
+        .upload(
+            &bucket,
+            "broken",
+            Broken,
+            UploadOptions::default().concurrency(1),
+        )
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
@@ -2625,7 +2635,7 @@ fn dropping_multipart_future_outside_runtime_cancels_started_upload() {
                 &bucket,
                 "pending",
                 Bytes::from(vec![1; 5_000_001]),
-                UploadOptions::default(),
+                UploadOptions::default().concurrency(1),
             )
             .await
     });
@@ -2928,7 +2938,7 @@ async fn multipart_part_headers_and_finish_hashes_match_ordered_bytes() {
             &bucket,
             "parts",
             Bytes::from(data),
-            UploadOptions::default(),
+            UploadOptions::default().concurrency(1),
         )
         .await
         .unwrap();
@@ -2976,7 +2986,7 @@ async fn multipart_part_sha1_mismatch_is_not_retried() {
             &bucket,
             "bad-part",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default(),
+            UploadOptions::default().concurrency(1),
         )
         .await
         .unwrap_err();
@@ -3236,4 +3246,136 @@ async fn nonreplayable_error_preserves_retry_after_metadata() {
     assert_eq!(error.retry_after(), Some(std::time::Duration::from_secs(3)));
     assert!(!error.is_retryable());
     assert_eq!(*mock.upload_attempts.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn nonreplayable_upload_fetches_fresh_url_instead_of_stale_pool() {
+    #[derive(Debug, Default)]
+    struct StalePool {
+        base: UploadMock,
+        attempts: std::sync::atomic::AtomicUsize,
+    }
+    impl HttpTransport for StalePool {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            self.base.execute(request)
+        }
+        fn execute_upload(
+            &self,
+            request: Request<RequestBody>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let attempt = self
+                .attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if attempt > 0 && request.uri().path().ends_with("/1") {
+                Box::pin(async {
+                    Ok(Response::builder()
+                        .status(401)
+                        .body(Bytes::from_static(
+                            br#"{"code":"bad_auth_token","message":"expired","status":401}"#,
+                        ))
+                        .unwrap())
+                })
+            } else {
+                self.base.execute_upload(request)
+            }
+        }
+    }
+    let mock = Arc::new(StalePool::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    client
+        .files()
+        .upload(
+            &bucket,
+            "first",
+            Bytes::from_static(b"abc"),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    client
+        .files()
+        .upload(&bucket, "single-pass", SinglePass, UploadOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.base.api.lock().unwrap().len(),
+        2,
+        "a fresh URL is fetched before opening the single-pass source"
+    );
+    let uploads = mock.base.uploads.lock().unwrap();
+    assert_ne!(uploads[0].0, uploads[1].0);
+    assert_eq!(mock.attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn upload_token_breaking_change_documents_migration() {
+    let entry = include_str!("../.changes/unreleased/Changed-20261201-upload-token-redaction.yaml");
+    assert!(entry.contains("**Breaking:**"));
+    assert!(entry.contains("authorization_token.expose()"));
+    assert!(entry.contains("Serialize"));
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn untouched_nonreplayable_source_keeps_retryable_url_failure() {
+    struct Unopened(Arc<std::sync::atomic::AtomicUsize>);
+    impl b2_sdk::UploadBody for Unopened {
+        fn len(&self) -> Option<u64> {
+            Some(1)
+        }
+        fn replayable(&self) -> bool {
+            false
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Ok(Box::pin(futures_util::stream::once(async {
+                    Ok(Bytes::from_static(b"x"))
+                })) as RequestBody)
+            })
+        }
+    }
+    let failures = (1..=5)
+        .map(|n| {
+            b2_sdk::transport::ScriptedFailure::new(
+                "b2_get_upload_url",
+                n,
+                503,
+                "service_unavailable",
+                "unavailable",
+            )
+        })
+        .collect();
+    let sim = b2_sdk::transport::Simulator::new().with_failures(failures);
+    let bucket = sim.seed("unopened-source");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "file",
+            Unopened(opens.clone()),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(error.status(), Some(503));
+    assert!(error.is_retryable(), "source was never opened: {error:?}");
 }
