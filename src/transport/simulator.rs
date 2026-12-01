@@ -382,6 +382,12 @@ fn apply_bucket_settings(b: &mut Bucket, v: &Value) -> Result<(), Reply> {
                 .map_err(|_| bad_request(format!("{key} must be an array")))?;
         }
     }
+    if let Some(config) = v.get("replicationConfiguration") {
+        b.replication_configuration = Some(crate::types::bucket::ReadAuthorized {
+            is_client_authorized_to_read: true,
+            value: Some(config.clone()),
+        });
+    }
     Ok(())
 }
 

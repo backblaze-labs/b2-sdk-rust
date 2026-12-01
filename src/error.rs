@@ -40,6 +40,8 @@ pub enum ErrorKind {
     InvalidUrlHost,
     /// A caller-supplied option is invalid (for example a `User-Agent` suffix containing CR/LF).
     InvalidConfig,
+    /// Existing bucket replication configuration could not be read safely.
+    ReplicationUnreadable,
     /// A response body could not be parsed into its expected shape.
     Serialization,
     /// A caller-supplied stream could not be read. Never retried (R8).
@@ -382,6 +384,7 @@ impl Error {
             ErrorKind::ChecksumMismatch
             | ErrorKind::InvalidUrlHost
             | ErrorKind::InvalidConfig
+            | ErrorKind::ReplicationUnreadable
             | ErrorKind::Serialization
             | ErrorKind::StreamIo => false,
         }
@@ -437,6 +440,11 @@ impl fmt::Display for Error {
             ErrorKind::ChecksumMismatch => write!(f, "checksum mismatch: {}", self.0.message),
             ErrorKind::InvalidUrlHost => write!(f, "invalid URL host: {}", self.0.message),
             ErrorKind::InvalidConfig => write!(f, "invalid configuration: {}", self.0.message),
+            ErrorKind::ReplicationUnreadable => write!(
+                f,
+                "replication configuration unreadable: {}",
+                self.0.message
+            ),
             ErrorKind::Serialization => write!(f, "serialization error: {}", self.0.message),
             ErrorKind::StreamIo => write!(f, "stream I/O error: {}", self.0.message),
         }

@@ -9,6 +9,10 @@
 #[cfg(feature = "unstable-data-plane")]
 pub mod cors;
 
+/// Typed replication configuration (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod replication;
+
 /// Typed lifecycle rules (preview).
 #[cfg(feature = "unstable-data-plane")]
 pub mod lifecycle;
@@ -69,6 +73,10 @@ pub struct BucketUpdate {
     /// Replacement lifecycle rules; an empty list clears them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle_rules: Option<Vec<Value>>,
+    /// Replication settings; omitted leaves the current configuration unchanged.
+    #[cfg(feature = "unstable-data-plane")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replication_configuration: Option<Value>,
     /// Optimistic lock: the update fails with a conflict unless the bucket is at this revision.
     /// Pass `bucket.revision` to mirror blazer's always-send behavior.
     #[serde(rename = "ifRevisionIs", skip_serializing_if = "Option::is_none")]
@@ -172,6 +180,8 @@ impl BucketsClient {
         cors::validate_rules(attrs.cors_rules.as_deref())?;
         #[cfg(feature = "unstable-data-plane")]
         lifecycle::validate_rules(attrs.lifecycle_rules.as_deref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        replication::validate_configuration(attrs.replication_configuration.as_ref())?;
         let filter = BucketFilter {
             bucket_name: Some(name.to_string()),
             ..Default::default()
@@ -271,12 +281,16 @@ impl BucketsClient {
     pub async fn update(
         &self,
         bucket_id: &BucketId,
-        update: BucketUpdate,
+        #[allow(unused_mut)] mut update: BucketUpdate,
     ) -> Result<Bucket, Error> {
         #[cfg(feature = "unstable-data-plane")]
         cors::validate_rules(update.cors_rules.as_deref())?;
         #[cfg(feature = "unstable-data-plane")]
         lifecycle::validate_rules(update.lifecycle_rules.as_deref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        replication::validate_configuration(update.replication_configuration.as_ref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        self.merge_replication(bucket_id, &mut update).await?;
         let account_id = self.client.account_id();
         self.call(
             "b2_update_bucket",
