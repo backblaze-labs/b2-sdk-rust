@@ -325,9 +325,9 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 - A legal hold is independent of retention: turning it off does not end retention. A version that is both
   governance-retained and under legal hold still fails after bypass until the hold is off. spec:
   `lock-legal-hold`, `lock-bypass-governance`.
-- `bypassGovernance` defaults to false and is sent only when set; it needs the `bypassGovernance`
-  capability. It applies to governance retention only; compliance retention or legal hold is refused even
-  with the flag, and the SDK reports the refusal and does not retry. Bypass is destructive. spec:
+- `bypassGovernance` defaults to false: delete omits it unless set, while retention updates send
+  an explicit boolean. Bypass needs the `bypassGovernance` capability. It applies to governance retention only; compliance retention or legal hold is refused even
+  with the flag, and the SDK reports a permanent refusal without retrying. Bypass is destructive. spec:
   `files-delete-version`, `lock-bypass-governance`; tests: `bypass_off_by_default_on_when_set`,
   `delete_with_bypass_body_has_flag`, `bypass_without_capability_surfaces_unauthorized`.
 - A governance-retained version deleted without the flag is B2's `401` with code `access_denied` (live,

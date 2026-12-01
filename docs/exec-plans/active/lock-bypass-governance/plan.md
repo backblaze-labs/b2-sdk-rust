@@ -9,6 +9,8 @@ implements: docs/product-specs/features/lock-bypass-governance/spec.md
 ---
 
 # Plan: Governance bypass on delete and retention removal (from intent.md and spec.md)
+NEEDS-HUMAN: The debug logging requirement conflicts with the no-new-dependencies constraint; see #54. The retention bypass wire path can be implemented and tested independently, but the overall capability remains skipped until that decision is made.
+
 Wave: 3. Depends on: foundation (Wave 0), `lock-per-file-retention` and `files-delete-version` (both Wave 3, build them first).
 
 This feature changes two existing signatures: `files().update_retention` (from `lock-per-file-retention`) and `files().delete_version` (from `files-delete-version`) each take a per-call options argument (`UpdateRetentionOptions`, `DeleteVersionOptions`). Update every caller, test and demo stub of both in this change.

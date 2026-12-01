@@ -41,6 +41,14 @@ pub enum FileRetentionState {
 pub struct UpdateRetentionOptions {
     bypass_governance: bool,
 }
+impl UpdateRetentionOptions {
+    /// Explicitly request governance bypass for this update. It cannot override compliance
+    /// retention or a legal hold, and requires the `bypassGovernance` capability.
+    pub fn with_bypass_governance(mut self, _marker: super::delete::BypassGovernance) -> Self {
+        self.bypass_governance = true;
+        self
+    }
+}
 /// The identity and service-reported state after an update.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
