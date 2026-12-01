@@ -37,7 +37,20 @@ Wave: 2. Depends on: foundation (Wave 0), large-multipart.
 ## Done — green condition (ALL hold before the next feature)
 
 - `make verify` green; paste output.
-- Independently pinned expected SHA-1s and original stored bytes cover shared scheduler bugs; a delayed mock proves overlapping, out-of-order parts and the fixed sequence fixture covers concurrency=1. These do not establish live B2 compatibility. Tests that characterize sequential behavior need not fail a concurrency-only revert; the peak-in-flight and out-of-order tests must fail it. These tests pass and each FAILS when its covered behavior is reverted: `concurrency_default_is_4`, `concurrency_rejects_0_and_33_accepts_1_and_32`, `concurrency_never_exceeds_bound`, `concurrency_peak_buffered_bytes_bounded`, `concurrency_1_matches_sequential_request_order`, `concurrent_out_of_order_completion_orders_finish`, `concurrent_part_failure_aborts_siblings_and_cancels`, `concurrent_drop_aborts_all_tasks`, `concurrent_retry_keeps_permit_and_bound`, `concurrent_equals_sequential_result` (property), and the compile-time `assert_send` test.
+- Independently pinned SHA-1s, original stored bytes, and forced out-of-order completion verify results;
+  these tests do not establish live B2 compatibility. The regression suite includes
+  `default_concurrency_allows_four_parts_in_flight`, `invalid_concurrency_fails_before_upload_requests`,
+  `concurrency_range_includes_one_and_thirty_two`, `concurrent_parts_overlap_and_finish_in_part_order`,
+  `unknown_length_stream_uploads_parts_concurrently`, `concurrency_one_uses_sequential_part_request_order`,
+  `blocked_parts_apply_backpressure_to_known_and_unknown_sources`,
+  `unknown_concurrency_one_buffers_at_most_one_lookahead_slab`,
+  `unrecoverable_concurrent_part_error_aborts_siblings_before_cancel`,
+  `dropping_concurrent_upload_aborts_siblings_before_cancel`,
+  `part_retry_stays_within_concurrency_bound_and_keeps_checksum`,
+  `concurrent_and_sequential_uploads_store_original_bytes`, `randomized_concurrent_upload_preserves_input`,
+  and `concurrent_upload_future_is_send_and_static`. The backpressure tests measure source-read bounds;
+  they are not a general allocator measurement. Overlap and cancellation mutations fail their tests.
+
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/large_concurrent_parts.rs` filled; `cargo run` (simulator) reports `large-concurrent-parts` PASS (not PENDING).
 

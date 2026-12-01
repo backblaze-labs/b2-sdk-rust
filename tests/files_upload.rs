@@ -3319,6 +3319,7 @@ fn upload_token_breaking_change_documents_migration() {
     assert!(entry.contains("**Breaking:**"));
     assert!(entry.contains("authorization_token.expose()"));
     assert!(entry.contains("Serialize"));
+    assert!(entry.contains("next SemVer-breaking release"));
 }
 
 #[cfg(feature = "simulator")]

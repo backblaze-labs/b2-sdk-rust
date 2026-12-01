@@ -1012,3 +1012,11 @@ async fn unknown_concurrency_one_buffers_at_most_one_lookahead_slab() {
     .expect("drop did not cancel");
     assert_eq!(gate.active.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn concurrency_plan_names_existing_backpressure_regressions() {
+    let plan = include_str!("../docs/exec-plans/active/large-concurrent-parts/plan.md");
+    assert!(!plan.contains("concurrency_peak_buffered_bytes_bounded"));
+    assert!(plan.contains("blocked_parts_apply_backpressure_to_known_and_unknown_sources"));
+    assert!(plan.contains("unknown_concurrency_one_buffers_at_most_one_lookahead_slab"));
+}
