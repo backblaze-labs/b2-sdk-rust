@@ -6,9 +6,52 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use http::Request;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::time::Duration;
+
+// Bound the child process rather than starting a listener deadline before the child is scheduled.
+fn run_proxy_child(command: &mut std::process::Command, wake: SocketAddr) -> std::process::Output {
+    use std::process::Stdio;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            let _ = TcpStream::connect_timeout(&wake, Duration::from_secs(1));
+            panic!(
+                "proxy child timed out: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    if !output.status.success() {
+        let _ = TcpStream::connect_timeout(&wake, Duration::from_secs(1));
+    }
+    output
+}
+
+fn serve_one(listener: TcpListener, reply: &'static [u8]) -> Option<String> {
+    let (mut socket, _) = listener.accept().ok()?;
+    socket.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    let mut data = [0; 4096];
+    let length = socket.read(&mut data).ok()?;
+    if length == 0 {
+        return None;
+    }
+    socket.write_all(reply).ok()?;
+    Some(String::from_utf8_lossy(&data[..length]).into_owned())
+}
 
 #[tokio::test]
 async fn reqwest_stream_delivers_before_full_response_is_sent() {
@@ -219,6 +262,9 @@ async fn raw_name_download_redirect_never_forwards_credentials() {
 #[tokio::test]
 async fn raw_name_download_uses_configured_http_proxy() {
     if std::env::var_os("B2_TEST_PROXY_CHILD").is_some() {
+        if std::env::var_os("B2_TEST_DELAY_PROXY_CHILD").is_some() {
+            std::thread::sleep(Duration::from_millis(5500));
+        }
         let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
         let request = Request::get("http://127.0.0.1:1/file/bucket/a/../b")
             .body(Bytes::new())
@@ -233,59 +279,36 @@ async fn raw_name_download_uses_configured_http_proxy() {
     }
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = proxy.local_addr().unwrap();
-    proxy.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            match proxy.accept() {
-                Ok((mut socket, _)) => {
-                    socket.set_nonblocking(false).unwrap();
-                    socket
-                        .set_read_timeout(Some(Duration::from_secs(3)))
-                        .unwrap();
-                    let mut bytes = [0; 4096];
-                    let length = socket.read(&mut bytes).unwrap();
-                    let request = String::from_utf8_lossy(&bytes[..length]).into_owned();
-                    socket
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        )
-                        .unwrap();
-                    return Some(request);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if std::time::Instant::now() >= deadline {
-                        return None;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => panic!("proxy accept: {e}"),
-            }
-        }
+        serve_one(
+            proxy,
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
     });
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "raw_name_download_uses_configured_http_proxy",
-            "--nocapture",
-        ])
-        .env("B2_TEST_PROXY_CHILD", "1")
-        .env(
-            "HTTP_PROXY",
-            format!("http://proxyuser:proxypass@{address}"),
-        )
-        .env(
-            "http_proxy",
-            format!("http://proxyuser:proxypass@{address}"),
-        )
-        .env("NO_PROXY", "")
-        .env("no_proxy", "")
-        .env_remove("ALL_PROXY")
-        .env_remove("all_proxy")
-        .env_remove("HTTPS_PROXY")
-        .env_remove("https_proxy")
-        .output()
-        .unwrap();
+    let output = run_proxy_child(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "raw_name_download_uses_configured_http_proxy",
+                "--nocapture",
+            ])
+            .env("B2_TEST_PROXY_CHILD", "1")
+            .env(
+                "HTTP_PROXY",
+                format!("http://proxyuser:proxypass@{address}"),
+            )
+            .env(
+                "http_proxy",
+                format!("http://proxyuser:proxypass@{address}"),
+            )
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy"),
+        address,
+    );
     let received = server.join().unwrap();
     assert!(
         output.status.success(),
@@ -323,57 +346,33 @@ async fn raw_name_download_uses_https_proxy_tunnel_without_sending_token_in_conn
     }
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = proxy.local_addr().unwrap();
-    proxy.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            match proxy.accept() {
-                Ok((mut socket, _)) => {
-                    socket.set_nonblocking(false).unwrap();
-                    socket
-                        .set_read_timeout(Some(Duration::from_secs(3)))
-                        .unwrap();
-                    let mut bytes = [0; 4096];
-                    let length = socket.read(&mut bytes).unwrap();
-                    let request = String::from_utf8_lossy(&bytes[..length]).into_owned();
-                    socket
-                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                        .unwrap();
-                    return Some(request);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if std::time::Instant::now() >= deadline {
-                        return None;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => panic!("proxy accept: {e}"),
-            }
-        }
+        serve_one(proxy, b"HTTP/1.1 200 Connection Established\r\n\r\n")
     });
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "raw_name_download_uses_https_proxy_tunnel_without_sending_token_in_connect",
-            "--nocapture",
-        ])
-        .env("B2_TEST_HTTPS_PROXY_CHILD", "1")
-        .env(
-            "HTTPS_PROXY",
-            format!("http://proxyuser:proxypass@{address}"),
-        )
-        .env(
-            "https_proxy",
-            format!("http://proxyuser:proxypass@{address}"),
-        )
-        .env("NO_PROXY", "")
-        .env("no_proxy", "")
-        .env_remove("ALL_PROXY")
-        .env_remove("all_proxy")
-        .env_remove("HTTP_PROXY")
-        .env_remove("http_proxy")
-        .output()
-        .unwrap();
+    let output = run_proxy_child(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "raw_name_download_uses_https_proxy_tunnel_without_sending_token_in_connect",
+                "--nocapture",
+            ])
+            .env("B2_TEST_HTTPS_PROXY_CHILD", "1")
+            .env(
+                "HTTPS_PROXY",
+                format!("http://proxyuser:proxypass@{address}"),
+            )
+            .env(
+                "https_proxy",
+                format!("http://proxyuser:proxypass@{address}"),
+            )
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .env_remove("HTTP_PROXY")
+            .env_remove("http_proxy"),
+        address,
+    );
     let received = server.join().unwrap();
     assert!(
         output.status.success(),
@@ -411,56 +410,34 @@ async fn raw_name_download_honors_no_proxy() {
     }
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = origin.local_addr().unwrap();
-    origin.set_nonblocking(true).unwrap();
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_address = proxy.local_addr().unwrap();
     proxy.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            match origin.accept() {
-                Ok((mut socket, _)) => {
-                    socket.set_nonblocking(false).unwrap();
-                    socket
-                        .set_read_timeout(Some(Duration::from_secs(3)))
-                        .unwrap();
-                    let mut input = [0; 4096];
-                    let length = socket.read(&mut input).unwrap();
-                    let request = String::from_utf8_lossy(&input[..length]).into_owned();
-                    socket
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        )
-                        .unwrap();
-                    return Some(request.lines().next().unwrap().to_owned());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if std::time::Instant::now() >= deadline {
-                        return None;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => panic!("origin accept: {e}"),
-            }
-        }
+        serve_one(
+            origin,
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .and_then(|request| request.lines().next().map(str::to_owned))
     });
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "raw_name_download_honors_no_proxy",
-            "--nocapture",
-        ])
-        .env("B2_TEST_BYPASS_CHILD", address.to_string())
-        .env("HTTP_PROXY", format!("http://{proxy_address}"))
-        .env("http_proxy", format!("http://{proxy_address}"))
-        .env("NO_PROXY", "127.0.0.1")
-        .env("no_proxy", "127.0.0.1")
-        .env_remove("ALL_PROXY")
-        .env_remove("all_proxy")
-        .env_remove("HTTPS_PROXY")
-        .env_remove("https_proxy")
-        .output()
-        .unwrap();
+    let output = run_proxy_child(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "raw_name_download_honors_no_proxy",
+                "--nocapture",
+            ])
+            .env("B2_TEST_BYPASS_CHILD", address.to_string())
+            .env("HTTP_PROXY", format!("http://{proxy_address}"))
+            .env("http_proxy", format!("http://{proxy_address}"))
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy"),
+        address,
+    );
     let received = server.join().unwrap();
     assert!(
         output.status.success(),
@@ -501,75 +478,64 @@ async fn raw_name_download_reuses_proxy_connections() {
     }
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = proxy.local_addr().unwrap();
-    proxy.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        let mut connections = 0;
+        let (mut socket, _) = proxy.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let mut requests = Vec::new();
-        while requests.len() < 2 && std::time::Instant::now() < deadline {
-            match proxy.accept() {
-                Ok((mut socket, _)) => {
-                    socket.set_nonblocking(false).unwrap();
-                    connections += 1;
-                    socket
-                        .set_read_timeout(Some(Duration::from_secs(3)))
-                        .unwrap();
-                    loop {
-                        let mut data = Vec::new();
-                        let mut byte = [0; 1];
-                        while !data.ends_with(b"\r\n\r\n") {
-                            match socket.read(&mut byte) {
-                                Ok(0) | Err(_) => break,
-                                Ok(_) => data.push(byte[0]),
-                            }
-                        }
-                        if data.is_empty() {
-                            break;
-                        }
-                        requests.push(String::from_utf8_lossy(&data).into_owned());
-                        socket
-                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
-                            .unwrap();
-                        if requests.len() == 2 {
-                            break;
-                        }
-                    }
+        while requests.len() < 2 {
+            let mut data = Vec::new();
+            let mut byte = [0; 1];
+            while !data.ends_with(b"\r\n\r\n") {
+                match socket.read(&mut byte) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => data.push(byte[0]),
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10))
-                }
-                Err(e) => panic!("proxy accept: {e}"),
+            }
+            if data.is_empty() {
+                break;
+            }
+            requests.push(String::from_utf8_lossy(&data).into_owned());
+            if socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+                .is_err()
+            {
+                break;
             }
         }
-        (connections, requests)
+        (proxy, requests)
     });
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "raw_name_download_reuses_proxy_connections",
-            "--nocapture",
-        ])
-        .env("B2_TEST_PROXY_POOL_CHILD", "1")
-        .env("HTTP_PROXY", format!("http://{address}"))
-        .env("http_proxy", format!("http://{address}"))
-        .env("NO_PROXY", "")
-        .env("no_proxy", "")
-        .env_remove("ALL_PROXY")
-        .env_remove("all_proxy")
-        .env_remove("HTTPS_PROXY")
-        .env_remove("https_proxy")
-        .output()
-        .unwrap();
-    let (connections, requests) = server.join().unwrap();
+    let output = run_proxy_child(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "raw_name_download_reuses_proxy_connections",
+                "--nocapture",
+            ])
+            .env("B2_TEST_PROXY_POOL_CHILD", "1")
+            .env("HTTP_PROXY", format!("http://{address}"))
+            .env("http_proxy", format!("http://{address}"))
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy"),
+        address,
+    );
+    let (listener, requests) = server.join().unwrap();
     assert!(
         output.status.success(),
         "child failed: {}",
         String::from_utf8_lossy(&output.stdout)
     );
     assert_eq!(requests.len(), 2);
+    // Both requests arrived on the one accepted socket; a second connection must not be queued.
+    listener.set_nonblocking(true).unwrap();
     assert_eq!(
-        connections, 1,
-        "proxy connection was not reused: {requests:?}"
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
 }
 #[tokio::test]
@@ -602,4 +568,23 @@ async fn raw_name_download_preserves_compressed_response_bytes() {
         .collect();
     assert_eq!(actual, expected);
     server.join().unwrap();
+}
+
+#[test]
+fn proxy_fixture_waits_for_delayed_child_start() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "raw_name_download_uses_configured_http_proxy",
+            "--nocapture",
+        ])
+        .env("B2_TEST_DELAY_PROXY_CHILD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "delayed child failed: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
