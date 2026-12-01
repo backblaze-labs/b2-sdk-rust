@@ -1,0 +1,3 @@
+kind: Added
+body: Stream file downloads by name with validated byte ranges, checksum verification, and resumable transfers.
+time: 2026-11-30T19:00:00-06:00

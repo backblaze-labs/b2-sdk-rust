@@ -1,4 +1,7 @@
 //! Lazy file-name and version listing.
+
+/// Streaming file downloads.
+pub mod download;
 use crate::client::Client;
 use crate::error::Error;
 use crate::types::{B2TimestampMillis, BucketId, FileAction, FileId};

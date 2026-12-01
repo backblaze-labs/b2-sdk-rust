@@ -13,7 +13,7 @@
 // Handlers short-circuit with a ready `Response` via `?`; boxing it would only add noise in a test backend.
 #![allow(clippy::result_large_err)]
 
-use super::{BoxFuture, HttpTransport, TransportError};
+use super::{BoxFuture, HttpTransport, ResponseBody, TransportError};
 use crate::codec;
 use crate::types::auth::AuthorizeAccountResponse;
 use crate::types::bucket::{Bucket, ListBucketsResponse};
@@ -202,6 +202,16 @@ impl Simulator {
 }
 
 impl HttpTransport for Simulator {
+    fn execute_stream(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
+        let response = self.handle(&request);
+        let (parts, body) = response.into_parts();
+        let stream: ResponseBody = Box::pin(futures_util::stream::once(async move { Ok(body) }));
+        Box::pin(async move { Ok(Response::from_parts(parts, stream)) })
+    }
+
     fn execute(
         &self,
         request: Request<Bytes>,

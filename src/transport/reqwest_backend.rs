@@ -8,8 +8,9 @@
 //! with its own deadline (R9).
 
 use super::host::{self, HostPolicy};
-use super::{BoxFuture, HttpTransport, TransportError};
+use super::{BoxFuture, HttpTransport, ResponseBody, TransportError};
 use bytes::Bytes;
+use futures_util::StreamExt;
 use http::{Request, Response};
 use std::time::Duration;
 
@@ -29,12 +30,43 @@ impl ReqwestTransport {
     /// Builds a backend that enforces `policy` on every request host.
     pub fn new(policy: HostPolicy) -> Result<Self, TransportError> {
         let client = reqwest::Client::builder()
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .build()
             .map_err(|e| TransportError::new(format!("building reqwest client: {e}")))?;
         Ok(Self { client, policy })
+    }
+
+    async fn send_stream(
+        &self,
+        request: Request<Bytes>,
+    ) -> Result<Response<ResponseBody>, TransportError> {
+        let url = request.uri().to_string();
+        host::validate(&url, self.policy)
+            .map_err(|_| TransportError::new("invalid request host"))?;
+        let (parts, body) = request.into_parts();
+        let response = self
+            .client
+            .request(parts.method, url)
+            .headers(parts.headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| TransportError::new("sending streaming request failed"))?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let stream: ResponseBody = Box::pin(response.bytes_stream().map(|chunk| {
+            chunk.map_err(|_| TransportError::new("reading streaming response failed"))
+        }));
+        let mut out = Response::new(stream);
+        *out.status_mut() = status;
+        *out.headers_mut() = headers;
+        Ok(out)
     }
 
     async fn send(&self, request: Request<Bytes>) -> Result<Response<Bytes>, TransportError> {
@@ -71,5 +103,12 @@ impl HttpTransport for ReqwestTransport {
         request: Request<Bytes>,
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         Box::pin(self.send(request))
+    }
+
+    fn execute_stream(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
+        Box::pin(self.send_stream(request))
     }
 }
