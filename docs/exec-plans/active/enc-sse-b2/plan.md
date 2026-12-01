@@ -22,7 +22,7 @@ Wave: 3. Depends on: foundation (Wave 0); `bucket-crud`, `files-upload` (Wave 1)
 - `../rust-sdk-demo/src/capabilities/enc_sse_b2.rs` — fill the stub.
 
 ## Order of work
-1. `EncryptionAlgorithm::Aes256` serializing to `AES256` with `Unknown(String)`; reject `Unknown` on write with matchable `ErrorKind::InvalidConfig` and no request (R1).
+1. `EncryptionAlgorithm::Aes256` serializing to `AES256` with `Unknown(String)`; retain unknown values for read-back serialization; request builders accept only `SseB2`/`SseCustomerKey`, and `DefaultServerSideEncryption::try_from` rejects unknown values with `ErrorKind::InvalidConfig` before request construction (R1).
 2. `Encryption::{None, SseB2, SseC, Unknown}` read parsing; retain `EncryptionMetadata` as the wire wrapper around the typed mode/algorithm, retain and deprecate its old mode and algorithm fields, and keep its private redacted SSE-C key fingerprint. Retype `FileInfo.server_side_encryption`, bucket default response and bucket create/update request fields consistently, and document public-field migrations in a breaking-change fragment; missing, null or empty mode maps to `None`; bucket default envelope with unauthorized or null-mode mapping to no default (R6).
 3. `SseB2` upload option: header `X-Bz-Server-Side-Encryption: AES256` on `b2_upload_file`; body `serverSideEncryption` on `b2_start_large_file`; nothing on `b2_upload_part`; nothing when unset (R2).
 4. Per-upload encryption overrides the bucket default; no writer/client encryption default exists in this SDK yet (R5).

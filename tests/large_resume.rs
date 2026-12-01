@@ -2143,7 +2143,7 @@ async fn resume_sse_b2_mismatched_encryption_rejected() {
     .await;
 }
 #[tokio::test]
-async fn resume_sse_b2_unverifiable_encryption_rejected() {
+async fn resume_sse_b2_rejects_unencrypted_existing_upload() {
     let sim = Simulator::new();
     let bucket = sim.seed("resume-sseb2-unverified");
     let transport = Arc::new(UnfinishedListing {
@@ -2178,6 +2178,48 @@ async fn resume_sse_b2_unverifiable_encryption_rejected() {
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
     assert!(error.to_string().contains("encryption does not match"));
+    assert_eq!(sim.calls().get("b2_upload_part"), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[tokio::test]
+async fn resume_sse_b2_unverifiable_encryption_rejected() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-sseb2-unverified");
+    let transport = Arc::new(UnfinishedListing {
+        sim: sim.clone(),
+        pages: std::sync::Mutex::new(std::collections::VecDeque::from([
+            serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","unused":"not-encryption"}],"nextFileId":null}),
+        ])),
+        requests: std::sync::Mutex::new(Vec::new()),
+    });
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .resume(true)
+                .sse_b2(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert!(error.to_string().contains("encryption cannot be verified"));
+    assert_eq!(sim.calls().get("b2_list_parts"), None);
+    assert_eq!(sim.calls().get("b2_get_file_info"), None);
     assert_eq!(sim.calls().get("b2_upload_part"), None);
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }

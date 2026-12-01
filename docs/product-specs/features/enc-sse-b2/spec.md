@@ -38,8 +38,9 @@ blazer `base/base.go`, `internal/b2types/b2types.go`, `b2/writer.go`, `docs/b2-c
 ## Requirements
 
 - **R1.** `EncryptionAlgorithm::Aes256` MUST serialize to exactly `AES256` and carry an `Unknown(String)`
-  catch-all that round-trips on read. Passing `Unknown` to any request MUST fail locally with
-  `InvalidConfig` and send no request. — Verify: `algorithm_wire_string`, `algorithm_unknown_roundtrip`
+  catch-all that round-trips on read (including serialization of read-back data). Writable request
+  options cannot contain `Unknown`; converting a read value to a writable bucket default MUST fail
+  locally with `InvalidConfig` and send no request. — Verify: `algorithm_wire_string`, `algorithm_unknown_roundtrip`
   and `unknown_algorithm_rejected_for_bucket_default`.
 - **R2.** An upload with `SseB2` MUST send `X-Bz-Server-Side-Encryption: AES256` on `b2_upload_file`, and
   MUST send `"serverSideEncryption": { "mode": "SSE-B2", "algorithm": "AES256" }` in the
