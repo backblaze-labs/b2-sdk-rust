@@ -1,3 +1,3 @@
 kind: Added
-body: Add maintainer-signed release tags, version checks, and a publish rehearsal with explicit human enablement for crates.io uploads.
+body: Add annotated release tags, version checks, and a publish rehearsal with explicit human enablement for crates.io uploads.
 time: 2026-11-17T15:02:36.304436-06:00

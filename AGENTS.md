@@ -52,7 +52,7 @@ make changelog-new     # add a changie fragment (needs Go; in the conda env)
 make changelog-check   # what the changelog workflow runs (BASE_REF=origin/main)
 make release-test      # workflow/Changie regression tests; setup in CONTRIBUTING.md
 make release-check     # release security gate (gh, jq, cargo-audit); see RELEASE.md
-make release-tag-check TAG=vX.Y.Z # verify a signed tag from a trusted main checkout
+make release-tag-check TAG=vX.Y.Z # verify a release tag from a trusted main checkout
 make zizmor            # audit .github/workflows/ (run after any workflow edit)
 make review-metrics    # review-health report (DAYS=30)
 ```

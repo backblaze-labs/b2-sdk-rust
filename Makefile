@@ -23,7 +23,7 @@ test:
 doc:
 	RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
-# Review/release tooling tests (Python 3.11+ stdlib, Git and OpenSSH; no installs).
+# Review/release tooling tests (Python 3.11+ stdlib and Git; no installs).
 review-test:
 	python3 -m unittest discover -s scripts/tests
 
@@ -53,6 +53,6 @@ changelog-new:
 release-check:
 	scripts/release-check.sh
 
-# Run from a trusted main checkout; TAG must already exist locally.
+# Verify a release tag; run from a trusted main checkout; TAG must already exist locally.
 release-tag-check:
 	python3 scripts/release_tag.py "$(TAG)"
