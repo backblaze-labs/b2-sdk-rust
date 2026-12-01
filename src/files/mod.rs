@@ -2,6 +2,9 @@
 
 /// Streaming file downloads.
 pub mod download;
+
+/// Bounded parallel download operations.
+pub mod parallel;
 use crate::client::Client;
 use crate::error::Error;
 use crate::types::{B2TimestampMillis, BucketId, FileAction, FileId};

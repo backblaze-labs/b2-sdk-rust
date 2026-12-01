@@ -18,6 +18,8 @@ pub struct DownloadOptions {
     offset: i64,
     length: i64,
     sse_customer_key: Option<crate::encryption::SseCustomerKey>,
+    allow_resume: bool,
+    attempt_budget: u32,
 }
 impl Default for DownloadOptions {
     fn default() -> Self {
@@ -25,6 +27,8 @@ impl Default for DownloadOptions {
             offset: 0,
             length: -1,
             sse_customer_key: None,
+            allow_resume: true,
+            attempt_budget: 20,
         }
     }
 }
@@ -32,6 +36,15 @@ impl DownloadOptions {
     /// Supply the customer-managed key for an SSE-C encrypted object.
     pub fn sse_customer_key(mut self, key: crate::encryption::SseCustomerKey) -> Self {
         self.sse_customer_key = Some(key);
+        self
+    }
+
+    pub(crate) fn without_resume(mut self) -> Self {
+        self.allow_resume = false;
+        self
+    }
+    pub(crate) fn attempt_budget(mut self, budget: u32) -> Self {
+        self.attempt_budget = budget;
         self
     }
 
@@ -64,7 +77,7 @@ fn decimal(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
-fn range_error(offset: u64, reason: &str) -> Error {
+pub(crate) fn range_error(offset: u64, reason: &str) -> Error {
     let message = format!("GET range at offset {offset}: {reason}");
     Error::stream_io(message.clone()).with_source(Box::new(InvalidRangeResponse { message }))
 }
@@ -189,6 +202,7 @@ pub struct DownloadReader {
     transferred: u64,
     bounded: bool,
     attempts: u32,
+    allow_resume: bool,
     resume: Option<ResumeFuture>,
     read_buffer: Bytes,
 }
@@ -197,11 +211,25 @@ impl DownloadReader {
     pub fn metadata(&self) -> &DownloadMetadata {
         &self.metadata
     }
+    pub(crate) fn object_total(&self) -> Option<u64> {
+        self.object_total
+    }
+    pub(crate) fn attempts(&self) -> u32 {
+        self.attempts
+    }
+    // The parallel stream verifies the complete object in emission order.
+    pub(crate) fn defer_verification(&mut self) {
+        self.full_object = false;
+        self.expected_sha1 = None;
+    }
     /// Report whether checksum verification has completed.
     pub fn verification(&self) -> Verification {
         self.verification
     }
     fn start_resume(&mut self, original: Error) -> Result<(), Error> {
+        if !self.allow_resume {
+            return Err(original);
+        }
         let Some(id) = self.resume_id.as_ref() else {
             return Err(original);
         };
@@ -483,6 +511,7 @@ impl FilesClient {
                 transferred: 0,
                 bounded: false,
                 attempts: 0,
+                allow_resume: false,
                 resume: None,
                 read_buffer: Bytes::new(),
             });
@@ -508,7 +537,12 @@ impl FilesClient {
             .transpose()?;
         let (response, attempts) = self
             .client
-            .download_with_retry(&path, range.as_deref(), 20, sse_headers.as_ref())
+            .download_with_retry(
+                &path,
+                range.as_deref(),
+                options.attempt_budget,
+                sse_headers.as_ref(),
+            )
             .await;
         let response = response?;
         if response.status() == http::StatusCode::RANGE_NOT_SATISFIABLE {
@@ -535,6 +569,7 @@ impl FilesClient {
                 transferred: 0,
                 bounded: false,
                 attempts: 0,
+                allow_resume: false,
                 resume: None,
                 read_buffer: Bytes::new(),
             });
@@ -641,6 +676,7 @@ impl FilesClient {
             transferred: 0,
             bounded: options.length > 0,
             attempts,
+            allow_resume: options.allow_resume,
             resume: None,
             read_buffer: Bytes::new(),
         })

@@ -268,6 +268,7 @@ impl Client {
     #[cfg(feature = "unstable-data-plane")]
     pub(crate) async fn download_response(
         &self,
+        method: Method,
         path: &str,
         range: Option<&str>,
         extra_headers: Option<&http::HeaderMap>,
@@ -284,7 +285,7 @@ impl Client {
             })?;
             token.set_sensitive(true);
             let mut builder = Request::builder()
-                .method(Method::GET)
+                .method(method.clone())
                 .uri(url)
                 .header(header::AUTHORIZATION, token)
                 .header(header::USER_AGENT, self.inner.user_agent.as_str())
@@ -361,6 +362,19 @@ impl Client {
         budget: u32,
         extra_headers: Option<&http::HeaderMap>,
     ) -> (Result<Response<crate::transport::ResponseBody>, Error>, u32) {
+        self.download_with_method(Method::GET, path, range, budget, extra_headers)
+            .await
+    }
+
+    /// Execute a GET or HEAD using the transfer retry and authorization policy.
+    pub(crate) async fn download_with_method(
+        &self,
+        method: Method,
+        path: &str,
+        range: Option<&str>,
+        budget: u32,
+        extra_headers: Option<&http::HeaderMap>,
+    ) -> (Result<Response<crate::transport::ResponseBody>, Error>, u32) {
         use std::sync::atomic::{AtomicU32, Ordering};
         let attempts = AtomicU32::new(0);
         let mut policy = self.inner.policy;
@@ -373,7 +387,9 @@ impl Client {
             self.inner.next_seed(),
             |_| async {
                 attempts.fetch_add(1, Ordering::SeqCst);
-                let response = self.download_response(path, range, extra_headers).await?;
+                let response = self
+                    .download_response(method.clone(), path, range, extra_headers)
+                    .await?;
                 if !is_retryable_status(response.status().as_u16()) {
                     return Ok(response);
                 }
