@@ -1200,3 +1200,100 @@ async fn by_id_reports_checksum_mismatch() {
     );
     assert_eq!(reader.verification(), Verification::Failed);
 }
+
+#[tokio::test]
+async fn by_id_range_table_rejects_bad_replies() {
+    use b2_sdk::files::download::InvalidRangeResponse;
+    use std::error::Error as _;
+    #[derive(Debug)]
+    struct Reply {
+        status: u16,
+        length: Option<&'static str>,
+        range: Option<&'static str>,
+        calls: Mutex<usize>,
+    }
+    impl HttpTransport for Reply {
+        fn execute(
+            &self,
+            req: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let response = if req.uri().path().ends_with("b2_authorize_account") {
+                Response::new(Bytes::copy_from_slice(include_bytes!(
+                    "fixtures/v4/authorize_account_master.json"
+                )))
+            } else {
+                *self.calls.lock().unwrap() += 1;
+                let mut builder = Response::builder().status(self.status);
+                if let Some(v) = self.length {
+                    builder = builder.header("content-length", v);
+                }
+                if let Some(v) = self.range {
+                    builder = builder.header("content-range", v);
+                }
+                builder.body(Bytes::from_static(b"abc")).unwrap()
+            };
+            Box::pin(async move { Ok(response) })
+        }
+        fn execute_stream(
+            &self,
+            req: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        {
+            let future = self.execute(req);
+            Box::pin(async move {
+                let (parts, body) = future.await?.into_parts();
+                let stream: b2_sdk::transport::ResponseBody =
+                    Box::pin(futures_util::stream::once(async move { Ok(body) }));
+                Ok(Response::from_parts(parts, stream))
+            })
+        }
+    }
+    let cases = [
+        (2, 3, 200, Some("3"), None),
+        (0, 3, 200, Some("4"), None),
+        (2, 3, 206, Some("3"), Some("bytes 1-3/5")),
+        (2, 3, 206, Some("3"), Some("bytes 2-1/5")),
+        (2, 3, 206, Some("3"), Some("bytes 2-1/2")),
+        (2, 3, 206, Some("3"), Some("bytes +2-4/5")),
+        (2, 3, 206, Some("3"), Some("bytes 2-4/4")),
+        (2, 3, 206, Some("3"), Some("bytes 2-4/1")),
+        (2, 3, 206, Some("3"), Some("bytes 2-3/5")),
+        (2, 3, 206, None, Some("bytes 2-4/5")),
+        (2, 3, 206, Some("2"), Some("bytes 2-4/5")),
+        (0, 3, 200, None, None),
+    ];
+    for (offset, length, status, content_length, content_range) in cases {
+        let mock = Arc::new(Reply {
+            status,
+            length: content_length,
+            range: content_range,
+            calls: Mutex::new(0),
+        });
+        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+            .await
+            .unwrap();
+        let result = client
+            .files()
+            .download_by_id(
+                &FileId::new("audit-id").unwrap(),
+                DownloadOptions::default().range(offset, length),
+            )
+            .await;
+        let error = match result {
+            Ok(_) => panic!("accepted bad reply {status} {content_range:?} {content_length:?}"),
+            Err(e) => e,
+        };
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+        assert_eq!(*mock.calls.lock().unwrap(), 1);
+        if content_range == Some("bytes 2-4/1") {
+            assert!(error.to_string().contains("invalid Content-Range bounds"));
+        }
+        assert!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<InvalidRangeResponse>()
+                .is_some()
+        );
+    }
+}
