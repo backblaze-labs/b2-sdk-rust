@@ -35,6 +35,7 @@ the previous `done`, so a caller cannot tell it apart by value. Always check the
 callback runs on its own task, never under a transfer lock, so a slow callback delays later updates but not the
 transfer, and re-entering the client from it is safe. A panic in the callback is caught, logged without payload,
 and disables further callbacks for that transfer (recommendation, blazer silent); the transfer itself continues.
+This applies when panics unwind; `panic = "abort"` cannot be caught.
 For a finite download range, `total` is the bytes actually available (clipped at end of file), not the requested
 length.
 
@@ -49,7 +50,7 @@ length.
   in-callback guard detects overlap) and `callback_can_reenter_client_without_deadlock` (blazer
   `TestProgressSlowCallbackCanReenterTransfer`, `TestProgressCallbackCanReenterClientStatus`).
 - **R3.** An upload whose source length is known (file, buffer, seekable reader, including a resume of one) MUST
-  report the remaining length as `total`; a stream of unknown length MUST report `-1`; an empty source MUST report
+  report the source length remaining at transfer start as `total` (including reused parts credited by R7); a stream of unknown length MUST report `-1`; an empty source MUST report
   `0`. (Blazer sets the total only from a successful size probe in `ReadFrom`, otherwise `-1`.) — Verify:
   `known_and_unknown_totals`.
 - **R4.** A whole-object download MUST report `Content-Length` as `total`, and `-1` when it is absent
@@ -78,14 +79,15 @@ length.
 - **R9.** A panicking callback MUST NOT abort the transfer or poison the client; it is caught, logged without the
   payload, and further callbacks for that transfer are skipped (recommendation, blazer silent: an uncaught panic
   there ends the process). — Verify: `panicking_callback_does_not_fail_transfer`.
-- **R10.** A slow callback MUST NOT block the I/O path: producers only add to an atomic counter and wake the owner
-  task; the owner coalesces pending bytes into one callback. — Verify: `slow_callback_does_not_stall_transfer`
-  (callback sleeps; the upload finishes before the callback releases, then the terminal call arrives).
+- **R10.** A slow callback MUST NOT block the I/O path: producers only add to an atomic counter and wake the owner,
+  which invokes synchronous callbacks on a blocking thread. — Verify: `slow_callback_does_not_stall_transfer`
+  (the transport completes while the callback is blocked; releasing the callback lets the terminal call run
+  and the transfer future return, as required by R6).
 
 ## Design
 
 A `ProgressReporter` (created only when a callback is set) holds the `Arc<dyn Fn(u64, i64) + Send + Sync>`, the
-`total`, an `AtomicU64` of pending bytes, a `tokio::sync::Notify` and a stop flag, and spawns one owner task.
+`total`, an `AtomicU64` of pending bytes, a `tokio::sync::Notify` and a stop flag, and spawns one owner that dispatches synchronous callbacks on a blocking thread.
 Producers (the upload body wrapper and the download stream adapter) call `reporter.add(n)`, which is an atomic add
 plus a notify and never calls user code. The owner loops: on wake it takes the pending bytes, adds them to a local
 cumulative `completed`, and calls the callback with `(completed, total)` outside any lock; on stop it takes any

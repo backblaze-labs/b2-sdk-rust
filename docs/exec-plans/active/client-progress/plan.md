@@ -8,12 +8,16 @@ owner: team:applied-ai
 implements: docs/product-specs/features/client-progress/spec.md
 ---
 
-# Plan: Report upload and download progress (from intent.md and spec.md)
-Wave: 3. Depends on: foundation (Wave 0), `files-upload` and `files-download-content` (hooks into their body wrapper and download stream; resume credit also touches `large-resume` if present).
+# Plan: Report upload and download progress
+
+The [intent](../../../product-specs/features/client-progress/intent.md) and [spec](../../../product-specs/features/client-progress/spec.md) define R1–R10.
+Wave: 3. Depends on: foundation (Wave 0), `files-upload` and `files-download-content` (hooks into their body wrapper and download stream; resume credit also touches `large-resume`).
 
 ## Files that change
 - `src/progress.rs` (new; not in the ARCHITECTURE module map, add it there): `ProgressReporter` (atomic pending bytes, `Notify`, stop flag, owner task, `catch_unwind`), drop guard, per-part high-water meter.
 - `src/files/upload.rs`: optional `progress(...)` on the upload builder; metered body wrapper counting polled bytes; resume credit when a completed part is reached; exclude the trailing 40-byte SHA1.
+- `src/files/large_upload.rs`: meter `send_large_parts` and `send_large_part`, maintain per-part high-water marks, and credit parts verified by `verify_resume_parts`.
+- `src/files/parallel.rs`: apply the callback contract to parallel downloads.
 - `src/files/download.rs`: optional `progress(...)` on the download builders; stream adapter; `total` from `Content-Length` or `Content-Range`; zero-length range issues no request.
 - `src/lib.rs`: re-export the callback type if public.
 - `tests/client_progress.rs` (new): the spec's tests on the simulator / `MockTransport`.
@@ -22,9 +26,9 @@ Wave: 3. Depends on: foundation (Wave 0), `files-upload` and `files-download-con
 
 ## Order of work
 1. Reporter with no-op when unset: builders accept `progress(Fn(u64, i64) + Send + Sync + 'static)`; unset creates no task or counter (R1). Test `progress_is_optional_and_unset_by_default`.
-2. Owner task: producers do atomic add + notify only; the owner coalesces, calls the callback outside any lock, serialized and monotonic (R2, R10). Tests `concurrent_part_uploads_report_serialized_monotonic_progress`, `callback_can_reenter_client_without_deadlock`, `slow_callback_does_not_stall_transfer`.
-3. Terminal call: `finish()` sets stop, notifies and awaits the owner; drop guard covers error and cancellation; exactly once, nothing after (R6). Tests `terminal_callback_fires_on_error_and_cancel_and_result_is_err`, `zero_byte_transfer_emits_terminal`, `no_callback_after_terminal`.
-4. Upload totals: known length, `-1` for unbounded streams, `0` for empty (R3); final `done` equals payload bytes (R5).
+2. Owner task: producers do atomic add + notify only; the owner coalesces and runs the synchronous callback on a dedicated blocking thread, outside any lock, serialized and monotonic (R2, R10). Tests `concurrent_part_uploads_report_serialized_monotonic_progress`, `callback_can_reenter_client_without_deadlock`, `slow_callback_does_not_stall_transfer`.
+3. Terminal call: `finish()` sets stop, notifies and awaits the owner; drop guard covers error and cancellation; exactly once, nothing after (R6). A slow callback cannot block network I/O, but the final transfer result waits for the terminal callback; the test observes transport completion before releasing the callback and then awaits the final result. Tests `terminal_callback_fires_on_error_and_cancel_and_result_is_err`, `zero_byte_transfer_emits_terminal`, `no_callback_after_terminal`.
+4. Upload totals: known source bytes remaining at the start of this transfer, `-1` for unbounded streams, `0` for empty (R3); for resume this includes reused parts present in that source, so credited bytes and total cover the same data. Final `done` equals payload bytes (R5).
 5. Per-part high-water mark with `fetch_max`, capped at part length, excluding trailing SHA1 (R8). Tests `retry_does_not_regress_or_double_count`, `trailing_sha1_bytes_are_not_counted`.
 6. Resume credit for completed parts through the normal callbacks (R7), `resume_credits_completed_parts`.
 7. Download totals: whole object from `Content-Length` else `-1`; finite range clipped at EOF from `Content-Range`; zero range total `0` with no request (R4).
@@ -35,7 +39,7 @@ Wave: 3. Depends on: foundation (Wave 0), `files-upload` and `files-download-con
 - Area 1 (terminal call depends on `finish()` or the drop guard): test success, error, cancel and zero-byte paths (R6).
 - Area 2 (per-part high-water accounting under retry): R8 tests; run a mutation check on the meter if tooling exists.
 - Area 3 (coalescing means callers cannot rely on intermediate values or call counts): assert only on monotonicity and the terminal value, never on call count.
-- Resume credit depends on the `large-resume` part-matching API; if that feature is not built, mark R7 test as blocked and report it rather than weakening it.
+- Resume credit uses the implemented `large-resume` part-matching API and is required for R7.
 
 ## Done — green condition (ALL hold before the next feature)
 - `make verify` green; paste output.
