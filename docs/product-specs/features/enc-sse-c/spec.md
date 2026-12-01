@@ -75,8 +75,9 @@ checksum); B2 server-side encryption documentation; blazer `b2/ssec.go`, `base/b
   and send no request. — Verify: `sse_c_with_sse_b2_rejected`.
 - **R8.** The optional key ID is a caller-chosen label, MUST NOT be derived from the key, and the SDK MUST NOT
   offer an API that derives it. `KeyId::new` MUST reject an empty string and any control character
-  (including CR/LF) and MUST reject a value equal to the key's own base64, hex, MD5-base64 or MD5-hex form;
-  it has no length cap of its own (the 2,048-byte file-info budget in the upload path bounds it). Blazer
+  (including CR/LF). When attaching an ID to a key, `SseCustomerKey::with_key_id` MUST reject values
+  containing the raw key or its base64, hex, MD5-base64 or MD5-hex form, including unpadded or URL-safe
+  base64 encodings; it has no length cap of its own (the 2,048-byte file-info budget in the upload path bounds it). Blazer
   imposes no format, so these checks are recommendations (blazer silent). On upload the ID MUST be stored as
   the `sse_c_key_id` file-info entry for every SSE-C upload that has one; before any request an upload MUST
   reject caller file info that carries `sse_c_key_id` in any letter case with a conflicting value or for a key

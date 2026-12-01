@@ -378,6 +378,9 @@ impl UploadOptions {
     /// names and values are percent-encoded for the upload headers. `large_file_sha1` is
     /// reserved for the SDK and cannot be set through this method. A multipart upload with a
     /// whole-file SHA-1 accepts at most nine custom entries because the checksum occupies one slot.
+    /// An SSE-C key ID occupies one of the ten entries, leaving nine custom entries (eight when
+    /// a whole-file SHA-1 is also recorded). Its encoded name and value count toward the
+    /// 2,048-byte secure-header limit.
     /// Encoded name and metadata
     /// headers together must fit the B2 wire limit: 7,000 bytes normally, or 2,048 bytes with
     /// customer-key encryption or Object Lock settings. Invalid options fail before any request.
@@ -385,7 +388,8 @@ impl UploadOptions {
         self.file_info.push((name.into(), value.into()));
         self
     }
-    /// Encrypt this version with a customer-managed SSE-C key.
+    /// Encrypt this version with a customer-managed SSE-C key. A key ID consumes one file-info
+    /// entry and contributes to the secure-header byte limit.
     pub fn customer_key(mut self, key: crate::encryption::SseCustomerKey) -> Self {
         self.customer_key = Some(key);
         self
@@ -576,9 +580,10 @@ impl FilesClient {
             .filter(|(name, _)| name.eq_ignore_ascii_case("sse_c_key_id"))
             .collect();
         if supplied.len() > 1
-            || supplied
-                .first()
-                .is_some_and(|(_, value)| Some(value.as_str()) != id)
+            || (options.customer_key.is_some()
+                && supplied
+                    .first()
+                    .is_some_and(|(_, value)| Some(value.as_str()) != id))
         {
             return Err(Error::invalid_config("conflicting SSE-C key ID metadata"));
         }

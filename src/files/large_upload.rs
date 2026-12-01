@@ -297,13 +297,22 @@ impl FilesClient {
                     .get("fileInfo")
                     .and_then(serde_json::Value::as_object)
                     .ok_or_else(|| Error::serialization("unfinished upload file info missing"))?;
+                let mut info_names = std::collections::HashSet::new();
+                for name in stored.keys() {
+                    if !info_names.insert(name.to_ascii_lowercase()) {
+                        return Err(Error::invalid_config(
+                            "unfinished upload has ambiguous file information names",
+                        ));
+                    }
+                }
                 if let Some(key) = &options.customer_key {
                     let id = key
                         .key_id()
                         .ok_or_else(|| Error::invalid_config("SSE-C resume requires a key ID"))?;
                     if stored
-                        .get("sse_c_key_id")
-                        .and_then(serde_json::Value::as_str)
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case("sse_c_key_id"))
+                        .and_then(|(_, value)| value.as_str())
                         != Some(id)
                     {
                         return Err(Error::invalid_config(
@@ -314,18 +323,21 @@ impl FilesClient {
                 let requested: std::collections::BTreeMap<_, _> = options
                     .file_info
                     .iter()
-                    .filter(|(k, _)| !k.eq_ignore_ascii_case("sse_c_key_id"))
-                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .filter(|(k, _)| {
+                        options.customer_key.is_none() || !k.eq_ignore_ascii_case("sse_c_key_id")
+                    })
+                    .map(|(k, v)| (k.to_ascii_lowercase(), v.as_str()))
                     .collect();
                 let actual: std::collections::BTreeMap<_, _> = stored
                     .iter()
                     .filter(|(k, _)| {
                         !k.eq_ignore_ascii_case("large_file_sha1")
-                            && !k.eq_ignore_ascii_case("sse_c_key_id")
+                            && (options.customer_key.is_none()
+                                || !k.eq_ignore_ascii_case("sse_c_key_id"))
                     })
                     .map(|(k, v)| {
                         v.as_str()
-                            .map(|v| (k.as_str(), v))
+                            .map(|v| (k.to_ascii_lowercase(), v))
                             .ok_or_else(|| Error::serialization("invalid unfinished file info"))
                     })
                     .collect::<Result<_, _>>()?;
@@ -340,8 +352,9 @@ impl FilesClient {
                 let file_id = FileId::new(id)
                     .map_err(|_| Error::serialization("invalid unfinished file ID"))?;
                 let stored_digest = stored
-                    .get("large_file_sha1")
-                    .map(|v| {
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("large_file_sha1"))
+                    .map(|(_, v)| {
                         v.as_str().map(str::to_owned).ok_or_else(|| {
                             Error::serialization("invalid unfinished upload checksum")
                         })

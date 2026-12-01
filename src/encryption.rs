@@ -64,10 +64,21 @@ impl SseCustomerKey {
                 other => other,
             });
         }
-        if normalized_b64.trim_end_matches('=') == key_b64.trim_end_matches('=')
-            || normalized_b64.trim_end_matches('=') == digest_b64.trim_end_matches('=')
-            || id.as_str().eq_ignore_ascii_case(key_hex.as_str())
-            || id.as_str().eq_ignore_ascii_case(digest_hex.as_str())
+        let mut lowercase = Zeroizing::new(String::with_capacity(id.as_str().len()));
+        lowercase.extend(
+            id.as_str()
+                .chars()
+                .map(|character| character.to_ascii_lowercase()),
+        );
+        if id
+            .as_str()
+            .as_bytes()
+            .windows(key.len())
+            .any(|window| window == key)
+            || normalized_b64.contains(key_b64.trim_end_matches('='))
+            || normalized_b64.contains(digest_b64.trim_end_matches('='))
+            || lowercase.contains(key_hex.as_str())
+            || lowercase.contains(digest_hex.as_str())
         {
             return Err(Error::invalid_config(
                 "SSE-C key ID must not contain key material",

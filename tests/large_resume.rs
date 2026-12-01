@@ -1846,3 +1846,289 @@ fn key_id_rejects_url_safe_base64_key() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn resume_matches_file_info_keys_case_insensitively() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-info-case");
+    let id = seed_unfinished_part(&sim, &bucket).await;
+    let mut transport = existing_fixture(sim.clone(), id);
+    transport.file_info = serde_json::json!({"author":"alice"});
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(transport))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let mut source = vec![1; 5_000_000];
+    source.push(3);
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(source),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .resume(true)
+                .file_info("Author", "alice"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+}
+
+#[tokio::test]
+async fn resume_rejects_ambiguous_case_duplicate_info_names() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-info-duplicate");
+    let id = seed_unfinished_part(&sim, &bucket).await;
+    let mut transport = existing_fixture(sim.clone(), id);
+    transport.file_info = serde_json::json!({"Author":"bob","author":"alice"});
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(transport))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let mut source = vec![1; 5_000_000];
+    source.push(3);
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(source),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .resume(true)
+                .file_info("author", "alice"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[tokio::test]
+async fn resume_accepts_mixed_case_stored_sse_key_id() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-mixed-sse-id");
+    let id = seed_unfinished_part(&sim, &bucket).await;
+    let mut transport = existing_fixture(sim.clone(), id);
+    transport.encryption_mode = "SSE-C".into();
+    transport.file_info = serde_json::json!({"SSE_C_KEY_ID":"key-label"});
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(transport))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let mut source = vec![1; 5_000_000];
+    source.push(3);
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(source),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .resume(true)
+                .customer_key(resume_key()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+}
+
+#[test]
+fn upload_metadata_docs_explain_sse_c_id_limits() {
+    let source = include_str!("../src/files/upload.rs");
+    let doc = source
+        .split("/// Add one custom file-information entry.")
+        .nth(1)
+        .unwrap()
+        .split("pub fn file_info")
+        .next()
+        .unwrap();
+    assert!(doc.contains("SSE-C key ID occupies one"));
+    assert!(doc.contains("2,048-byte secure-header limit"));
+}
+
+#[tokio::test]
+async fn resume_single_pass_checksum_mismatch_preserves_unfinished() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-checksum-mismatch");
+    let transport = Arc::new(NoUnfinished {
+        sim: sim.clone(),
+        lookups: std::sync::Mutex::new(Vec::new()),
+    });
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::once(async {
+        Ok(Bytes::from(vec![1; 5_000_001]))
+    }));
+    let wrong =
+        b2_sdk::types::Sha1Digest::from_hex("0000000000000000000000000000000000000000").unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            stream,
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .resume(true)
+                .whole_file_sha1(wrong),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+    assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[tokio::test]
+async fn plaintext_upload_preserves_caller_sse_c_key_id_metadata() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("plaintext-custom-sse-id");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from_static(b"abc"),
+            UploadOptions::default().file_info("sse_c_key_id", "caller-label"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.file_info.get("sse_c_key_id").map(String::as_str),
+        Some("caller-label")
+    );
+}
+#[tokio::test]
+async fn sse_c_key_without_id_rejects_caller_sse_c_key_id_metadata() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("ssec-no-key-id");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let before = sim.calls();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from_static(b"abc"),
+            UploadOptions::default()
+                .customer_key(b2_sdk::encryption::SseCustomerKey::new([7; 32]))
+                .file_info("sse_c_key_id", "caller-label"),
+        )
+        .await;
+    assert!(matches!(result, Err(ref e) if e.kind() == b2_sdk::ErrorKind::InvalidConfig));
+    assert_eq!(sim.calls(), before);
+}
+
+#[tokio::test]
+async fn resume_checks_plain_sse_c_key_id_metadata_as_custom_info() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-plain-id-info");
+    let id = seed_unfinished_part(&sim, &bucket).await;
+    let mut transport = existing_fixture(sim.clone(), id);
+    transport.file_info = serde_json::json!({"sse_c_key_id":"original"});
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(transport))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let mut source = vec![1; 5_000_000];
+    source.push(3);
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(source),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .resume(true)
+                .file_info("sse_c_key_id", "different"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert!(error.to_string().contains("file info"));
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[test]
+fn key_id_rejects_raw_ascii_key_material() {
+    let raw = "A".repeat(32);
+    for id in [raw.clone(), format!("label-{raw}")] {
+        let id = b2_sdk::encryption::KeyId::new(id).unwrap();
+        assert!(
+            b2_sdk::encryption::SseCustomerKey::new([b'A'; 32])
+                .with_key_id(id)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn key_id_rejects_embedded_key_encodings() {
+    let id = b2_sdk::encryption::KeyId::new("label-BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")
+        .unwrap();
+    assert!(
+        b2_sdk::encryption::SseCustomerKey::new([7; 32])
+            .with_key_id(id)
+            .is_err()
+    );
+}
