@@ -3,7 +3,7 @@
 //! A token is a bearer credential: if the SDK ever sends it to a host it does not control, the token
 //! leaks. So every URL taken from configuration or an authorize response (`apiUrl`, `downloadUrl`,
 //! and later `uploadUrl`) is checked to be `https` on port 443, with a host that is
-//! `api.backblazeb2.com` or ends in `.backblazeb2.com`, and with no userinfo. This is stricter than
+//! `backblazeb2.com` or `backblaze.com`, or a subdomain of either, and with no userinfo. This is stricter than
 //! blazer (scheme-only) by design. A [`HostPolicy::Danger`] relaxes it for the in-crate simulator,
 //! whose URLs are `http://b2sim.invalid`.
 
@@ -13,16 +13,14 @@ use http::Uri;
 /// How strictly an adopted endpoint URL is validated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostPolicy {
-    /// Production: `https`, port 443, `*.backblazeb2.com`, no userinfo, no redirects.
+    /// Production: `https`, port 443, Backblaze-owned domains, no userinfo, no redirects.
     Strict,
     /// Simulator only: also permits `http` and non-443 ports and any host.
     Danger,
 }
 
-/// The apex host adopted endpoints must match exactly.
-const APEX: &str = "api.backblazeb2.com";
-/// The suffix (with leading dot) adopted endpoints may end with.
-const SUFFIX: &str = ".backblazeb2.com";
+/// Backblaze-owned domains adopted endpoints may use, including their subdomains.
+const TRUSTED_DOMAINS: &[&str] = &["backblazeb2.com", "backblaze.com"];
 
 /// Validates `url` against `policy`, returning the parsed [`Uri`] on success.
 ///
@@ -59,17 +57,23 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
             )));
         }
     }
-    if let Some(port) = uri.port_u16()
-        && port != 443
-    {
+    let normalized_host = host.to_ascii_lowercase();
+    if !TRUSTED_DOMAINS.iter().any(|domain| {
+        normalized_host == *domain
+            || normalized_host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    }) {
         return Err(Error::invalid_url_host(format!(
-            "port must be 443, got {port}"
+            "host {host} is not a Backblaze endpoint"
         )));
     }
-    if host != APEX && !host.ends_with(SUFFIX) {
-        return Err(Error::invalid_url_host(format!(
-            "host {host} is not a backblazeb2.com endpoint"
-        )));
+    // Inspect the raw authority: `port_u16()` returns None for malformed or out-of-range
+    // explicit ports, which must not be mistaken for an absent port.
+    if let Some((_, port)) = authority.as_str().rsplit_once(':')
+        && (!port.bytes().all(|byte| byte.is_ascii_digit()) || port.parse::<u16>() != Ok(443))
+    {
+        return Err(Error::invalid_url_host("port must be 443"));
     }
     Ok(uri)
 }
@@ -84,6 +88,51 @@ mod tests {
         assert!(validate("https://f000.backblazeb2.com/file/x", HostPolicy::Strict).is_ok());
         assert!(validate("https://api.backblazeb2.com", HostPolicy::Strict).is_ok());
         assert!(validate("https://api000.backblazeb2.com:443", HostPolicy::Strict).is_ok());
+    }
+
+    #[test]
+    fn resolved_backblaze_domains_accept_trusted_hosts_and_reject_lookalikes() {
+        for trusted in [
+            "https://backblazeb2.com/path",
+            "https://f000.backblazeb2.com/path",
+            "https://backblaze.com/path",
+            "https://pod-000-1000-00.backblaze.com/path",
+            "https://pod-000-1000-00.backblaze.com:443/path",
+        ] {
+            assert!(
+                validate(trusted, HostPolicy::Strict).is_ok(),
+                "expected trusted host: {trusted}"
+            );
+        }
+        for untrusted in [
+            "http://pod-000-1000-00.backblaze.com/path",
+            "https://user:secret@pod-000-1000-00.backblaze.com/path",
+            "https://pod.backblaze.com.evil.com/path",
+            "https://notbackblaze.com/path",
+            "https://backblazeb2.com.evil.com/path",
+            "https://pod-000-1000-00.backblaze.com:8443/path",
+            "https://pod-000-1000-00.backblaze.com:65536/path",
+            "https://pod-000-1000-00.backblaze.com:notaport/path",
+        ] {
+            assert!(
+                validate(untrusted, HostPolicy::Strict).is_err(),
+                "expected rejection: {untrusted}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_host_rejects_invalid_explicit_ports() {
+        for url in [
+            "https://api.backblazeb2.com:65536/path",
+            "https://api.backblazeb2.com:notaport/path",
+            "https://api.backblazeb2.com:+443/path",
+        ] {
+            assert!(
+                validate(url, HostPolicy::Strict).is_err(),
+                "expected rejection: {url}"
+            );
+        }
     }
 
     #[test]

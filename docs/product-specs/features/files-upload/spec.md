@@ -120,6 +120,8 @@ core-types codec; the size check runs before the first request. Above the thresh
 
 ## Open questions from the intent
 
+- Upload endpoint host policy: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D1.
+
 - Body type: resolved, `UploadBody` trait with a `replayable()` accessor (R7, Design). Blazer silent on the type.
 - Buffering non-replayable streams: resolved, no; one attempt and a non-retryable error (R7). Unknown-length
   streams are buffered by `large-unbound-incremental`, as blazer buffers them.

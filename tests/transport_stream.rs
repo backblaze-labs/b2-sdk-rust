@@ -101,3 +101,38 @@ async fn content_encodings_are_not_decoded_when_reqwest_features_are_unified() {
         server.join().unwrap();
     }
 }
+
+#[tokio::test]
+async fn redirect_response_is_returned_without_forwarding_credentials() {
+    let source = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source_addr = source.local_addr().unwrap();
+    let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+    destination.set_nonblocking(true).unwrap();
+    let destination_addr = destination.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = source.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut input = [0; 4096];
+        let length = socket.read(&mut input).unwrap();
+        let request = String::from_utf8_lossy(&input[..length]).to_ascii_lowercase();
+        assert!(request.contains("authorization: demo-token"));
+        write!(socket, "HTTP/1.1 302 Found\r\nLocation: http://{destination_addr}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    let request = Request::get(format!("http://{source_addr}/source"))
+        .header("authorization", "demo-token")
+        .body(Bytes::new())
+        .unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(3), transport.execute(request))
+        .await
+        .expect("redirect must not be followed")
+        .unwrap();
+    assert_eq!(response.status(), 302);
+    server.join().unwrap();
+    assert_eq!(
+        destination.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
