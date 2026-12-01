@@ -122,7 +122,7 @@ pub struct DownloadMetadata {
     pub file_id: Option<FileId>,
     /// Response content type when supplied.
     pub content_type: Option<String>,
-    /// Full-file checksum reported directly by the service, if present.
+    /// Full-file checksum reported by the service, if present. The `unverified:` prefix is removed and hexadecimal digits are lowercased.
     pub content_sha1: Option<String>,
     /// Percent-decoded custom file metadata.
     pub file_info: std::collections::BTreeMap<String, String>,

@@ -216,6 +216,7 @@ async fn range_validation_rejects_bad_replies() {
         status: u16,
         length: Option<&'static str>,
         range: Option<&'static str>,
+        calls: Mutex<usize>,
     }
     impl HttpTransport for Reply {
         fn execute(
@@ -227,6 +228,7 @@ async fn range_validation_rejects_bad_replies() {
                     "fixtures/v4/authorize_account_master.json"
                 )))
             } else {
+                *self.calls.lock().unwrap() += 1;
                 let mut builder = Response::builder().status(self.status);
                 if let Some(v) = self.length {
                     builder = builder.header("content-length", v);
@@ -271,8 +273,9 @@ async fn range_validation_rejects_bad_replies() {
             status,
             length: content_length,
             range: content_range,
+            calls: Mutex::new(0),
         });
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
             .await
             .unwrap();
         let result = client
@@ -288,6 +291,7 @@ async fn range_validation_rejects_bad_replies() {
             Err(e) => e,
         };
         assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+        assert_eq!(*mock.calls.lock().unwrap(), 1);
         if content_range == Some("bytes 2-4/1") {
             assert!(error.to_string().contains("invalid Content-Range bounds"));
         }
@@ -385,6 +389,13 @@ async fn checksum_verification_full_partial_and_large() {
             DownloadOptions::default(),
             false,
         ),
+        (
+            false,
+            "unverified:A9993E364706816ABA3E25717850C26C9CD0D89D",
+            None,
+            DownloadOptions::default(),
+            false,
+        ),
     ];
     for (range, digest, large, options, mismatch) in cases {
         let client = Client::new(
@@ -406,7 +417,10 @@ async fn checksum_verification_full_partial_and_large() {
         if digest.starts_with("unverified:") {
             assert_eq!(
                 reader.metadata().content_sha1.as_deref(),
-                digest.strip_prefix("unverified:")
+                digest
+                    .strip_prefix("unverified:")
+                    .map(|value| value.to_ascii_lowercase())
+                    .as_deref()
             );
         }
         assert_eq!(
@@ -1305,13 +1319,10 @@ async fn resume_rejects_changed_total_before_yielding_bytes() {
             Box::pin(async move { Ok(response) })
         }
     }
-    let client = Client::new(
-        "id",
-        "secret",
-        ClientOptions::new().transport(Arc::new(Changed::default())),
-    )
-    .await
-    .unwrap();
+    let mock = Arc::new(Changed::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
     let mut reader = client
         .files()
         .download_content(
@@ -1333,6 +1344,7 @@ async fn resume_rejects_changed_total_before_yielding_bytes() {
             .is::<b2_sdk::files::download::InvalidRangeResponse>()
     );
     assert!(reader.next().await.is_none());
+    assert_eq!(*mock.0.lock().unwrap(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1775,4 +1787,12 @@ async fn download_401_refresh_is_bounded_and_selective() {
         assert_eq!(*mock.auth.lock().unwrap(), expected_auth);
         assert_eq!(*mock.calls.lock().unwrap(), expected_calls);
     }
+}
+
+#[test]
+fn download_checksum_metadata_docs_describe_normalization() {
+    let docs = include_str!("../src/files/download.rs");
+    assert!(
+        docs.contains("The `unverified:` prefix is removed and hexadecimal digits are lowercased")
+    );
 }
