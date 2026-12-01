@@ -652,3 +652,30 @@ async fn sse_b2_secure_header_limit_has_inclusive_boundary() {
         }
     }
 }
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn unknown_readback_cannot_become_a_bucket_write_or_send_a_request() {
+    use b2_sdk::transport::Simulator;
+    use b2_sdk::types::{DefaultServerSideEncryption, Encryption};
+    use b2_sdk::{Client, ClientOptions};
+    use std::sync::Arc;
+    let sim = Simulator::new();
+    let _client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let before = sim.calls();
+    let wire = serde_json::json!({"mode":"SSE-B2", "algorithm":"AES512"});
+    let readback: Encryption = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&readback).unwrap(), wire);
+    assert!(matches!(DefaultServerSideEncryption::try_from(readback),
+        Err(ref error) if error.kind() == b2_sdk::ErrorKind::InvalidConfig));
+    assert_eq!(sim.calls(), before);
+}
