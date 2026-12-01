@@ -421,6 +421,8 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         "b2_finish_large_file" => finish_large_file(st, req),
         "b2_cancel_large_file" => cancel_large_file(st, req),
         "b2_hide_file" => hide_file(st, req),
+        "b2_copy_file" => copy_file(st, req),
+        "b2_copy_part" => copy_part(st, req),
         "b2_download_file_by_name" => download_by_name(st, req),
         "b2_download_file_by_id" => download_by_id(st, req),
         "b2_list_file_names" => list_files(st, req, false),
@@ -1030,6 +1032,260 @@ fn query_param(req: &Request<Bytes>, key: &str) -> Option<String> {
         .filter_map(|p| p.split_once('='))
         .find(|(k, _)| *k == key)
         .and_then(|(_, v)| codec::decode_info(v).ok())
+}
+
+fn validate_copy_part_size(size: u64) -> Result<(), Reply> {
+    if size == 0 {
+        return Err(bad_request("copy part must not be empty"));
+    }
+    if size > 5_000_000_000 {
+        return Err(err(400, "source_too_large", "copied part exceeds 5 GB"));
+    }
+    Ok(())
+}
+
+fn validate_copy_file_size(size: u64) -> Result<(), Reply> {
+    if size >= 5_000_000_000 {
+        return Err(err(
+            400,
+            "source_too_large",
+            "copied file must be smaller than 5 GB",
+        ));
+    }
+    Ok(())
+}
+
+fn copy_source(st: &State, body: &Value) -> Result<StoredFile, Reply> {
+    let id = field(body, "sourceFileId")?;
+    let source = st
+        .find_file(id)
+        .filter(|file| file.version.action != FileAction::Hide)
+        .ok_or_else(|| err(404, "not_found", "source file not found"))?;
+    let supplied = body.get("sourceServerSideEncryption");
+    if let Some(value) = supplied
+        && value.get("mode").and_then(Value::as_str) != Some("SSE-C")
+    {
+        return Err(bad_request("invalid source encryption mode"));
+    }
+    let fingerprint = if let Some(value) = supplied {
+        Some(
+            customer_fingerprint(
+                value.get("algorithm").and_then(Value::as_str),
+                value.get("customerKey").and_then(Value::as_str),
+                value.get("customerKeyMd5").and_then(Value::as_str),
+            )?
+            .ok_or_else(|| bad_request("missing customer encryption key"))?,
+        )
+    } else {
+        None
+    };
+    match (&source.customer_key_fingerprint, &fingerprint) {
+        (Some(expected), Some(actual))
+            if expected.0.expose_secret() == actual.0.expose_secret() => {}
+        (None, None) => (),
+        (Some(_), _) => {
+            return Err(err(
+                403,
+                "access_denied",
+                "customer encryption key does not match",
+            ));
+        }
+        (None, Some(_)) => return Err(bad_request("source does not use customer encryption")),
+    }
+    Ok(source.clone())
+}
+
+fn copy_bytes(source: &StoredFile, body: &Value) -> Result<Bytes, Reply> {
+    match body.get("range") {
+        None => Ok(source.data.clone()),
+        Some(value) => {
+            let range = value
+                .as_str()
+                .ok_or_else(|| bad_request("range must be a string"))?;
+            let (start, end) = parse_range(range, source.data.len())
+                .ok_or_else(|| err(416, "range_not_satisfiable", "range is not satisfiable"))?;
+            Ok(source.data.slice(start..=end))
+        }
+    }
+}
+
+fn copy_file(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    let source = copy_source(st, &body)?;
+    let bucket_id = match body.get("destinationBucketId") {
+        None | Some(Value::Null) => source.version.bucket_id.as_str(),
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| bad_request("destinationBucketId must be a string"))?,
+    };
+    let bucket_index = st
+        .bucket_by_id(bucket_id)
+        .ok_or_else(|| err(400, "bad_bucket_id", "bucket does not exist"))?;
+    let name = field(&body, "fileName")?;
+    if name.is_empty() || name.len() > codec::MAX_FILE_NAME_BYTES {
+        return Err(bad_request("invalid fileName"));
+    }
+    let data = copy_bytes(&source, &body)?;
+    validate_copy_file_size(data.len() as u64)?;
+    let directive = match body.get("metadataDirective") {
+        None | Some(Value::Null) => "COPY",
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| bad_request("metadataDirective must be a string"))?,
+    };
+    let (content_type, file_info) = match directive {
+        "COPY" if body.get("contentType").is_none() && body.get("fileInfo").is_none() => (
+            source.version.content_type.clone(),
+            source.version.file_info.clone(),
+        ),
+        "REPLACE" => {
+            let content_type = field(&body, "contentType")?;
+            if content_type.is_empty() {
+                return Err(bad_request("contentType must not be empty"));
+            }
+            let info = match body.get("fileInfo") {
+                Some(info) => serde_json::from_value(info.clone())
+                    .map_err(|_| bad_request("fileInfo must map strings to strings"))?,
+                None => BTreeMap::new(),
+            };
+            (content_type.to_string(), info)
+        }
+        _ => return Err(bad_request("invalid metadata directive")),
+    };
+    let (encryption, fingerprint) = match body.get("destinationServerSideEncryption") {
+        None => (
+            st.buckets[bucket_index]
+                .default_server_side_encryption
+                .clone(),
+            None,
+        ),
+        Some(value) => match (
+            value.get("mode").and_then(Value::as_str),
+            value.get("algorithm").and_then(Value::as_str),
+        ) {
+            (Some("SSE-B2"), Some("AES256")) => {
+                (Some(Encryption::SseB2(EncryptionAlgorithm::Aes256)), None)
+            }
+            (Some("SSE-C"), Some("AES256")) => {
+                let fingerprint = customer_fingerprint(
+                    Some("AES256"),
+                    value.get("customerKey").and_then(Value::as_str),
+                    value.get("customerKeyMd5").and_then(Value::as_str),
+                )?;
+                if fingerprint.is_none() {
+                    return Err(bad_request("missing customer encryption key"));
+                }
+                (
+                    Some(Encryption::SseC(EncryptionAlgorithm::Aes256)),
+                    fingerprint,
+                )
+            }
+            _ => return Err(bad_request("invalid destination encryption")),
+        },
+    };
+    let secure = encryption.is_some()
+        || body.get("fileRetention").is_some()
+        || body.get("legalHold").is_some();
+    let mut metadata_bytes = "X-Bz-File-Name".len()
+        + codec::encode_file_name(name)
+            .map_err(|_| bad_request("invalid fileName"))?
+            .len();
+    if !secure {
+        metadata_bytes += 4;
+    }
+    if file_info.len() > 10 {
+        return Err(bad_request("too many file information entries"));
+    }
+    for (key, value) in &file_info {
+        if key.is_empty() {
+            return Err(bad_request("empty file information name"));
+        }
+        metadata_bytes = metadata_bytes.saturating_add(
+            "x-bz-info-".len()
+                + codec::encode_info(key).len()
+                + codec::encode_info(value).len()
+                + if secure { 0 } else { 4 },
+        );
+    }
+    if metadata_bytes > if secure { 2048 } else { 7000 } {
+        return Err(bad_request("file information too large"));
+    }
+    let bucket_id = bucket_id.to_owned();
+    let seq = st.bump();
+    let version = FileVersion {
+        account_id: AccountId::new(ACCOUNT_ID).unwrap(),
+        action: FileAction::Copy,
+        bucket_id: BucketId::new(bucket_id.clone()).unwrap(),
+        content_length: data.len() as u64,
+        content_md5: None,
+        content_sha1: ContentSha1::Digest(Sha1Digest(Sha1::digest(&data).into())),
+        content_type,
+        file_id: new_file_id(&bucket_id, seq),
+        file_info,
+        file_name: name.into(),
+        server_side_encryption: encryption.map(Box::new),
+        file_retention: None,
+        legal_hold: None,
+        upload_timestamp: timestamp(seq),
+    };
+    st.files.entry(bucket_id).or_default().push(StoredFile {
+        customer_key_fingerprint: fingerprint,
+        version: version.clone(),
+        data,
+        seq,
+    });
+    ok_json(&version)
+}
+
+fn copy_part(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    let source = copy_source(st, &body)?;
+    let large_id = field(&body, "largeFileId")?;
+    let part = body
+        .get("partNumber")
+        .and_then(Value::as_u64)
+        .filter(|n| (1..=MAX_PARTS as u64).contains(n))
+        .ok_or_else(|| bad_request("invalid partNumber"))? as u32;
+    let data = copy_bytes(&source, &body)?;
+    validate_copy_part_size(data.len() as u64)?;
+    let expected = large_mut(st, large_id)?.customer_key_fingerprint.clone();
+    let supplied = if let Some(value) = body.get("destinationServerSideEncryption") {
+        if value.get("mode").and_then(Value::as_str) != Some("SSE-C") {
+            return Err(bad_request("invalid destination encryption mode"));
+        }
+        Some(
+            customer_fingerprint(
+                value.get("algorithm").and_then(Value::as_str),
+                value.get("customerKey").and_then(Value::as_str),
+                value.get("customerKeyMd5").and_then(Value::as_str),
+            )?
+            .ok_or_else(|| bad_request("missing customer encryption key"))?,
+        )
+    } else {
+        None
+    };
+    match (&expected, &supplied) {
+        (Some(expected), Some(actual))
+            if expected.0.expose_secret() == actual.0.expose_secret() => {}
+        (None, None) => (),
+        (Some(_), _) => {
+            return Err(err(
+                403,
+                "access_denied",
+                "destination customer key does not match",
+            ));
+        }
+        (None, Some(_)) => return Err(bad_request("destination does not use customer encryption")),
+    }
+    let sha = hex_sha1(&data);
+    let length = data.len();
+    let seq = st.bump();
+    large_mut(st, large_id)?
+        .parts
+        .insert(part, (data, sha.clone()));
+    ok_json(
+        &json!({"fileId": large_id, "partNumber": part, "contentLength": length, "contentSha1": sha, "uploadTimestamp": timestamp(seq)}),
+    )
 }
 
 fn hide_marker_value(version: &FileVersion) -> Value {

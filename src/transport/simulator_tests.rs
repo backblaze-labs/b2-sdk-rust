@@ -488,8 +488,6 @@ async fn unsupported_endpoint_returns_501_and_is_recorded() {
     let ops = [
         "b2_list_unfinished_large_files",
         "b2_list_parts",
-        "b2_copy_file",
-        "b2_copy_part",
         "b2_get_download_authorization",
         "b2_set_bucket_notification_rules",
         "b2_get_bucket_notification_rules",
@@ -963,4 +961,249 @@ async fn hide_missing_file_does_not_create_a_marker() {
     assert_eq!(code(&too_long), "bad_request");
     let versions = api(&sim, "b2_list_file_versions", json!({"bucketId": bucket})).await;
     assert!(json_of(&versions)["files"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn simulator_copy_file_preserves_or_replaces_metadata_and_validates_ranges() {
+    let sim = Simulator::new();
+    let source_bucket = sim.seed("copy-source");
+    let target_bucket = sim.seed("copy-target");
+    let upload = upload_with(
+        &sim,
+        &source_bucket,
+        "source",
+        b"abcdef",
+        &hex_sha1(b"abcdef"),
+        &[("x-bz-info-color", "red")],
+    )
+    .await;
+    let source = json_of(&upload)["fileId"].as_str().unwrap().to_string();
+    let copied = api(&sim, "b2_copy_file", json!({"sourceFileId": source, "destinationBucketId": target_bucket, "fileName":"copied", "metadataDirective":"COPY", "range":"bytes=1-3"})).await;
+    assert_eq!(copied.status(), 200);
+    let value = json_of(&copied);
+    assert_eq!(value["contentLength"], 3);
+    assert_eq!(value["fileInfo"]["color"], "red");
+    assert_eq!(
+        download(&sim, "copy-target", "copied", "GET", None)
+            .await
+            .body()
+            .as_ref(),
+        b"bcd"
+    );
+    let replacement = api(&sim, "b2_copy_file", json!({"sourceFileId": source, "destinationBucketId": target_bucket, "fileName":"replacement", "metadataDirective":"REPLACE", "contentType":"application/json", "fileInfo":{"new":"yes"}})).await;
+    assert_eq!(replacement.status(), 200);
+    let value = json_of(&replacement);
+    assert_eq!(value["contentType"], "application/json");
+    assert_eq!(value["fileInfo"], json!({"new":"yes"}));
+    let oversize = api(&sim, "b2_copy_file", json!({"sourceFileId":source,"destinationBucketId":target_bucket,"fileName":"oversize","metadataDirective":"REPLACE","contentType":"text/plain","fileInfo":{"large":"x".repeat(7001)}})).await;
+    assert_eq!(oversize.status(), 400);
+    assert_eq!(
+        download(&sim, "copy-target", "oversize", "GET", None)
+            .await
+            .status(),
+        404
+    );
+    let invalid = api(&sim, "b2_copy_file", json!({"sourceFileId": source, "destinationBucketId": target_bucket, "fileName":"must-not-exist", "range":"bytes=8-9"})).await;
+    assert_eq!(invalid.status(), 416);
+    assert_eq!(code(&invalid), "range_not_satisfiable");
+    assert_eq!(
+        download(&sim, "copy-target", "must-not-exist", "GET", None)
+            .await
+            .status(),
+        404
+    );
+    assert_eq!(
+        download(&sim, "copy-source", "source", "GET", None)
+            .await
+            .body()
+            .as_ref(),
+        b"abcdef"
+    );
+}
+
+#[tokio::test]
+async fn simulator_copy_parts_finish_with_ordered_copied_bytes() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("copy-parts");
+    let data = vec![b'x'; MIN_PART];
+    let upload = upload(&sim, &bucket, "source", &data).await;
+    let source = json_of(&upload)["fileId"].as_str().unwrap().to_string();
+    let started = api(&sim, "b2_start_large_file", json!({"bucketId": bucket, "fileName":"combined", "contentType":"text/plain", "fileInfo":{}})).await;
+    let large = json_of(&started)["fileId"].as_str().unwrap().to_string();
+    let first = api(
+        &sim,
+        "b2_copy_part",
+        json!({"sourceFileId": source, "largeFileId": large, "partNumber":1}),
+    )
+    .await;
+    assert_eq!(first.status(), 200);
+    assert_eq!(json_of(&first)["contentLength"], MIN_PART);
+    let last = api(
+        &sim,
+        "b2_copy_part",
+        json!({"sourceFileId": source, "largeFileId": large, "partNumber":2, "range":"bytes=0-2"}),
+    )
+    .await;
+    assert_eq!(last.status(), 200);
+    assert_eq!(json_of(&last)["contentLength"], 3);
+    let finish = api(
+        &sim,
+        "b2_finish_large_file",
+        json!({"fileId": large, "partSha1Array":[hex_sha1(&data),hex_sha1(b"xxx")]}),
+    )
+    .await;
+    assert_eq!(finish.status(), 200);
+    let downloaded = download(&sim, "copy-parts", "combined", "GET", None).await;
+    assert_eq!(downloaded.body().len(), MIN_PART + 3);
+    assert!(downloaded.body().iter().all(|byte| *byte == b'x'));
+}
+
+#[tokio::test]
+async fn simulator_copy_rejects_missing_or_wrong_source_customer_key() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("copy-sse");
+    let raw_key = [7_u8; 32];
+    let key = STANDARD.encode(raw_key);
+    let md5 = STANDARD.encode(Md5::digest(raw_key));
+    let upload = upload_with(
+        &sim,
+        &bucket,
+        "secret",
+        b"data",
+        &hex_sha1(b"data"),
+        &[
+            ("x-bz-server-side-encryption-customer-algorithm", "AES256"),
+            ("x-bz-server-side-encryption-customer-key", &key),
+            ("x-bz-server-side-encryption-customer-key-md5", &md5),
+        ],
+    )
+    .await;
+    assert_eq!(upload.status(), 200);
+    let source = json_of(&upload)["fileId"].as_str().unwrap().to_string();
+    let missing = api(
+        &sim,
+        "b2_copy_file",
+        json!({"sourceFileId": source, "destinationBucketId": bucket, "fileName":"missing-key"}),
+    )
+    .await;
+    assert_eq!(missing.status(), 403);
+    let wrong_key = [8_u8; 32];
+    let wrong = api(&sim, "b2_copy_file", json!({"sourceFileId":source,"destinationBucketId":bucket,"fileName":"wrong-key","sourceServerSideEncryption":{"mode":"SSE-C","algorithm":"AES256","customerKey":STANDARD.encode(wrong_key),"customerKeyMd5":STANDARD.encode(Md5::digest(wrong_key))}})).await;
+    assert_eq!(wrong.status(), 403);
+    let correct = api(&sim, "b2_copy_file", json!({"sourceFileId":source,"destinationBucketId":bucket,"fileName":"correct-key","sourceServerSideEncryption":{"mode":"SSE-C","algorithm":"AES256","customerKey":key,"customerKeyMd5":md5}})).await;
+    assert_eq!(correct.status(), 200);
+    assert_eq!(
+        download(&sim, "copy-sse", "correct-key", "GET", None)
+            .await
+            .body()
+            .as_ref(),
+        b"data"
+    );
+}
+
+#[tokio::test]
+async fn simulator_copy_part_requires_matching_destination_customer_key() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("copy-part-sse");
+    let upload = upload(&sim, &bucket, "source", b"abc").await;
+    let source = json_of(&upload)["fileId"].as_str().unwrap().to_string();
+    let raw_key = [9_u8; 32];
+    let key = STANDARD.encode(raw_key);
+    let md5 = STANDARD.encode(Md5::digest(raw_key));
+    let encryption =
+        json!({"mode":"SSE-C","algorithm":"AES256","customerKey":key,"customerKeyMd5":md5});
+    let started = api(&sim, "b2_start_large_file", json!({"bucketId":bucket,"fileName":"encrypted","contentType":"text/plain","fileInfo":{},"serverSideEncryption":encryption})).await;
+    assert_eq!(started.status(), 200);
+    let large = json_of(&started)["fileId"].as_str().unwrap().to_string();
+    let missing = api(
+        &sim,
+        "b2_copy_part",
+        json!({"sourceFileId":source,"largeFileId":large,"partNumber":1}),
+    )
+    .await;
+    assert_eq!(missing.status(), 403);
+    assert!(sim.lock().large[&large].parts.is_empty());
+    let wrong_raw = [10_u8; 32];
+    let wrong = api(&sim, "b2_copy_part", json!({"sourceFileId":source,"largeFileId":large,"partNumber":1,"destinationServerSideEncryption":{"mode":"SSE-C","algorithm":"AES256","customerKey":STANDARD.encode(wrong_raw),"customerKeyMd5":STANDARD.encode(Md5::digest(wrong_raw))}})).await;
+    assert_eq!(wrong.status(), 403);
+    assert!(sim.lock().large[&large].parts.is_empty());
+    let correct = api(&sim, "b2_copy_part", json!({"sourceFileId":source,"largeFileId":large,"partNumber":1,"destinationServerSideEncryption":encryption})).await;
+    assert_eq!(correct.status(), 200);
+    assert_eq!(json_of(&correct)["contentSha1"], hex_sha1(b"abc"));
+}
+
+#[tokio::test]
+async fn simulator_copy_rejects_malformed_destination_without_creating_a_version() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("copy-invalid-destination");
+    let source = upload(&sim, &bucket, "source", b"abc").await;
+    let id = json_of(&source)["fileId"].as_str().unwrap().to_string();
+    let response = api(
+        &sim,
+        "b2_copy_file",
+        json!({"sourceFileId":id,"destinationBucketId":7,"fileName":"bad"}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "bad_request");
+    let bad_directive = api(&sim, "b2_copy_file", json!({"sourceFileId":id,"destinationBucketId":bucket,"fileName":"bad-directive","metadataDirective":7})).await;
+    assert_eq!(bad_directive.status(), 400);
+    assert_eq!(code(&bad_directive), "bad_request");
+    let versions = api(&sim, "b2_list_file_versions", json!({"bucketId":bucket})).await;
+    assert_eq!(json_of(&versions)["files"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn simulator_copy_file_rejects_five_gigabytes_and_larger() {
+    assert!(validate_copy_file_size(4_999_999_999).is_ok());
+    let error = validate_copy_file_size(5_000_000_000).unwrap_err();
+    assert_eq!(error.status(), 400);
+    assert_eq!(code(&error), "source_too_large");
+    assert_eq!(
+        code(&validate_copy_file_size(u64::MAX).unwrap_err()),
+        "source_too_large"
+    );
+}
+
+#[tokio::test]
+async fn simulator_copy_rejects_incomplete_customer_key_without_creating_version() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("copy-incomplete-sse");
+    let upload = upload(&sim, &bucket, "source", b"abc").await;
+    let source = json_of(&upload)["fileId"].as_str().unwrap().to_string();
+    let response = api(&sim, "b2_copy_file", json!({"sourceFileId":source,"destinationBucketId":bucket,"fileName":"bad","sourceServerSideEncryption":{"mode":"SSE-C"}})).await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "bad_request");
+    let versions = api(&sim, "b2_list_file_versions", json!({"bucketId":bucket})).await;
+    assert_eq!(json_of(&versions)["files"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn simulator_copy_part_rejects_incomplete_destination_encryption() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("copy-part-incomplete");
+    let upload = upload(&sim, &bucket, "source", b"abc").await;
+    let source = json_of(&upload)["fileId"].as_str().unwrap().to_string();
+    let started = api(
+        &sim,
+        "b2_start_large_file",
+        json!({"bucketId":bucket,"fileName":"target","contentType":"text/plain","fileInfo":{}}),
+    )
+    .await;
+    let large = json_of(&started)["fileId"].as_str().unwrap().to_string();
+    let response = api(&sim, "b2_copy_part", json!({"sourceFileId":source,"largeFileId":large,"partNumber":1,"destinationServerSideEncryption":{"mode":"SSE-C"}})).await;
+    assert_eq!(response.status(), 400);
+    assert!(sim.lock().large[&large].parts.is_empty());
+}
+
+#[test]
+fn simulator_copy_part_rejects_zero_or_more_than_five_gigabytes() {
+    assert!(validate_copy_part_size(1).is_ok());
+    assert!(validate_copy_part_size(5_000_000_000).is_ok());
+    let empty = validate_copy_part_size(0).unwrap_err();
+    assert_eq!(empty.status(), 400);
+    assert_eq!(code(&empty), "bad_request");
+    let oversize = validate_copy_part_size(5_000_000_001).unwrap_err();
+    assert_eq!(oversize.status(), 400);
+    assert_eq!(code(&oversize), "source_too_large");
 }
