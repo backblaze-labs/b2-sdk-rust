@@ -44,16 +44,16 @@ class ReleaseTags(unittest.TestCase):
         if on_main:
             self.git("update-ref", "refs/remotes/origin/main", "HEAD")
 
-    def sign(self, tag="v0.1.0"):
+    def tag(self, tag="v0.1.0"):
         self.git("tag", "-a", tag, "-m", tag)
 
     def test_unsigned_annotated_tag_returns_exact_commit_and_version(self):
-        self.sign()
+        self.tag()
         result = verify_release_tag(self.repo, "v0.1.0", self.git("rev-parse", "v0.1.0"))
         self.assertEqual(result, {"commit": self.git("rev-parse", "HEAD"), "version": "0.1.0"})
 
     def test_pushed_annotated_tag_accepts_event_commit_and_emits_outputs(self):
-        self.sign()
+        self.tag()
         remote_work = tempfile.TemporaryDirectory(prefix="release-test-remote-")
         self.addCleanup(remote_work.cleanup)
         remote = Path(remote_work.name) / "remote.git"
@@ -83,23 +83,23 @@ class ReleaseTags(unittest.TestCase):
             verify_release_tag(self.repo, "v0.1.0")
 
     def test_rejects_unresolvable_push_event_revision(self):
-        self.sign()
+        self.tag()
         with self.assertRaisesRegex(ReleaseTagError, "Cannot resolve the push event's release revision"):
             verify_release_tag(self.repo, "v0.1.0", "0" * 40)
 
     def test_rejects_replacement_tag_object_even_when_the_commit_matches(self):
-        self.sign()
+        self.tag()
         original = self.git("rev-parse", "refs/tags/v0.1.0")
         self.git("tag", "-f", "-a", "v0.1.0", "-m", "replacement message")
         with self.assertRaisesRegex(ReleaseTagError, "event"):
             verify_release_tag(self.repo, "v0.1.0", original)
 
     def test_rejects_push_event_naming_a_different_commit(self):
-        # The tag signs the first commit; the push event names a *different*,
+        # The tag points at the first commit; the push event names a *different*,
         # fully resolvable commit. This pins the `event_commit != commit` half
         # of the guard: a tag moved onto another commit (event still naming the
         # old one) must be refused, not silently accepted.
-        self.sign()
+        self.tag()
         tagged_commit = self.git("rev-parse", "refs/tags/v0.1.0^{commit}")
         (self.repo / "later.txt").write_text("a second commit advances main\n")
         self.commit()
@@ -109,7 +109,7 @@ class ReleaseTags(unittest.TestCase):
             verify_release_tag(self.repo, "v0.1.0", other_commit)
 
     def test_rejects_tag_aliased_under_another_name(self):
-        self.sign()
+        self.tag()
         self.git("update-ref", "refs/tags/v0.2.0", "refs/tags/v0.1.0")
         with self.assertRaisesRegex(ReleaseTagError, "name"):
             verify_release_tag(self.repo, "v0.2.0")
@@ -118,12 +118,12 @@ class ReleaseTags(unittest.TestCase):
         self.git("checkout", "-b", "unreviewed")
         (self.repo / "unreviewed.txt").write_text("not merged")
         self.commit(on_main=False)
-        self.sign()
+        self.tag()
         with self.assertRaisesRegex(ReleaseTagError, "main"):
             verify_release_tag(self.repo, "v0.1.0")
 
     def test_rejects_tag_manifest_version_mismatch(self):
-        self.sign("v0.2.0")
+        self.tag("v0.2.0")
         with self.assertRaisesRegex(ReleaseTagError, "version"):
             verify_release_tag(self.repo, "v0.2.0")
 
@@ -133,14 +133,14 @@ class ReleaseTags(unittest.TestCase):
                 self.manifest(version)
                 (self.repo / f".changes/v{version}.md").write_text(f"## [{version}]\n")
                 self.commit()
-                self.sign(f"v{version}")
+                self.tag(f"v{version}")
                 with self.assertRaisesRegex(ReleaseTagError, "placeholder"):
                     verify_release_tag(self.repo, f"v{version}")
 
     def test_rejects_missing_release_notes(self):
         (self.repo / ".changes/v0.1.0.md").unlink()
         self.commit()
-        self.sign()
+        self.tag()
         with self.assertRaisesRegex(ReleaseTagError, "release notes"):
             verify_release_tag(self.repo, "v0.1.0")
 
@@ -148,11 +148,11 @@ class ReleaseTags(unittest.TestCase):
         self.manifest("0.1.0-rc.1")
         (self.repo / ".changes/v0.1.0-rc.1.md").write_text("## [0.1.0-rc.1]\n")
         self.commit()
-        self.sign("v0.1.0-rc.1")
+        self.tag("v0.1.0-rc.1")
         self.assertEqual(verify_release_tag(self.repo, "v0.1.0-rc.1")["version"], "0.1.0-rc.1")
 
     def test_older_tag_uses_its_manifest_after_main_advances(self):
-        self.sign()
+        self.tag()
         tagged_commit = self.git("rev-parse", "HEAD")
         self.manifest("0.2.0")
         self.commit()
@@ -165,14 +165,14 @@ class ReleaseTags(unittest.TestCase):
     def test_main_manifest_cannot_rescue_a_mismatched_tag(self):
         self.manifest("0.2.0")
         self.commit()
-        self.sign()
+        self.tag()
         self.manifest("0.1.0")
         self.commit()
         with self.assertRaisesRegex(ReleaseTagError, "version"):
             verify_release_tag(self.repo, "v0.1.0")
 
     def test_older_tag_keeps_notes_removed_from_main(self):
-        self.sign()
+        self.tag()
         (self.repo / ".changes/v0.1.0.md").unlink()
         self.commit()
         self.assertEqual(verify_release_tag(self.repo, "v0.1.0")["version"], "0.1.0")
@@ -181,7 +181,7 @@ class ReleaseTags(unittest.TestCase):
         notes = self.repo / ".changes/v0.1.0.md"
         notes.unlink()
         self.commit()
-        self.sign()
+        self.tag()
         notes.write_text("Notes added only after the tag\n")
         self.commit()
         with self.assertRaisesRegex(ReleaseTagError, "release notes"):
