@@ -150,7 +150,9 @@ impl SessionStore for InMemoryStore {
 /// On Windows mode bits do not enforce privacy; use a directory protected by an appropriate ACL.
 /// Corrupt or oversized data is `Invalid` and is treated as a cache miss by `Client::new`; I/O
 /// errors, including unsafe permissions, are returned. Concurrent processes use atomic replacement
-/// rather than cross-process locks, so the last complete write wins.
+/// rather than cross-process locks, so the last complete write wins. A keyed clear checks the
+/// cached key before removing it, but that check is not atomic with a concurrent process's write;
+/// avoid sharing one cache path between different application keys.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -287,8 +289,10 @@ impl SessionStore for FileStore {
         let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         // Check the stored key first; the file store uses last-writer-wins replacement across
         // processes, so this check and removal are not an atomic compare-and-delete.
-        if self.read_locked(id)?.is_none() {
-            return Ok(());
+        match self.read_locked(id) {
+            Ok(None) => return Ok(()),
+            Ok(Some(_)) | Err(SessionStoreError::Invalid(_)) => (),
+            Err(error) => return Err(error),
         }
         match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),

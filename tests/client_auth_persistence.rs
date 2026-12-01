@@ -626,3 +626,61 @@ fn session_store_breaking_change_has_migration_notice() {
         assert!(text.contains(expected), "missing {expected}");
     }
 }
+
+#[test]
+fn clearing_invalid_cache_removes_it_but_loose_file_is_error() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    let dir = private_tempdir();
+    let path = dir.path().join("session.json");
+    let store = FileStore::new(&path);
+    for bytes in [b"invalid json".to_vec(), vec![b'x'; (1 << 20) + 1]] {
+        store.save(&session()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        store.clear("synthetic-id").unwrap();
+        assert!(!path.exists());
+    }
+    #[cfg(unix)]
+    {
+        store.save(&session()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            store.clear("synthetic-id"),
+            Err(SessionStoreError::Io(_))
+        ));
+        assert!(path.exists());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+#[tokio::test]
+async fn refresh_recovers_when_real_file_store_becomes_corrupt() {
+    use b2_sdk::transport::ScriptedFailure;
+    let dir = private_tempdir();
+    let path = dir.path().join("session.json");
+    let store = Arc::new(FileStore::new(&path));
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_list_buckets",
+        1,
+        401,
+        "expired_auth_token",
+        "expired",
+    )]);
+    let client = Client::new(
+        "synthetic-id",
+        "synthetic-application-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(store.clone()),
+    )
+    .await
+    .unwrap();
+    std::fs::write(&path, b"invalid json").unwrap();
+    client
+        .send_api("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
+        .await
+        .unwrap();
+    assert_eq!(sim.calls().get("b2_authorize_account"), Some(&2));
+    assert!(store.load("synthetic-id").unwrap().is_some());
+}
