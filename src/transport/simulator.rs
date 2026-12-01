@@ -3,11 +3,11 @@
 //! Answers a subset of `/b2api/v4/` and v3 key creation from in-memory state. Not for production use.
 //!
 //! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
-//! capabilities, cryptographic encryption, Object Lock, replication, CORS, lifecycle and
-//! download-authorization signatures are stored or ignored, never enforced. SSE-B2 mode and
-//! algorithm metadata and customer-key checksums are validated and bucket defaults are inherited, but data
-//! is not encrypted. The simulator's own token is still required on
-//! every call after authorize. A passing simulator test says nothing about those behaviors.
+//! capabilities, cryptographic encryption, Object Lock, replication, CORS and lifecycle are
+//! stored or ignored, never enforced. SSE-B2 mode and algorithm metadata and customer-key
+//! checksums are validated and bucket defaults are inherited, but data is not encrypted.
+//! Synthetic download grants enforce bucket, prefix and expiry without real cryptographic signatures.
+//! The simulator's account token is required for other calls. Passing tests do not prove real B2 behavior.
 //!
 //! URLs it issues point at `http://b2sim.invalid`, so a real client needs the `danger_` host
 //! allowlist override from `foundation/transport-auth`.
@@ -159,11 +159,22 @@ fn require_customer_key(
     Ok(())
 }
 
+#[derive(Debug)]
+struct DownloadGrant {
+    bucket_id: String,
+    prefix: String,
+    disposition: Option<String>,
+    expires: std::time::Instant,
+}
+
 #[derive(Debug, Default)]
 struct State {
     next: u64,
     buckets: Vec<Bucket>,
     keys: BTreeMap<String, Value>,
+    download_grants: HashMap<String, DownloadGrant>,
+    #[cfg(test)]
+    test_now: Option<std::time::Instant>,
     files: HashMap<String, Vec<StoredFile>>,
     large: HashMap<String, LargeFile>,
     calls: BTreeMap<String, u64>,
@@ -171,6 +182,18 @@ struct State {
 }
 
 impl State {
+    fn now(&self) -> std::time::Instant {
+        #[cfg(test)]
+        if let Some(now) = self.test_now {
+            return now;
+        }
+        std::time::Instant::now()
+    }
+    #[cfg(test)]
+    fn set_now(&mut self, now: std::time::Instant) {
+        self.test_now = Some(now);
+    }
+
     fn bump(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -215,9 +238,15 @@ impl State {
 }
 
 /// The offline test transport. Cheap to clone; clones share state.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Simulator {
     state: Arc<Mutex<State>>,
+}
+
+impl std::fmt::Debug for Simulator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Simulator").finish_non_exhaustive()
+    }
 }
 
 impl Simulator {
@@ -403,7 +432,11 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         return authorize();
     }
     if header_str(req, "authorization") != Some(TOKEN) {
-        return Err(err(401, "bad_auth_token", "Authorization token is invalid"));
+        if op == "b2_download_file_by_name" {
+            validate_download_grant(st, req)?;
+        } else {
+            return Err(err(401, "bad_auth_token", "Authorization token is invalid"));
+        }
     }
     match op {
         "b2_create_key" => create_key(st, req),
@@ -413,6 +446,7 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         "b2_list_buckets" => list_buckets(st, req),
         "b2_update_bucket" => update_bucket(st, req),
         "b2_delete_bucket" => delete_bucket(st, req),
+        "b2_get_download_authorization" => get_download_authorization(st, req),
         "b2_get_upload_url" => get_upload_url(st, req),
         "b2_upload_file" => upload_file(st, req),
         "b2_start_large_file" => start_large_file(st, req),
@@ -728,6 +762,87 @@ fn delete_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
         ));
     }
     ok_json(&st.buckets.remove(i))
+}
+
+fn get_download_authorization(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    let index = bucket_index(st, &body)?;
+    let bucket_id = st.buckets[index].bucket_id.to_string();
+    let prefix = field(&body, "fileNamePrefix")?.to_string();
+    let seconds = body
+        .get("validDurationInSeconds")
+        .and_then(Value::as_u64)
+        .filter(|value| (1..=604_800).contains(value))
+        .ok_or_else(|| bad_request("invalid token lifetime"))?;
+    let disposition = match body.get("b2ContentDisposition") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| bad_request("invalid content disposition"))?
+                .to_string(),
+        ),
+    };
+    if disposition
+        .as_deref()
+        .is_some_and(|value| value.contains(['\r', '\n']))
+    {
+        return Err(bad_request("invalid content disposition"));
+    }
+    let token = format!("sim-download-{:021}", st.bump());
+    let expires = st.now() + std::time::Duration::from_secs(seconds);
+    st.download_grants.insert(
+        token.clone(),
+        DownloadGrant {
+            bucket_id: bucket_id.clone(),
+            prefix: prefix.clone(),
+            disposition,
+            expires,
+        },
+    );
+    ok_json(&json!({"bucketId":bucket_id,"fileNamePrefix":prefix,"authorizationToken":token}))
+}
+
+fn validate_download_grant(st: &State, req: &Request<Bytes>) -> Result<(), Reply> {
+    let invalid = || err(401, "bad_auth_token", "Authorization token is invalid");
+    let unauthorized = || {
+        err(
+            401,
+            "unauthorized",
+            "Download token does not authorize this request",
+        )
+    };
+    let token = header_str(req, "authorization")
+        .map(str::to_string)
+        .or_else(|| query_param(req, "Authorization"))
+        .ok_or_else(invalid)?;
+    let grant = st.download_grants.get(&token).ok_or_else(invalid)?;
+    if st.now() >= grant.expires {
+        return Err(err(401, "expired_auth_token", "Download token has expired"));
+    }
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        return Err(unauthorized());
+    }
+    let (bucket_name, encoded_name) = req
+        .uri()
+        .path()
+        .strip_prefix("/file/")
+        .and_then(|path| path.split_once('/'))
+        .ok_or_else(unauthorized)?;
+    let bucket_name = codec::decode_info(bucket_name).map_err(|_| unauthorized())?;
+    let name = codec::decode_file_name(encoded_name).map_err(|_| unauthorized())?;
+    let bucket_matches = st.buckets.iter().any(|bucket| {
+        bucket.bucket_name == bucket_name && bucket.bucket_id.as_str() == grant.bucket_id
+    });
+    if !bucket_matches
+        || !name.starts_with(&grant.prefix)
+        || grant.disposition.as_ref().is_some_and(|expected| {
+            query_param(req, "b2ContentDisposition").as_deref() != Some(expected.as_str())
+        })
+    {
+        return Err(unauthorized());
+    }
+    Ok(())
 }
 
 fn get_upload_url(st: &mut State, req: &Request<Bytes>) -> Handled {
@@ -1440,6 +1555,11 @@ fn serve(file: &StoredFile, req: &Request<Bytes>) -> Handled {
     }
     if let Some(cr) = content_range {
         put("content-range", cr);
+    }
+    if let Some(disposition) = query_param(req, "b2ContentDisposition") {
+        let value = HeaderValue::from_str(&disposition)
+            .map_err(|_| bad_request("invalid content disposition"))?;
+        h.insert(header::CONTENT_DISPOSITION, value);
     }
     if req.method() == Method::HEAD {
         *r.body_mut() = Bytes::new();

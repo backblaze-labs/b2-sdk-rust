@@ -28,22 +28,23 @@ scripted failures.
 
 ## What it does not do
 No application-key credential or capability enforcement (any credentials authorize; the simulator's own token is
-still required after authorize); no encryption, Object Lock, replication, CORS, lifecycle or
-download-authorization signature behavior (settings are stored and echoed, never enforced); no real network. It
+still required on account operations); no encryption, Object Lock, replication, CORS, lifecycle or real
+cryptographic download-authorization signature validation; no real network. It
 does not replace live verification, and a passing simulator test says nothing about those behaviors. It is not the
 standalone simulator of any integration harness.
 
 ## Limits & caveats
 Subset only. After valid simulator authorization, these return HTTP 501 `unsupported_operation` with a B2-shaped
 error body (`status`, `code`, `message`): `b2_list_unfinished_large_files` and `b2_list_parts` (so
-resume is not exercisable), `b2_get_download_authorization`, the bucket
+resume is not exercisable), the bucket
 notification-rule calls, `b2_update_file_retention`, `b2_update_file_legal_hold`, and every other v4 endpoint
 not in the supported list. The simulator also implements v3 and v4 `b2_create_key`, v4 `b2_list_keys` and
 `b2_delete_key`, with synthetic secrets returned once and deterministic pagination, plus `b2_hide_file`
 with version-preserving markers, and `b2_copy_file`/`b2_copy_part` with range, metadata and
-customer-key validation; this models key management
+customer-key validation; synthetic download grants also enforce bucket, prefix, expiry and a disposition
+when one was bound at issuance. An unbound grant can use a response disposition override. This models key management
 but does not enforce key credentials or capabilities. Other paths outside `/b2api/v4/` return 404 `not_found`.
-A call without the simulator token (other than authorize) returns 401 `bad_auth_token`, and
+A call without the simulator token or a valid synthetic download grant returns 401, and
 authorize without HTTP Basic returns 401 `unauthorized`. Every request, including rejected and unsupported ones,
 is counted in `calls()`. Do not report an example as verified because a simpler transfer passed. Behind the
 `simulator` cargo feature (recommendation, blazer silent; on in the crate's own tests and in `--all-features` CI).
@@ -76,8 +77,10 @@ Not for production use; the host allowlist override it needs is the `danger_`-pr
   `not_found`, except for supported v3 `b2_create_key`. — Verify:
   `unsupported_endpoint_returns_501_and_is_recorded` (table over the 501 list above, including unknown operations), `non_v4_path_returns_404`.
 - **R6.** The simulator MUST NOT enforce application-key credentials or capabilities (any key authorizes), MUST
-  require its own token on calls after authorize, and the docs MUST say so. — Verify:
-  `wrong_key_still_authorizes_documented_non_enforcement`, `missing_token_is_rejected_with_401`.
+  require its own token on account calls after authorize (or a scoped synthetic grant for a name download), and
+  the docs MUST say so. — Verify: `wrong_key_still_authorizes_documented_non_enforcement`,
+  `missing_token_is_rejected_with_401`, `simulator_download_token_is_bound_to_bucket_and_prefix`,
+  `simulator_download_token_enforces_expiry_disposition_and_read_methods`.
 - **R7.** `seed(bucket)` (idempotent by name, returns the id), `buckets()` (sorted names) and `calls()` (a snapshot
   map of endpoint name to count, keyed `b2_upload_file`, `b2_upload_part` and `b2_download_file_by_name` for the
   upload and download paths) MUST allow setup and inspection. — Verify: `seed_buckets_and_calls_inspection`.

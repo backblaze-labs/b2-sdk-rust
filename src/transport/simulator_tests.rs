@@ -488,7 +488,6 @@ async fn unsupported_endpoint_returns_501_and_is_recorded() {
     let ops = [
         "b2_list_unfinished_large_files",
         "b2_list_parts",
-        "b2_get_download_authorization",
         "b2_set_bucket_notification_rules",
         "b2_get_bucket_notification_rules",
         "b2_update_file_retention",
@@ -1206,4 +1205,227 @@ fn simulator_copy_part_rejects_zero_or_more_than_five_gigabytes() {
     let oversize = validate_copy_part_size(5_000_000_001).unwrap_err();
     assert_eq!(oversize.status(), 400);
     assert_eq!(code(&oversize), "source_too_large");
+}
+
+#[tokio::test]
+async fn simulator_download_token_is_bound_to_bucket_and_prefix() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("auth-bucket");
+    let other = sim.seed("other-bucket");
+    assert_eq!(
+        upload(&sim, &bucket, "docs/item", b"allowed")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        upload(&sim, &bucket, "outside/item", b"outside")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        upload(&sim, &other, "docs/item", b"other").await.status(),
+        200
+    );
+    let response = api(
+        &sim,
+        "b2_get_download_authorization",
+        json!({"bucketId":bucket,"fileNamePrefix":"docs/","validDurationInSeconds":60}),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let value = json_of(&response);
+    let token = value["authorizationToken"].as_str().unwrap();
+    assert_ne!(token, TOKEN);
+    let allowed = raw(
+        &sim,
+        "GET",
+        "/file/auth-bucket/docs/item",
+        &[("authorization", token)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(allowed.status(), 200);
+    assert_eq!(allowed.body().as_ref(), b"allowed");
+    let via_query = raw(
+        &sim,
+        "GET",
+        &format!("/file/auth-bucket/docs/item?Authorization={token}"),
+        &[],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(via_query.status(), 200);
+    assert_eq!(via_query.body().as_ref(), b"allowed");
+    let unbound_override = raw(
+        &sim,
+        "GET",
+        &format!("/file/auth-bucket/docs/item?Authorization={token}&b2ContentDisposition=inline"),
+        &[],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(unbound_override.status(), 200);
+    assert_eq!(unbound_override.headers()["content-disposition"], "inline");
+    let denied_prefix = raw(
+        &sim,
+        "GET",
+        "/file/auth-bucket/outside/item",
+        &[("authorization", token)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(denied_prefix.status(), 401);
+    assert_eq!(code(&denied_prefix), "unauthorized");
+    let denied_bucket = raw(
+        &sim,
+        "GET",
+        "/file/other-bucket/docs/item",
+        &[("authorization", token)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(denied_bucket.status(), 401);
+    assert_eq!(code(&denied_bucket), "unauthorized");
+    let denied_api = raw(
+        &sim,
+        "POST",
+        "/b2api/v4/b2_list_buckets",
+        &[("authorization", token)],
+        json!({"accountId":ACCOUNT_ID}).to_string(),
+    )
+    .await;
+    assert_eq!(denied_api.status(), 401);
+}
+
+#[tokio::test]
+async fn simulator_download_authorization_rejects_invalid_lifetimes_and_bucket() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("auth-invalid");
+    for lifetime in [0, 604_801] {
+        let response = api(
+            &sim,
+            "b2_get_download_authorization",
+            json!({"bucketId":bucket,"fileNamePrefix":"","validDurationInSeconds":lifetime}),
+        )
+        .await;
+        assert_eq!(response.status(), 400);
+        assert_eq!(code(&response), "bad_request");
+    }
+    let response = api(
+        &sim,
+        "b2_get_download_authorization",
+        json!({"bucketId":"absent","fileNamePrefix":"","validDurationInSeconds":60}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "bad_bucket_id");
+    let response = api(&sim, "b2_get_download_authorization", json!({"bucketId":bucket,"fileNamePrefix":"","validDurationInSeconds":60,"b2ContentDisposition":"attachment\r\nInjected: yes"})).await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "bad_request");
+    let null_disposition = api(&sim, "b2_get_download_authorization", json!({"bucketId":bucket,"fileNamePrefix":"","validDurationInSeconds":60,"b2ContentDisposition":null})).await;
+    assert_eq!(null_disposition.status(), 400);
+    assert_eq!(code(&null_disposition), "bad_request");
+    assert!(sim.lock().download_grants.is_empty());
+}
+
+#[tokio::test]
+async fn simulator_download_token_enforces_expiry_disposition_and_read_methods() {
+    let sim = Simulator::new();
+    let start = std::time::Instant::now();
+    sim.lock().set_now(start);
+    let bucket = sim.seed("auth-scoped");
+    assert_eq!(
+        upload(&sim, &bucket, "folder/item", b"payload")
+            .await
+            .status(),
+        200
+    );
+    let issued = api(&sim, "b2_get_download_authorization", json!({"bucketId":bucket,"fileNamePrefix":"folder/","validDurationInSeconds":60,"b2ContentDisposition":"attachment; filename=a b.txt"})).await;
+    let token = json_of(&issued)["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!(
+        "/file/auth-scoped/folder/item?Authorization={token}&b2ContentDisposition=attachment%3B+filename%3Da+b.txt"
+    );
+    let allowed = raw(&sim, "GET", &path, &[], Bytes::new()).await;
+    assert_eq!(allowed.status(), 200);
+    assert_eq!(
+        allowed.headers()["content-disposition"],
+        "attachment; filename=a b.txt"
+    );
+    assert_eq!(
+        raw(&sim, "HEAD", &path, &[], Bytes::new()).await.status(),
+        200
+    );
+    assert_eq!(
+        raw(&sim, "POST", &path, &[], Bytes::new()).await.status(),
+        401
+    );
+    let missing_disposition = format!("/file/auth-scoped/folder/item?Authorization={token}");
+    assert_eq!(
+        raw(&sim, "GET", &missing_disposition, &[], Bytes::new())
+            .await
+            .status(),
+        401
+    );
+    sim.lock()
+        .set_now(start + std::time::Duration::from_secs(59));
+    assert_eq!(
+        raw(&sim, "GET", &path, &[], Bytes::new()).await.status(),
+        200
+    );
+    sim.lock()
+        .set_now(start + std::time::Duration::from_secs(60));
+    let expired = raw(&sim, "GET", &path, &[], Bytes::new()).await;
+    assert_eq!(expired.status(), 401);
+    assert_eq!(code(&expired), "expired_auth_token");
+}
+
+#[tokio::test]
+async fn simulator_debug_redacts_issued_download_tokens() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("auth-debug");
+    let issued = api(
+        &sim,
+        "b2_get_download_authorization",
+        json!({"bucketId":bucket,"fileNamePrefix":"prefix/","validDurationInSeconds":60}),
+    )
+    .await;
+    let issued = json_of(&issued);
+    let token = issued["authorizationToken"].as_str().unwrap();
+    assert!(!format!("{sim:?}").contains(token));
+}
+
+#[tokio::test]
+async fn simulator_download_token_uses_the_requested_short_lifetime() {
+    let sim = Simulator::new();
+    let start = std::time::Instant::now();
+    sim.lock().set_now(start);
+    let bucket = sim.seed("short-token");
+    assert_eq!(upload(&sim, &bucket, "item", b"data").await.status(), 200);
+    let issued = api(
+        &sim,
+        "b2_get_download_authorization",
+        json!({"bucketId":bucket,"fileNamePrefix":"","validDurationInSeconds":2}),
+    )
+    .await;
+    let token = json_of(&issued)["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/file/short-token/item?Authorization={token}");
+    sim.lock()
+        .set_now(start + std::time::Duration::from_secs(1));
+    assert_eq!(
+        raw(&sim, "GET", &path, &[], Bytes::new()).await.status(),
+        200
+    );
+    sim.lock()
+        .set_now(start + std::time::Duration::from_secs(2));
+    let expired = raw(&sim, "GET", &path, &[], Bytes::new()).await;
+    assert_eq!(expired.status(), 401);
+    assert_eq!(code(&expired), "expired_auth_token");
 }
