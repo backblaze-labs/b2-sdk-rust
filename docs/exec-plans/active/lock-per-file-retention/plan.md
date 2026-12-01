@@ -24,11 +24,11 @@ Wave: 3. Depends on: foundation (Wave 0); `files-metadata` and `files-list` (Wav
 1. Add `RetentionMode` (`governance`/`compliance`, `Unknown(String)` round-trip, rejected on write) and `FileRetention` with millisecond `retain_until` (R2, R3).
 2. Add `UpdateRetentionOptions` with `Default` = no bypass; always serialize `bypassGovernance` on this call (R1).
 3. Implement `files().update_retention(file_id, file_name, Option<FileRetention>, UpdateRetentionOptions)` via the shared authorized JSON POST helper to `/b2api/v4/b2_update_file_retention` (R1, R9).
-4. Local validation before any request: empty `file_id`/`file_name`, `Unknown` mode, pre-epoch `retain_until` (R2, R3, R8).
+4. Local validation before any request: empty `file_id`/`file_name`, `Unknown` mode, pre-epoch or overflowing `SystemTime`, using `ErrorKind::InvalidConfig` (R2, R3, R8).
 5. `None` sends `{"mode": null, "retainUntilTimestamp": null}` with both keys present; the bypass flag follows the options only (R4).
-6. Parse the response into `UpdatedRetention`, accepting the flat object and the `{ isClientAuthorizedToRead, value }` envelope; null maps to `None` (R5).
+6. Parse the response into `UpdatedRetention`, accepting the flat object and the `{ isClientAuthorizedToRead, value }` envelope; use `FileRetentionState::{Set, Unset, Unauthorized}` so unreadable never becomes unset (R5).
 7. Decode read-path `fileRetention` into `FileRetentionState::{Set, Unset, Unauthorized}` in file info and listing (R6).
-8. Confirm 4xx refusals surface through the shared classifier with no retry or request rewrite (R7); assert the future is `Send` (R10).
+8. Confirm permanent 4xx refusals surface through the shared classifier without replay or request rewrite; transient errors follow the shared idempotent policy (R7); assert the future is `Send` (R10).
 9. Rustdoc: compliance is irreversible, no default mode, millisecond unit.
 10. Add the changie fragment and fill the demo stub (simulator must model retention and refuse compliance shortening).
 
@@ -36,7 +36,7 @@ Wave: 3. Depends on: foundation (Wave 0); `files-metadata` and `files-list` (Wav
 - Area of concern 1 (compliance retention is irreversible): no default mode, rustdoc warning, `Unknown` rejected on write (R2, R3).
 - Area of concern 2 (seconds vs milliseconds): conversion and pre-epoch tests (R3).
 - Area of concern 3 (unauthorized read looks unprotected): three-way `FileRetentionState` (R6).
-- `UpdateRetentionOptions` is shared with `lock-bypass-governance`; keep the type minimal here so that plan only adds the marker.
+- `UpdateRetentionOptions` is shared with `lock-bypass-governance`; the later feature reuses `files::delete::BypassGovernance`. A successful unreadable response returns `Unauthorized`, never an error or unset state.
 
 ## Done — green condition (ALL hold before the next feature)
 - `make verify` green; paste output.

@@ -12,6 +12,9 @@ pub mod download;
 /// Hide markers and safe reveal operations.
 pub mod hide;
 
+/// Per-version Object Lock retention.
+pub mod retention;
+
 /// Bounded parallel download operations.
 pub mod parallel;
 use crate::client::Client;
@@ -55,8 +58,9 @@ impl<'de> Deserialize<'de> for FileInfo {
         {
             value["contentSha1"] = "none".into();
         }
-        let wire: FileInfoWire = serde_json::from_value(value)
+        let mut wire: FileInfoWire = serde_json::from_value(value)
             .map_err(|_| serde::de::Error::custom("invalid file metadata"))?;
+        wire.version.file_retention = wire.file_retention.clone().map(Box::new);
         Ok(Self {
             version: wire.version,
             server_side_encryption: wire.server_side_encryption,

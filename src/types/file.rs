@@ -29,6 +29,9 @@ pub struct FileVersion {
     pub file_info: BTreeMap<String, String>,
     /// The (decoded) file name.
     pub file_name: String,
+    /// Retention envelope, absent when B2 omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_retention: Option<Box<super::bucket::ReadAuthorized>>,
     /// Upload time.
     pub upload_timestamp: B2TimestampMillis,
 }
