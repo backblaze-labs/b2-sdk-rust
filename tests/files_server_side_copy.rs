@@ -927,3 +927,66 @@ async fn copy_part_accepts_inclusive_length_boundaries() {
         assert_eq!(response.content_length, length);
     }
 }
+
+#[tokio::test]
+async fn copy_uses_id_from_customer_key() {
+    let (client, mock) = setup().await;
+    let id = b2_sdk::encryption::KeyId::new("key-label").unwrap();
+    let key = key().with_key_id(id).unwrap();
+    let options = CopyOptions::default()
+        .metadata(CopyMetadata::Replace {
+            content_type: "text/plain".into(),
+            info: BTreeMap::new(),
+        })
+        .destination_sse(key, None);
+    client
+        .files()
+        .copy(&source(), &bucket(), "new", options)
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.calls.lock().unwrap()[0].1["fileInfo"]["sse_c_key_id"],
+        "key-label"
+    );
+}
+#[tokio::test]
+async fn copy_rejects_conflicting_key_ids_before_request() {
+    let (client, mock) = setup().await;
+    let id = b2_sdk::encryption::KeyId::new("key-label").unwrap();
+    let key = key().with_key_id(id).unwrap();
+    let error = client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default().destination_sse(key, Some("different".into())),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    assert!(mock.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn copy_rejects_invalid_legacy_key_ids_before_request() {
+    let (client, mock) = setup().await;
+    for id in [
+        "",
+        "bad\nlabel",
+        "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",
+    ] {
+        let error = client
+            .files()
+            .copy(
+                &source(),
+                &bucket(),
+                "new",
+                CopyOptions::default().destination_sse(key(), Some(id.into())),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    }
+    assert!(mock.calls.lock().unwrap().is_empty());
+}

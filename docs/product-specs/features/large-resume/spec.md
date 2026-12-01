@@ -25,7 +25,7 @@ and settings); no automatic cancel of other unfinished uploads; no resume of syn
 (`client-sync`); no choice of a different part size mid-way.
 
 ## Limits & caveats
-Reopen the same input and use the original part layout (same part size). SSE-C resume requires the
+When an unfinished upload is found, use a known-length replayable input with the original part layout (same part size); the SDK reads it once to preverify existing parts and reopens it for upload. An unknown-length or non-replayable input cannot safely preverify every reused part and fails without uploading or cancelling that unfinished file. If no unfinished file exists, normal upload behavior applies, including the single-pass checksum contract in decisions.md §D7. Unknown-length input at or below the threshold uses the normal single-request path and ignores resume. SSE-C resume requires the
 original key material and the same stable, non-empty caller key ID, because B2 cannot validate a key
 against parts the SDK skips; the ID must not be the secret or a key-derived fingerprint and must not be
 reused for a different key. Explicit retention and legal-hold options must match the unfinished upload;
@@ -65,7 +65,7 @@ the listed length as well as the SHA-1, and detecting mismatches before the firs
 - **R4.** The SDK MUST list all parts with `b2_list_parts`, following `nextPartNumber` until null, and
   MUST reuse a part only if its part number, `contentLength` and `contentSha1` equal those computed from
   the current source and part size. — Verify: `resume_paginates_list_parts` (more than 1,000 parts) and
-  `resume_reuses_only_matching_parts`.
+  `resume_uploads_only_missing_and_finishes_ordered` and `resume_mismatched_part_fails_checksum_mismatch`.
 - **R5.** A listed part whose length or SHA-1 differs from the source MUST fail the resume with
   `ChecksumMismatch` and MUST NOT be re-uploaded; a listed part with a number beyond the current layout MUST
   fail with `InvalidConfig`. Both MUST be detected before any part is uploaded (blazer detects them during upload;
@@ -78,7 +78,7 @@ the listed length as well as the SHA-1, and detecting mismatches before the firs
   upload calls equal the missing count.
 - **R7.** Retention, legal-hold and encryption settings supplied explicitly MUST equal those of the
   unfinished file; a mismatch MUST fail with `InvalidConfig` before any part is uploaded, and omitted lock
-  options MUST preserve the unfinished file's settings. — Verify: `resume_rejects_lock_mismatch`,
+  options MUST preserve the unfinished file's settings. — Verify: `resume_rejects_legal_hold_mismatch`, `resume_rejects_retention_mismatch`,
   `resume_rejects_encryption_mode_mismatch` and `resume_omitted_locks_preserved`.
 - **R8.** SSE-C resume MUST require a non-empty caller key ID; without one the SDK MUST fail with
   `InvalidConfig` rather than skip parts unchecked, and the key ID MUST NOT be derived from the key. —
@@ -98,7 +98,7 @@ listing entry, and retention, legal hold and the SSE-C key ID from `b2_get_file_
 hashes each source slice, consults the map (a mismatch fails per R5) and produces a `to_upload` set; the concurrent engine uploads
 only that set, and the finish array merges reused and new digests. The SSE-C key ID is carried in the
 upload options; the SDK compares it with the ID stored in file info when the original upload started
-(under the reserved info key `sse_c_key_id`, never the secret; blazer `b2/writer.go:ssecKeyIDFileInfo`). Code lives in `src/large/resume.rs`.
+(under the reserved info key `sse_c_key_id`, never the secret; blazer `b2/writer.go:ssecKeyIDFileInfo`). Code lives with the existing multipart implementation in `src/files/large_upload.rs`.
 
 ## How each constraint in the intent is met
 

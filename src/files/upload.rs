@@ -345,6 +345,7 @@ fn checked_stream(
 #[non_exhaustive]
 pub struct UploadOptions {
     pub(super) content_type: String,
+    pub(super) content_type_explicit: bool,
     pub(super) file_info: Vec<(String, String)>,
     pub(super) customer_key: Option<crate::encryption::SseCustomerKey>,
     pub(super) file_retention: Option<crate::files::retention::FileRetention>,
@@ -352,11 +353,13 @@ pub struct UploadOptions {
     pub(super) whole_file_sha1: Option<crate::types::Sha1Digest>,
     pub(super) part_size: Option<u64>,
     pub(super) concurrency: usize,
+    pub(super) resume: bool,
 }
 impl Default for UploadOptions {
     fn default() -> Self {
         Self {
             content_type: "b2/x-auto".into(),
+            content_type_explicit: false,
             file_info: Vec::new(),
             customer_key: None,
             file_retention: None,
@@ -364,6 +367,7 @@ impl Default for UploadOptions {
             whole_file_sha1: None,
             part_size: None,
             concurrency: 4,
+            resume: false,
         }
     }
 }
@@ -395,6 +399,19 @@ impl UploadOptions {
         self.part_size = Some(bytes);
         self
     }
+    /// Reuse compatible parts of an unfinished large upload, if one exists.
+    ///
+    /// Small uploads ignore this option. If no unfinished upload matches, upload starts normally.
+    /// Resuming an existing upload requires a known-length, replayable body: the SDK verifies
+    /// listed parts in a bounded-memory pass, then reopens the body to upload missing parts.
+    /// SSE-C requires the original key and its stable caller-assigned key ID. A failed or dropped
+    /// resumable upload remains unfinished and can incur storage charges until completed or cancelled.
+    /// If the unfinished file has no whole-file checksum metadata, the result reports verification
+    /// unavailable, even though each reused and uploaded part is checked.
+    pub fn resume(mut self, enabled: bool) -> Self {
+        self.resume = enabled;
+        self
+    }
     /// Set the maximum number of multipart uploads in flight (default 4).
     ///
     /// Values must be between 1 and 32 inclusive; invalid values are rejected before upload
@@ -424,6 +441,7 @@ impl UploadOptions {
     /// Set the content type stored with the object.
     pub fn content_type(mut self, value: impl Into<String>) -> Self {
         self.content_type = value.into();
+        self.content_type_explicit = true;
         self
     }
 }
@@ -549,8 +567,29 @@ impl FilesClient {
         bucket: &BucketId,
         name: &str,
         body: B,
-        options: UploadOptions,
+        mut options: UploadOptions,
     ) -> Result<UploadResult, Error> {
+        let id = options.customer_key.as_ref().and_then(|key| key.key_id());
+        let supplied: Vec<_> = options
+            .file_info
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("sse_c_key_id"))
+            .collect();
+        if supplied.len() > 1
+            || supplied
+                .first()
+                .is_some_and(|(_, value)| Some(value.as_str()) != id)
+        {
+            return Err(Error::invalid_config("conflicting SSE-C key ID metadata"));
+        }
+        if let Some(id) = id {
+            options
+                .file_info
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("sse_c_key_id"));
+            options
+                .file_info
+                .push(("sse_c_key_id".into(), id.to_owned()));
+        }
         if !(1..=32).contains(&options.concurrency) {
             return Err(Error::invalid_config(
                 "concurrency must be between 1 and 32",

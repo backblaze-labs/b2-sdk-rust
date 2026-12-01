@@ -1,0 +1,3 @@
+kind: Added
+body: Add opt-in multipart resume with verified reusable parts, safe settings checks, and caller-assigned SSE-C key identifiers.
+time: 2026-12-01T00:00:00Z

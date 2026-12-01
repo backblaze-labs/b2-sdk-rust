@@ -10,15 +10,75 @@ use std::fmt;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
+/// A caller-chosen, non-secret label for a customer-managed key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyId(String);
+impl KeyId {
+    /// Validate a nonempty label without control characters. Pairing it with a key also rejects
+    /// values equal to that key or its protocol checksum.
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
+        let value = value.into();
+        if value.is_empty() || value.chars().any(char::is_control) {
+            return Err(Error::invalid_config("invalid SSE-C key ID"));
+        }
+        Ok(Self(value))
+    }
+    /// Return the caller-chosen label.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A 32-byte customer-managed SSE-C key. This type does not serialize or display the key.
 #[derive(Clone)]
-pub struct SseCustomerKey(Arc<SecretBox<[u8; 32]>>);
+pub struct SseCustomerKey(Arc<SecretBox<[u8; 32]>>, Option<KeyId>);
 
 impl SseCustomerKey {
     /// Wrap a 32-byte key. B2 does not retain the key; callers must preserve it securely.
     pub fn new(key: [u8; 32]) -> Self {
         let key = Zeroizing::new(key);
-        Self(Arc::new(SecretBox::new(Box::new(*key))))
+        Self(Arc::new(SecretBox::new(Box::new(*key))), None)
+    }
+
+    /// Attach a caller-assigned label, never the key or a key-derived fingerprint.
+    pub fn with_key_id(mut self, id: KeyId) -> Result<Self, Error> {
+        let key = self.0.expose_secret();
+        let digest = Zeroizing::new(Md5::digest(key).to_vec());
+        let key_b64 = Zeroizing::new(STANDARD.encode(key));
+        let digest_b64 = Zeroizing::new(STANDARD.encode(digest.as_slice()));
+        let hex = |bytes: &[u8]| -> Zeroizing<String> {
+            let mut out = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+            use std::fmt::Write;
+            for byte in bytes {
+                let _ = write!(&mut *out, "{byte:02x}");
+            }
+            out
+        };
+        let key_hex = hex(key);
+        let digest_hex = hex(&digest);
+        let mut normalized_b64 = Zeroizing::new(String::with_capacity(id.as_str().len()));
+        for character in id.as_str().chars() {
+            normalized_b64.push(match character {
+                '-' => '+',
+                '_' => '/',
+                other => other,
+            });
+        }
+        if normalized_b64.trim_end_matches('=') == key_b64.trim_end_matches('=')
+            || normalized_b64.trim_end_matches('=') == digest_b64.trim_end_matches('=')
+            || id.as_str().eq_ignore_ascii_case(key_hex.as_str())
+            || id.as_str().eq_ignore_ascii_case(digest_hex.as_str())
+        {
+            return Err(Error::invalid_config(
+                "SSE-C key ID must not contain key material",
+            ));
+        }
+        self.1 = Some(id);
+        Ok(self)
+    }
+
+    pub(crate) fn key_id(&self) -> Option<&str> {
+        self.1.as_ref().map(KeyId::as_str)
     }
 
     pub(crate) fn headers(&self) -> Result<http::HeaderMap, Error> {

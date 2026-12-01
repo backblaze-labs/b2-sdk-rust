@@ -127,12 +127,15 @@ impl Drop for CancelOnDrop {
     }
 }
 
+type ExistingParts = std::collections::BTreeMap<u64, (u64, String)>;
+
 struct PartUploadSettings<'a> {
     length: u64,
     part_size: usize,
     concurrency: usize,
     expected_digest: Option<Sha1Digest>,
     secure_headers: Option<&'a http::HeaderMap>,
+    reused_parts: Option<&'a ExistingParts>,
 }
 
 #[derive(Clone)]
@@ -162,12 +165,217 @@ impl FilesClient {
         {
             return Err(Error::invalid_config("large_file_sha1 is set by the SDK"));
         }
-        let digest = match options.whole_file_sha1.or_else(|| body.checksum()) {
+        let mut existing = None;
+        if options.resume {
+            let matches = self.find_unfinished_for_resume(bucket, name).await?;
+            if matches.len() > 1 {
+                let ids = matches
+                    .iter()
+                    .map(|file| {
+                        file.get("fileId")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| {
+                                Error::serialization("unfinished upload missing file ID")
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                return Err(Error::invalid_config(format!(
+                    "multiple unfinished uploads have this name: {}",
+                    ids.join(", ")
+                )));
+            }
+            if let Some(unfinished) = matches.first() {
+                if !body.replayable() {
+                    return Err(Error::invalid_config(
+                        "resuming an unfinished upload requires a replayable source",
+                    ));
+                }
+                let id = unfinished
+                    .get("fileId")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| Error::serialization("unfinished upload missing file ID"))?;
+                let encryption = unfinished.get("serverSideEncryption").ok_or_else(|| {
+                    Error::invalid_config("unfinished upload encryption cannot be verified")
+                })?;
+                let mode = encryption.get("mode").and_then(serde_json::Value::as_str);
+                let algorithm = encryption
+                    .get("algorithm")
+                    .and_then(serde_json::Value::as_str);
+                match &options.customer_key {
+                    Some(key) => {
+                        if mode != Some("SSE-C")
+                            || algorithm != Some("AES256")
+                            || key.key_id().is_none()
+                        {
+                            return Err(Error::invalid_config(
+                                "unfinished upload encryption does not match",
+                            ));
+                        }
+                        if let Some(reported) =
+                            encryption.get("customerKeyMd5").filter(|v| !v.is_null())
+                        {
+                            let reported = reported.as_str().ok_or_else(|| {
+                                Error::serialization("invalid unfinished encryption metadata")
+                            })?;
+                            let headers = key.headers()?;
+                            let expected = headers
+                                .get("x-bz-server-side-encryption-customer-key-md5")
+                                .and_then(|v| v.to_str().ok())
+                                .ok_or_else(|| Error::invalid_config("invalid SSE-C checksum"))?;
+                            if reported != expected {
+                                return Err(Error::invalid_config(
+                                    "unfinished upload encryption does not match",
+                                ));
+                            }
+                        }
+                    }
+                    None if mode == Some("none")
+                        || (mode == Some("SSE-B2") && algorithm == Some("AES256")) => {}
+                    None => {
+                        return Err(Error::invalid_config(
+                            "unfinished upload encryption cannot be verified",
+                        ));
+                    }
+                }
+                let request = serde_json::json!({"fileId": id}).to_string();
+                let response = self
+                    .client
+                    .send_api("b2_get_file_info", Bytes::from(request))
+                    .await?;
+                if !response.status().is_success() {
+                    return Err(Error::from_api_response(&response));
+                }
+                let info: serde_json::Value = serde_json::from_slice(response.body())
+                    .map_err(|_| Error::serialization("invalid unfinished file info"))?;
+                if options.content_type_explicit
+                    && options.content_type != "b2/x-auto"
+                    && info.get("contentType").and_then(serde_json::Value::as_str)
+                        != Some(options.content_type.as_str())
+                {
+                    return Err(Error::invalid_config(
+                        "unfinished upload content type does not match",
+                    ));
+                }
+                if let Some((mode, millis)) = options.retention_wire()? {
+                    let envelope = info.get("fileRetention").ok_or_else(|| {
+                        Error::invalid_config("unfinished retention is unavailable")
+                    })?;
+                    let value = envelope.get("value");
+                    if envelope
+                        .get("isClientAuthorizedToRead")
+                        .and_then(serde_json::Value::as_bool)
+                        != Some(true)
+                        || value
+                            .and_then(|v| v.get("mode"))
+                            .and_then(serde_json::Value::as_str)
+                            != Some(mode)
+                        || value
+                            .and_then(|v| v.get("retainUntilTimestamp"))
+                            .and_then(serde_json::Value::as_i64)
+                            != Some(millis)
+                    {
+                        return Err(Error::invalid_config("unfinished retention does not match"));
+                    }
+                }
+                if let Some(hold) = &options.legal_hold {
+                    let envelope = info.get("legalHold").ok_or_else(|| {
+                        Error::invalid_config("unfinished legal hold is unavailable")
+                    })?;
+                    if envelope
+                        .get("isClientAuthorizedToRead")
+                        .and_then(serde_json::Value::as_bool)
+                        != Some(true)
+                        || envelope.get("value").and_then(serde_json::Value::as_str)
+                            != Some(hold.as_str())
+                    {
+                        return Err(Error::invalid_config(
+                            "unfinished legal hold does not match",
+                        ));
+                    }
+                }
+                let stored = info
+                    .get("fileInfo")
+                    .and_then(serde_json::Value::as_object)
+                    .ok_or_else(|| Error::serialization("unfinished upload file info missing"))?;
+                if let Some(key) = &options.customer_key {
+                    let id = key
+                        .key_id()
+                        .ok_or_else(|| Error::invalid_config("SSE-C resume requires a key ID"))?;
+                    if stored
+                        .get("sse_c_key_id")
+                        .and_then(serde_json::Value::as_str)
+                        != Some(id)
+                    {
+                        return Err(Error::invalid_config(
+                            "unfinished upload key ID does not match",
+                        ));
+                    }
+                }
+                let requested: std::collections::BTreeMap<_, _> = options
+                    .file_info
+                    .iter()
+                    .filter(|(k, _)| !k.eq_ignore_ascii_case("sse_c_key_id"))
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                let actual: std::collections::BTreeMap<_, _> = stored
+                    .iter()
+                    .filter(|(k, _)| {
+                        !k.eq_ignore_ascii_case("large_file_sha1")
+                            && !k.eq_ignore_ascii_case("sse_c_key_id")
+                    })
+                    .map(|(k, v)| {
+                        v.as_str()
+                            .map(|v| (k.as_str(), v))
+                            .ok_or_else(|| Error::serialization("invalid unfinished file info"))
+                    })
+                    .collect::<Result<_, _>>()?;
+                if requested != actual {
+                    return Err(Error::invalid_config(
+                        "unfinished upload file info does not match",
+                    ));
+                }
+                let (parts, verified_digest) = self
+                    .verify_resume_parts(id, body, length, part_size)
+                    .await?;
+                let file_id = FileId::new(id)
+                    .map_err(|_| Error::serialization("invalid unfinished file ID"))?;
+                let stored_digest = stored
+                    .get("large_file_sha1")
+                    .map(|v| {
+                        v.as_str().map(str::to_owned).ok_or_else(|| {
+                            Error::serialization("invalid unfinished upload checksum")
+                        })
+                    })
+                    .transpose()?;
+                existing = Some((file_id, parts, stored_digest, verified_digest));
+            }
+        }
+        let digest = match options
+            .whole_file_sha1
+            .or_else(|| body.checksum())
+            .or_else(|| existing.as_ref().map(|(_, _, _, digest)| *digest))
+        {
             Some(digest) => Some(digest),
             None if body.replayable() => Some(hash_source(body, Some(length)).await?),
             None => None,
         };
-        if let Some(digest) = digest {
+        if let (Some((_, _, _, verified)), Some(digest)) = (&existing, digest)
+            && *verified != digest
+        {
+            return Err(Error::checksum_mismatch(
+                "upload source checksum did not match",
+            ));
+        }
+        if let (Some((_, _, Some(stored), _)), Some(digest)) = (&existing, digest)
+            && !stored.eq_ignore_ascii_case(&digest.to_string())
+        {
+            return Err(Error::checksum_mismatch(
+                "unfinished upload whole-file checksum does not match",
+            ));
+        }
+        if let Some(digest) = digest
+            && existing.is_none()
+        {
             if options.file_info.len() >= 10 {
                 return Err(Error::invalid_config(
                     "large upload needs one file information slot for SHA-1",
@@ -177,10 +385,25 @@ impl FilesClient {
                 .file_info
                 .push(("large_file_sha1".into(), digest.to_string()));
         }
-        let (id, secure_headers) = self.start_large_file(bucket, name, &options).await?;
+        let whole_file_verified = digest.is_some()
+            && existing
+                .as_ref()
+                .is_none_or(|(_, _, stored, _)| stored.is_some());
+        let (id, secure_headers) = if let Some((id, _, _, _)) = &existing {
+            (
+                id.clone(),
+                options
+                    .customer_key
+                    .as_ref()
+                    .map(|key| key.headers())
+                    .transpose()?,
+            )
+        } else {
+            self.start_large_file(bucket, name, &options).await?
+        };
         let mut guard = CancelOnDrop {
             client: self.client.clone(),
-            id: Some(id.clone()),
+            id: (!options.resume).then(|| id.clone()),
             runtime: tokio::runtime::Handle::try_current().ok(),
             tasks: Some(tokio::task::JoinSet::new()),
         };
@@ -194,16 +417,19 @@ impl FilesClient {
                     concurrency: options.concurrency,
                     expected_digest: digest,
                     secure_headers: secure_headers.as_ref(),
+                    reused_parts: existing.as_ref().map(|(_, parts, _, _)| parts),
                 },
                 guard.tasks.as_mut().expect("multipart task set exists"),
             )
             .await;
         if result.is_err() {
-            let cancel = serde_json::json!({"fileId":id}).to_string();
-            let _ = self
-                .client
-                .send_api("b2_cancel_large_file", Bytes::from(cancel))
-                .await;
+            if !options.resume {
+                let cancel = serde_json::json!({"fileId":id}).to_string();
+                let _ = self
+                    .client
+                    .send_api("b2_cancel_large_file", Bytes::from(cancel))
+                    .await;
+            }
             guard.id = None;
             return result
                 .map(|version| UploadResult::new(version, UploadVerification::Unavailable));
@@ -212,13 +438,171 @@ impl FilesClient {
         result.map(|version| {
             UploadResult::new(
                 version,
-                if digest.is_some() {
+                if whole_file_verified {
                     UploadVerification::Verified
                 } else {
                     UploadVerification::Unavailable
                 },
             )
         })
+    }
+
+    async fn verify_resume_parts<B: UploadBody>(
+        &self,
+        file_id: &str,
+        body: &B,
+        length: u64,
+        part_size: u64,
+    ) -> Result<(ExistingParts, Sha1Digest), Error> {
+        let part_count = validate_large_layout(length, part_size)?;
+        let mut parts = std::collections::BTreeMap::new();
+        let mut cursor = 1_u64;
+        let mut seen_cursors = std::collections::HashSet::new();
+        loop {
+            if !seen_cursors.insert(cursor) {
+                return Err(Error::serialization("part listing cursor repeated"));
+            }
+            let request =
+                serde_json::json!({"fileId":file_id,"startPartNumber":cursor,"maxPartCount":1000});
+            let response = self
+                .client
+                .send_api("b2_list_parts", Bytes::from(request.to_string()))
+                .await?;
+            if !response.status().is_success() {
+                return Err(Error::from_api_response(&response));
+            }
+            let page: serde_json::Value = serde_json::from_slice(response.body())
+                .map_err(|_| Error::serialization("invalid part listing"))?;
+            let values = page
+                .get("parts")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| Error::serialization("part listing missing parts"))?;
+            for part in values {
+                let number = part
+                    .get("partNumber")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| Error::serialization("part number missing"))?;
+                if number == 0 || number > part_count {
+                    return Err(Error::invalid_config(
+                        "unfinished upload has a part beyond the source layout",
+                    ));
+                }
+                let size = part
+                    .get("contentLength")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| Error::serialization("part length missing"))?;
+                let digest = part
+                    .get("contentSha1")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| Error::serialization("part checksum missing"))?;
+                if parts.insert(number, (size, digest.to_owned())).is_some() {
+                    return Err(Error::serialization("duplicate part number"));
+                }
+            }
+            cursor = match page.get("nextPartNumber") {
+                None | Some(serde_json::Value::Null) => break,
+                Some(value) => match value.as_u64() {
+                    Some(0) => break,
+                    Some(value) if value > cursor => value,
+                    _ => return Err(Error::serialization("invalid part listing cursor")),
+                },
+            };
+        }
+        let mut source = body
+            .open()
+            .await
+            .map_err(|e| Error::stream_io("opening upload body failed").with_source(Box::new(e)))?;
+        let mut part_number = 1_u64;
+        let mut in_part = 0_u64;
+        let mut total = 0_u64;
+        let mut hasher = Sha1::new();
+        let mut whole_hash = Sha1::new();
+        while let Some(chunk) = source.next().await {
+            let chunk = chunk.map_err(|e| {
+                Error::stream_io("reading upload body failed").with_source(Box::new(e))
+            })?;
+            let mut offset = 0_usize;
+            while offset < chunk.len() {
+                if total >= length {
+                    return Err(Error::stream_io("upload body exceeds declared length"));
+                }
+                let expected = (length - (part_number - 1) * part_size).min(part_size);
+                let take = (expected - in_part).min((chunk.len() - offset) as u64) as usize;
+                hasher.update(&chunk[offset..offset + take]);
+                whole_hash.update(&chunk[offset..offset + take]);
+                offset += take;
+                total += take as u64;
+                in_part += take as u64;
+                if in_part == expected {
+                    let digest = Sha1Digest(hasher.finalize_reset().into()).to_string();
+                    if let Some((stored_length, stored_digest)) = parts.get(&part_number)
+                        && (*stored_length != expected || *stored_digest != digest)
+                    {
+                        return Err(Error::checksum_mismatch(
+                            "unfinished upload part does not match source",
+                        ));
+                    }
+                    part_number += 1;
+                    in_part = 0;
+                }
+            }
+        }
+        if total != length {
+            return Err(Error::stream_io("upload body shorter than declared length"));
+        }
+        Ok((parts, Sha1Digest(whole_hash.finalize().into())))
+    }
+
+    async fn find_unfinished_for_resume(
+        &self,
+        bucket: &BucketId,
+        name: &str,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        let mut cursor: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        let mut matching = Vec::new();
+        loop {
+            let mut request =
+                serde_json::json!({"bucketId":bucket,"namePrefix":name,"maxFileCount":100});
+            if let Some(cursor) = &cursor {
+                request["startFileId"] = serde_json::json!(cursor);
+            }
+            let response = self
+                .client
+                .send_api(
+                    "b2_list_unfinished_large_files",
+                    Bytes::from(request.to_string()),
+                )
+                .await?;
+            if !response.status().is_success() {
+                return Err(Error::from_api_response(&response));
+            }
+            let page: serde_json::Value = serde_json::from_slice(response.body())
+                .map_err(|_| Error::serialization("invalid unfinished upload listing"))?;
+            let files = page
+                .get("files")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| Error::serialization("unfinished upload listing missing files"))?;
+            matching.extend(
+                files
+                    .iter()
+                    .filter(|file| {
+                        file.get("fileName").and_then(serde_json::Value::as_str) == Some(name)
+                    })
+                    .cloned(),
+            );
+            cursor = match page.get("nextFileId") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(value)) if value.is_empty() => None,
+                Some(serde_json::Value::String(value)) => Some(value.clone()),
+                _ => return Err(Error::serialization("invalid unfinished upload cursor")),
+            };
+            let Some(next) = &cursor else { break };
+            if !seen.insert(next.clone()) {
+                return Err(Error::serialization("unfinished upload cursor repeated"));
+            }
+        }
+        Ok(matching)
     }
 
     async fn start_large_file(
@@ -286,6 +670,7 @@ impl FilesClient {
             concurrency,
             expected_digest,
             secure_headers,
+            reused_parts,
         } = settings;
         let mut source = body
             .open()
@@ -335,6 +720,18 @@ impl FilesClient {
                 let digest = Sha1Digest(Sha1::digest(&part).into()).to_string();
                 let number = hashes.len() as u32 + 1;
                 hashes.push(digest.clone());
+                if let Some((stored_length, stored_digest)) =
+                    reused_parts.and_then(|parts| parts.get(&(number as u64)))
+                {
+                    if *stored_length != expected as u64 || *stored_digest != digest {
+                        return Err(Error::checksum_mismatch(
+                            "upload source changed during resume",
+                        ));
+                    }
+                    remaining -= expected as u64;
+                    drop(permit);
+                    continue;
+                }
                 let client = self.clone();
                 let file_id = id.clone();
                 let headers = secure_headers.cloned();
@@ -489,6 +886,30 @@ impl FilesClient {
                 }
             }
         }
+        if options.resume {
+            let matches = self.find_unfinished_for_resume(bucket, name).await?;
+            if matches.len() > 1 {
+                let ids = matches
+                    .iter()
+                    .map(|file| {
+                        file.get("fileId")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| {
+                                Error::serialization("unfinished upload missing file ID")
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                return Err(Error::invalid_config(format!(
+                    "multiple unfinished uploads have this name: {}",
+                    ids.join(", ")
+                )));
+            }
+            if !matches.is_empty() {
+                return Err(Error::invalid_config(
+                    "resuming an unfinished upload requires a known-length replayable source",
+                ));
+            }
+        }
         if let Some(digest) = expected_digest {
             if options.file_info.len() >= 10
                 || options
@@ -507,7 +928,7 @@ impl FilesClient {
         let (id, secure_headers) = self.start_large_file(bucket, name, &options).await?;
         let mut guard = CancelOnDrop {
             client: self.client.clone(),
-            id: Some(id.clone()),
+            id: (!options.resume).then(|| id.clone()),
             runtime: tokio::runtime::Handle::try_current().ok(),
             tasks: Some(tokio::task::JoinSet::new()),
         };
@@ -578,11 +999,13 @@ impl FilesClient {
         if result.is_err() {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
-            let cancel = serde_json::json!({"fileId":id}).to_string();
-            let _ = self
-                .client
-                .send_api("b2_cancel_large_file", Bytes::from(cancel))
-                .await;
+            if !options.resume {
+                let cancel = serde_json::json!({"fileId":id}).to_string();
+                let _ = self
+                    .client
+                    .send_api("b2_cancel_large_file", Bytes::from(cancel))
+                    .await;
+            }
         }
         guard.id = None;
         result.map(|version| {

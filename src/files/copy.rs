@@ -80,6 +80,22 @@ struct CopyKey {
     key: SseCustomerKey,
     id: Option<String>,
 }
+impl CopyKey {
+    fn effective_id(&self) -> Result<Option<&str>, Error> {
+        let on_key = self.key.key_id();
+        let legacy = self.id.as_deref();
+        if let (Some(on_key), Some(legacy)) = (on_key, legacy)
+            && on_key != legacy
+        {
+            return Err(Error::invalid_config("conflicting SSE-C key IDs"));
+        }
+        if let Some(legacy) = legacy {
+            let id = crate::encryption::KeyId::new(legacy)?;
+            self.key.clone().with_key_id(id)?;
+        }
+        Ok(on_key.or(legacy))
+    }
+}
 impl CopyOptions {
     /// Copy only this inclusive range.
     pub fn range(mut self, range: CopyRange) -> Self {
@@ -92,11 +108,13 @@ impl CopyOptions {
         self
     }
     /// Supply the source SSE-C key and its optional file-info key ID.
+    /// If both the key and this argument carry an ID, they must match.
     pub fn source_sse(mut self, key: SseCustomerKey, key_id: Option<String>) -> Self {
         self.source_sse = Some(CopyKey { key, id: key_id });
         self
     }
     /// Supply the destination SSE-C key and its optional file-info key ID.
+    /// If both the key and this argument carry an ID, they must match.
     pub fn destination_sse(mut self, key: SseCustomerKey, key_id: Option<String>) -> Self {
         self.destination_sse = Some(CopyKey { key, id: key_id });
         self
@@ -172,6 +190,18 @@ impl FilesClient {
         if name.is_empty() || name.len() > 1024 {
             return Err(Error::invalid_config("invalid destination file name"));
         }
+        let source_id = options
+            .source_sse
+            .as_ref()
+            .map(CopyKey::effective_id)
+            .transpose()?
+            .flatten();
+        let destination_id = options
+            .destination_sse
+            .as_ref()
+            .map(CopyKey::effective_id)
+            .transpose()?
+            .flatten();
         let has_key = options.source_sse.is_some() || options.destination_sse.is_some();
         let mut secret_headers = http::HeaderMap::new();
         for key in [
@@ -185,15 +215,7 @@ impl FilesClient {
                 secret_headers.append(name, value.clone());
             }
         }
-        let destination_id = options
-            .destination_sse
-            .as_ref()
-            .and_then(|key| key.id.as_deref());
-        let rewrite = options.destination_sse.is_some()
-            || options
-                .source_sse
-                .as_ref()
-                .is_some_and(|key| key.id.is_some());
+        let rewrite = options.destination_sse.is_some() || source_id.is_some();
         let mut metadata = options.metadata;
         if rewrite && matches!(metadata, CopyMetadata::Copy) {
             let source_info = self
