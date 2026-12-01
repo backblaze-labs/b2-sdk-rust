@@ -590,6 +590,8 @@ async fn replication_read_failure_preserves_transient_retry_classification() {
         .with_replication_configuration(ReplicationConfiguration::new(None, Some(destination())))
         .unwrap();
     let error = client.buckets().update(&id, options).await.unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ReplicationUnreadable);
+    assert!(!error.is_retryable());
     let source = error
         .source()
         .and_then(|source| source.downcast_ref::<b2_sdk::Error>())

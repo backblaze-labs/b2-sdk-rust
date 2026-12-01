@@ -567,6 +567,8 @@ async fn object_lock_read_failure_preserves_transient_retry_classification() {
         )
         .await
         .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ObjectLockUnreadable);
+    assert!(!error.is_retryable());
     let source = error
         .source()
         .and_then(|source| source.downcast_ref::<b2_sdk::Error>())
