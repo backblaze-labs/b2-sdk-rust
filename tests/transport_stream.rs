@@ -239,6 +239,7 @@ async fn raw_name_download_uses_configured_http_proxy() {
         loop {
             match proxy.accept() {
                 Ok((mut socket, _)) => {
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(3)))
                         .unwrap();
@@ -328,6 +329,7 @@ async fn raw_name_download_uses_https_proxy_tunnel_without_sending_token_in_conn
         loop {
             match proxy.accept() {
                 Ok((mut socket, _)) => {
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(3)))
                         .unwrap();
@@ -418,6 +420,7 @@ async fn raw_name_download_honors_no_proxy() {
         loop {
             match origin.accept() {
                 Ok((mut socket, _)) => {
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(3)))
                         .unwrap();
