@@ -1080,3 +1080,39 @@ async fn sse_c_wrong_key_403_is_not_retried() {
     assert!(!error.is_retryable());
     assert_eq!(*mock.0.lock().unwrap(), 1);
 }
+
+#[tokio::test]
+async fn invalid_adopted_download_url_does_not_leak_canaries() {
+    #[derive(Debug)]
+    struct Invalid;
+    impl HttpTransport for Invalid {
+        fn execute(
+            &self,
+            _: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async {
+                let mut response: serde_json::Value = serde_json::from_slice(include_bytes!(
+                    "fixtures/v4/authorize_account_master.json"
+                ))
+                .unwrap();
+                response["apiInfo"]["storageApi"]["downloadUrl"] =
+                    "https://bad host.invalid/file-id-canary?secret=token-canary".into();
+                Ok(Response::new(Bytes::from(response.to_string())))
+            })
+        }
+    }
+    let error = match Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(Invalid)),
+    )
+    .await
+    {
+        Ok(_) => panic!("invalid download endpoint accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidUrlHost);
+    let rendered = format!("{error} {error:?}");
+    assert!(!rendered.contains("file-id-canary"));
+    assert!(!rendered.contains("token-canary"));
+}

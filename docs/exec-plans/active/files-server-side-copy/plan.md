@@ -66,7 +66,8 @@ Each test uses the named requirement in the [copy spec](../../../product-specs/f
 | `copy_too_large_maps_to_typed_error` | `source_too_large` hint and classification | Local size precheck | R9 |
 | `copy_refreshes_once_on_401` | Expired token refreshes once | Concurrent refresh | R10 |
 | `copy_source_404_not_found` | Source 404 classification | Other status codes | R10 |
-| `copy_retry_only_retryable` | Exact file/part retry matrices including file 500 and timeout no-retry, part 500 retry | Live timing | R10, `src/retry/mod.rs` and `docs/b2-contracts.md` |
+| `copy_retry_only_retryable` | Exact file/part HTTP retry matrices, including file 500 and part 500 | Transport failures and live timing | R10, `src/retry/mod.rs` and `docs/b2-contracts.md` |
+| `copy_does_not_retry_unknown_outcome_transport_failure` | Unknown-outcome failure is not replayed for a copy | Live timing | R10 and retry policy |
 
 ## Risks
 

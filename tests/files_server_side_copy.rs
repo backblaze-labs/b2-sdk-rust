@@ -31,9 +31,10 @@ impl HttpTransport for Mock {
             });
         }
         let value: Value = serde_json::from_slice(request.body()).unwrap();
+        let part = value.get("partNumber").and_then(Value::as_u64).unwrap_or(2);
         self.calls.lock().unwrap().push((path.clone(), value));
         let fallback = if path.ends_with("b2_copy_part") {
-            json!({"fileId":"large-id","partNumber":2,"contentLength":3,"contentSha1":"abc"})
+            json!({"fileId":"large-id","partNumber":part,"contentLength":3,"contentSha1":"abc"})
                 .to_string()
         } else {
             include_str!("fixtures/v4/upload_file.json").to_owned()
@@ -219,6 +220,14 @@ async fn copy_part_body_and_number_bounds() {
         mock.calls.lock().unwrap()[0].1,
         json!({"sourceFileId":"source-id","largeFileId":"large-id","partNumber":2,"range":"bytes=1-3"})
     );
+    for part in [1, 10_000] {
+        let result = client
+            .files()
+            .copy_part(&source(), &large, part, CopyPartOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(result.part_number, part);
+    }
 }
 #[tokio::test]
 async fn copy_part_inconsistent_response_errors() {
@@ -340,14 +349,16 @@ async fn copy_rekey_empty_source_content_type_errors() {
         .unwrap()
         .push_back((200, info_response(Some(("sse_c_key_id", "old")), "")));
     let options = CopyOptions::default().destination_sse(key(), Some("new".into()));
-    assert_eq!(
-        client
-            .files()
-            .copy(&source(), &bucket(), "new", options)
-            .await
-            .unwrap_err()
-            .kind(),
-        ErrorKind::InvalidConfig
+    let error = client
+        .files()
+        .copy(&source(), &bucket(), "new", options)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    assert!(
+        error
+            .to_string()
+            .contains("source content type must not be empty")
     );
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
 }
@@ -771,4 +782,85 @@ async fn copy_rekey_info_lookup_error_does_not_leak_key() {
         .unwrap_err();
     assert_eq!(err.status(), Some(403));
     assert!(!format!("{err} {err:?}").contains("KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio="));
+}
+
+#[test]
+fn copy_replace_metadata_is_constructible_from_an_external_crate() {
+    let metadata = CopyMetadata::Replace {
+        content_type: "text/plain".into(),
+        info: BTreeMap::new(),
+    };
+    assert!(matches!(metadata, CopyMetadata::Replace { .. }));
+}
+
+#[cfg(feature = "reqwest-backend")]
+#[tokio::test]
+async fn reqwest_lost_copy_response_is_not_replayed() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut auth, _) = listener.accept().unwrap();
+        let mut input = [0u8; 8192];
+        let _ = auth.read(&mut input).unwrap();
+        let mut fixture: Value =
+            serde_json::from_slice(include_bytes!("fixtures/v4/authorize_account_master.json"))
+                .unwrap();
+        fixture["apiInfo"]["storageApi"]["apiUrl"] = format!("http://{address}").into();
+        fixture["apiInfo"]["storageApi"]["downloadUrl"] = format!("http://{address}").into();
+        let response = fixture.to_string();
+        write!(
+            auth,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response.len(),
+            response
+        )
+        .unwrap();
+        drop(auth);
+        let (mut copy, _) = listener.accept().unwrap();
+        let _ = copy.read(&mut input).unwrap();
+        drop(copy); // Request reached the server; deliberately lose the response.
+        listener.set_nonblocking(true).unwrap();
+        let end = Instant::now() + Duration::from_secs(2);
+        let mut extra = 0;
+        while Instant::now() < end {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    extra += 1;
+                    drop(socket);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(error) => panic!("local listener failed: {error}"),
+            }
+        }
+        extra
+    });
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .api_base(format!("http://{address}"))
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        client
+            .files()
+            .copy(&source(), &bucket(), "new", CopyOptions::default()),
+    )
+    .await
+    .expect("copy must terminate");
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Timeout);
+    assert_eq!(
+        server.join().unwrap(),
+        0,
+        "copy was replayed after its response was lost"
+    );
 }

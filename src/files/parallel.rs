@@ -28,7 +28,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 /// A name to pin or an already-pinned version ID.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum ParallelDownloadTarget {
     /// Resolve the currently visible version from its bucket and name.
@@ -40,6 +40,15 @@ pub enum ParallelDownloadTarget {
     },
     /// Read exactly this version.
     Id(FileId),
+}
+
+impl std::fmt::Debug for ParallelDownloadTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name { .. } => f.write_str("Name([REDACTED])"),
+            Self::Id(_) => f.write_str("Id([REDACTED])"),
+        }
+    }
 }
 
 /// Configuration for bounded parallel downloads.

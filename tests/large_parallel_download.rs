@@ -350,6 +350,21 @@ async fn concurrency_and_chunk_size_out_of_range_rejected() {
         assert_eq!(err.kind(), b2_sdk::ErrorKind::InvalidConfig);
     }
     assert!(mock.calls.lock().unwrap().is_empty());
+    for limit in [1, 32] {
+        let mut reader = client
+            .files()
+            .parallel_download(
+                ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
+                ParallelDownloadOptions::default()
+                    .chunk_size(2)
+                    .concurrency(limit),
+            )
+            .await
+            .expect("boundary concurrency must be accepted");
+        while let Some(chunk) = reader.next().await {
+            chunk.unwrap();
+        }
+    }
 }
 
 #[tokio::test]
@@ -750,4 +765,15 @@ async fn empty_name_200_yields_empty_stream() {
         .unwrap();
     assert!(reader.next().await.is_none());
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn parallel_target_debug_redacts_file_identity() {
+    let id = ParallelDownloadTarget::Id(FileId::new("private-file-id-canary").unwrap());
+    let name = ParallelDownloadTarget::Name {
+        bucket: BucketName::new("bucket").unwrap(),
+        name: "private-name-canary".into(),
+    };
+    assert!(!format!("{id:?}").contains("private-file-id-canary"));
+    assert!(!format!("{name:?}").contains("private-name-canary"));
 }

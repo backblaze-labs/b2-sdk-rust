@@ -642,7 +642,8 @@ fn session_from_response(
 ) -> Result<AuthSession, Error> {
     let storage = response.api_info.storage_api;
     host::validate(&storage.api_url, host_policy)?;
-    host::validate(&storage.download_url, host_policy)?;
+    host::validate(&storage.download_url, host_policy)
+        .map_err(|_| Error::invalid_url_host("invalid download host"))?;
     Ok(AuthSession::new(
         response.account_id,
         response.authorization_token,
@@ -662,7 +663,8 @@ fn session_from_stored(
     host_policy: HostPolicy,
 ) -> Result<AuthSession, Error> {
     host::validate(&stored.api_url, host_policy)?;
-    host::validate(&stored.download_url, host_policy)?;
+    host::validate(&stored.download_url, host_policy)
+        .map_err(|_| Error::invalid_url_host("invalid download host"))?;
     Ok(AuthSession::new(
         stored.account_id,
         stored.authorization_token,
