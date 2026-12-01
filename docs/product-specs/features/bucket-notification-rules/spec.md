@@ -41,7 +41,7 @@ path:line cited per requirement); anything blazer does not define is labeled "re
 
 ## Design
 
-`src/buckets/notifications.rs` defines `NotificationRule`, `NotificationTarget` (an extensible enum with a `Webhook` variant and a catch-all), `WebhookTarget`, `CustomHeader` and a `Secret` wrapper shared with the transport-auth redaction type. The two calls are `async fn`s on `BucketsClient` using the shared executor. `update_rules` takes a `tokio::sync::Mutex` from a map keyed by bucket ID held in `ClientInner`, reads, applies the caller's closure to the `Vec`, and writes, holding the per-bucket guard across the awaits (intentional and documented). The map entry is removed when unused to bound memory.
+`src/buckets/notifications.rs` defines `NotificationRule`, `NotificationTarget` (an extensible enum with a `Webhook` variant and a catch-all), `WebhookTarget`, `CustomHeader` and a `Secret` wrapper shared with the transport-auth redaction type. The two calls are `async fn`s on `BucketsClient` using the shared API retry and 401-refresh executor, including an authorized GET path. `update_rules` holds a process-wide per-bucket async lock across its read and write and applies a synchronous fallible closure; the callback error aborts without writing and is returned separately from SDK errors. The registry safely evicts a lock only when no waiter or holder can still reference it. Independently constructed clients in the same process share the registry; other processes are not coordinated.
 
 ## How each constraint in the intent is met
 

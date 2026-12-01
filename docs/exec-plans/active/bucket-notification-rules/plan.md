@@ -13,7 +13,7 @@ Wave: 3. Depends on: foundation (Wave 0) — core-types, transport-auth, errors-
 Also depends on: bucket-crud (Wave 1) for bucket IDs and the executor path.
 
 ## Files that change
-- `src/notifications.rs` (ARCHITECTURE.md): `NotificationRule`, target configuration, `notification_rules`, `set_notification_rules`, `update_rules`, per-bucket in-process lock map, redacting wrapper for the signing secret and custom header values
+- `src/buckets/notifications.rs` (behind `unstable-data-plane`): `NotificationRule`, target configuration, `notification_rules`, `set_notification_rules`, `update_rules`, per-bucket in-process lock map, redacting wrapper for the signing secret and custom header values
 - `src/types/`: wire types, catch-all enums for target type and event type
 - `src/client.rs`: expose via the buckets client (`client.buckets()`)
 - Tests: `tests/notifications_rules.rs`
@@ -67,3 +67,25 @@ This capability's **Done** condition is extended: `cargo run` in simulator mode 
 **every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
 Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
 remain the offline gate.
+
+
+## Public API, GET execution, and locking
+
+Expose a synchronous closure `FnOnce(&mut Vec<NotificationRule>) -> Result<(), E>`; an error
+aborts without a set call. Return `Result<Vec<NotificationRule>, NotificationUpdateError<E>>` so
+caller-defined errors remain usable, and return the stored rules on success. Document replace-all,
+process-local serialization, and cross-process stale-read data-loss risk in rustdoc. R8 holds a
+network operation open rather than blocking the synchronous closure.
+
+Use a process-wide per-bucket registry, shared by independently constructed clients. Both
+lookup/insertion and eviction hold the same map mutex. A lease holds a strong reference while
+waiting or executing; remove a map-owned entry only when the registry and the departing lease
+are the only strong owners, so no waiting task can acquire a different lock. Exercise three
+concurrent tasks, cancellation, and distinct-bucket progress.
+
+Add an authorized GET-with-query path to `src/client.rs` that shares the API retry executor and
+401 refresh gate. Tests must cover GET wire method and query, 401 refresh and 503 retry. Use
+`Secret<String>` for webhook secrets and custom header values, explicitly exposing them only in
+wire serialization. Assert a fixed 32-character secret and header values in outgoing JSON, plus
+redaction of canaries in diagnostics and errors. The simulator-unsupported clause overrides the
+earlier demo PASS wording. Fixture names above are planned new files.
