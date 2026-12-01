@@ -165,6 +165,7 @@ async fn list_follows_cursor_until_null_and_yields_last_batch() {
     assert_eq!(names, ["one", "three"]);
     let requests = mock.requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0]["accountId"], "0123456789ab");
     assert_eq!(requests[0]["maxKeyCount"], 2);
     assert_eq!(requests[1]["startApplicationKeyId"], "cursor-1");
     assert_eq!(requests[2]["startApplicationKeyId"], "cursor-2");

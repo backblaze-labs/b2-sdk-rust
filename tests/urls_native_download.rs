@@ -337,3 +337,10 @@ async fn authorized_url_uses_host_from_refreshed_session() {
     assert!(url.expose().starts_with("https://f001.backblazeb2.com/"));
     assert_eq!(*mock.auth_count.lock().unwrap(), 2);
 }
+
+#[test]
+fn authorized_url_spec_describes_both_bucket_identifiers() {
+    let spec = include_str!("../docs/product-specs/features/urls-native-download/spec.md");
+    assert!(spec.contains("urls().auth_url(bucket_id, bucket_name, name, ttl, disposition)"));
+    assert!(spec.contains("ID and name of the same bucket"));
+}

@@ -175,6 +175,15 @@ async fn range_header_forms_and_invalid_offsets() {
             .await
             .is_err()
     );
+    let error = match client
+        .files()
+        .download_content(&bucket, "name", DownloadOptions::default().range(-1, 0))
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("negative offset accepted for zero length"),
+    };
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
     assert_eq!(
         mock.calls.lock().unwrap().as_slice(),
         &[
@@ -1443,5 +1452,104 @@ async fn bounded_range_resumes_from_next_unread_byte() {
                 "bytes=3-4".into()
             )
         ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_body_eof_resumes_by_id() {
+    #[derive(Debug, Default)]
+    struct Short(Mutex<Vec<(String, Option<String>)>>);
+    impl HttpTransport for Short {
+        fn execute(
+            &self,
+            _: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async {
+                Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
+                    "fixtures/v4/authorize_account_master.json"
+                ))))
+            })
+        }
+        fn execute_stream(
+            &self,
+            req: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        {
+            let mut calls = self.0.lock().unwrap();
+            calls.push((
+                req.uri().path_and_query().unwrap().as_str().into(),
+                req.headers()
+                    .get("range")
+                    .map(|v| v.to_str().unwrap().into()),
+            ));
+            let first = calls.len() == 1;
+            let body: b2_sdk::transport::ResponseBody = if first {
+                Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from_static(
+                    b"ab",
+                ))]))
+            } else {
+                Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from_static(
+                    b"c",
+                ))]))
+            };
+            let response = if first {
+                Response::builder()
+                    .status(200)
+                    .header("content-length", "3")
+                    .header("x-bz-file-id", "id")
+                    .body(body)
+                    .unwrap()
+            } else {
+                Response::builder()
+                    .status(206)
+                    .header("content-length", "1")
+                    .header("content-range", "bytes 2-2/3")
+                    .body(body)
+                    .unwrap()
+            };
+            Box::pin(async move { Ok(response) })
+        }
+    }
+    let mock = Arc::new(Short::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let mut reader = client
+        .files()
+        .download_content(
+            &BucketName::new("bucket").unwrap(),
+            "name",
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reader.next().await {
+        bytes.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(bytes, b"abc");
+    assert_eq!(
+        mock.0.lock().unwrap()[1],
+        (
+            "/b2api/v4/b2_download_file_by_id?fileId=id".into(),
+            Some("bytes=2-".into())
+        )
+    );
+}
+
+#[test]
+fn range_options_docs_describe_negative_zero_offset() {
+    let source = include_str!("../src/files/download.rs");
+    let docs = source
+        .split("pub fn range(")
+        .next()
+        .unwrap()
+        .rsplit("impl DownloadOptions")
+        .next()
+        .unwrap();
+    assert!(
+        docs.contains(
+            "A negative offset returns `InvalidConfig`, including when the length is zero."
+        )
     );
 }

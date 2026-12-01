@@ -124,6 +124,7 @@ impl UrlClient {
     }
 
     /// Obtain a prefix-scoped bearer credential URL; the entire name is the authorized prefix.
+    /// `bucket_id` and `bucket` must identify the same bucket.
     /// The URL also authorizes files whose names start with that prefix, not just this file.
     pub async fn auth_url(
         &self,
