@@ -50,8 +50,7 @@ length.
   in-callback guard detects overlap) and `callback_can_reenter_client_without_deadlock` (blazer
   `TestProgressSlowCallbackCanReenterTransfer`, `TestProgressCallbackCanReenterClientStatus`).
 - **R3.** An upload whose source length is known (file, buffer, seekable reader, including a resume of one) MUST
-  report the source length remaining at transfer start as `total` (including reused parts credited by R7); a stream of unknown length MUST report `-1`; an empty source MUST report
-  `0`. (Blazer sets the total only from a successful size probe in `ReadFrom`, otherwise `-1`.) — Verify:
+  report the source length remaining at transfer start as `total` (including reused parts credited by R7); a stream of unknown length MUST report `-1` even when it yields no bytes; a known empty source MUST report `0`. (Blazer sets the total only from a successful size probe in `ReadFrom`, otherwise `-1`.) — Verify:
   `known_and_unknown_totals`.
 - **R4.** A successful whole-object download MUST report `Content-Length` as `total`; required content length
   and range validation remain unchanged, so missing required headers are errors. A finite range MUST report the bytes
@@ -62,9 +61,10 @@ length.
   `range_total_is_clipped_at_eof_and_zero_range_makes_no_request`.
 - **R5.** The final reported `done` for a fully successful transfer MUST equal the payload bytes transferred. —
   Verify: `terminal_done_equals_bytes_on_success`.
-- **R6.** A terminal callback MUST be emitted exactly once on success, failure and cancellation (even for a
-  zero-byte transfer and even if it repeats the last value), no callback MUST follow it, and the terminal callback
-  alone does not imply success. It MUST be delivered before the transfer's `close`/`finish`/stream-end returns
+- **R6.** Except after a callback panic (R9), a terminal callback MUST be emitted exactly once on success, failure and
+  cancellation (even for a zero-byte transfer and even if it repeats the last value), no callback MUST follow it,
+  and the terminal callback alone does not imply success. Forced future cancellation initiates terminal delivery
+  asynchronously because Rust drop cannot await; explicit completion waits for the terminal callback. It MUST be delivered before the transfer's `close`/`finish`/stream-end returns
   (blazer `finish` waits for the owner). — Verify: `terminal_callback_fires_on_error_and_cancel_and_result_is_err`,
   `zero_byte_transfer_emits_terminal`, `no_callback_after_terminal`.
 - **R7.** A resumed multipart upload MUST credit the bytes of each already-completed part to `done` when the upload
