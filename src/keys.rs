@@ -225,42 +225,29 @@ impl KeysClient {
             client: self.client.clone(),
             size: size.min(10_000),
             cursor: None,
-            done: false,
-            pending: std::collections::VecDeque::new(),
         };
-        Ok(futures_util::stream::try_unfold(
-            state,
-            |mut state| async move {
-                loop {
-                    if let Some(key) = state.pending.pop_front() {
-                        return Ok(Some((key, state)));
-                    }
-                    if state.done {
-                        return Ok(None);
-                    }
-                    let mut body = serde_json::json!({"accountId": state.client.account_id(), "maxKeyCount": state.size});
-                    if let Some(cursor) = &state.cursor {
-                        body["startApplicationKeyId"] = serde_json::Value::String(cursor.clone());
-                    }
-                    let bytes = serde_json::to_vec(&body)
-                        .map_err(|_| Error::serialization("encoding key listing request"))?;
-                    let response = state
-                        .client
-                        .send_api("b2_list_keys", Bytes::from(bytes))
-                        .await?;
-                    if !response.status().is_success() {
-                        return Err(Error::from_api_response(&response));
-                    }
-                    let page: ListPage = serde_json::from_slice(response.body())
-                        .map_err(|_| Error::serialization("parsing key listing response"))?;
-                    state.cursor = page
-                        .next_application_key_id
-                        .filter(|cursor| !cursor.is_empty());
-                    state.done = state.cursor.is_none();
-                    state.pending = page.keys.into();
-                }
-            },
-        ))
+        Ok(crate::listing::paginate(state, |mut state| async move {
+            let mut body = serde_json::json!({"accountId": state.client.account_id(), "maxKeyCount": state.size});
+            if let Some(cursor) = &state.cursor {
+                body["startApplicationKeyId"] = serde_json::Value::String(cursor.clone());
+            }
+            let bytes = serde_json::to_vec(&body)
+                .map_err(|_| Error::serialization("encoding key listing request"))?;
+            let response = state
+                .client
+                .send_api("b2_list_keys", Bytes::from(bytes))
+                .await?;
+            if !response.status().is_success() {
+                return Err(Error::from_api_response(&response));
+            }
+            let page: ListPage = serde_json::from_slice(response.body())
+                .map_err(|_| Error::serialization("parsing key listing response"))?;
+            state.cursor = page
+                .next_application_key_id
+                .filter(|cursor| !cursor.is_empty());
+            let done = state.cursor.is_none();
+            Ok((state, page.keys.into(), done))
+        }))
     }
 
     /// Revoke a key and return its metadata.
@@ -316,8 +303,6 @@ struct ListState {
     client: Client,
     size: u32,
     cursor: Option<String>,
-    done: bool,
-    pending: std::collections::VecDeque<Key>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

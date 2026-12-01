@@ -477,3 +477,48 @@ async fn blazer_create_fixture_is_parsed() {
     assert_eq!(created.application_key.expose(), "s");
     assert_eq!(created.key.expiration_timestamp, None);
 }
+
+#[tokio::test]
+async fn key_listing_error_is_yielded_once_and_never_restarts() {
+    use futures_util::StreamExt;
+    #[derive(Debug, Default)]
+    struct Failing(Mutex<usize>);
+    impl HttpTransport for Failing {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let path = request.uri().path();
+            let (status, body) = if path.ends_with("b2_authorize_account") {
+                (
+                    200,
+                    include_str!("fixtures/v4/authorize_account_master.json"),
+                )
+            } else {
+                *self.0.lock().unwrap() += 1;
+                (
+                    403,
+                    r#"{"status":403,"code":"unauthorized","message":"denied"}"#,
+                )
+            };
+            Box::pin(async move {
+                Ok(Response::builder()
+                    .status(status)
+                    .body(Bytes::copy_from_slice(body.as_bytes()))
+                    .unwrap())
+            })
+        }
+    }
+    let mock = Arc::new(Failing::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let stream = client.keys().list(None).unwrap();
+    futures_util::pin_mut!(stream);
+    assert_eq!(
+        stream.next().await.unwrap().unwrap_err().status(),
+        Some(403)
+    );
+    assert!(stream.next().await.is_none());
+    assert_eq!(*mock.0.lock().unwrap(), 1);
+}

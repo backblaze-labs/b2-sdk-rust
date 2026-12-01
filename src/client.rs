@@ -225,6 +225,11 @@ impl Client {
         crate::buckets::BucketsClient::new(self.clone())
     }
 
+    /// Access file operations.
+    pub fn files(&self) -> crate::files::FilesClient {
+        crate::files::FilesClient::new(self.clone())
+    }
+
     /// Access application-key operations.
     pub fn keys(&self) -> crate::keys::KeysClient {
         crate::keys::KeysClient::new(self.clone())
