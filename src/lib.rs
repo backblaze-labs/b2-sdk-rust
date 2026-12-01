@@ -31,7 +31,9 @@ pub mod types;
 pub mod urls;
 
 pub use auth::FileSessionStore;
-pub use client::{Client, ClientOptions};
+pub use client::{
+    Client, ClientOptions, PersistenceOperation, PersistenceWarning, PersistenceWarnings,
+};
 pub use error::{Error, ErrorKind};
 pub use secret::Secret;
 pub use types::CoreError;

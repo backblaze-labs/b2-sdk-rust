@@ -427,11 +427,17 @@ async fn refresh_save_failure_keeps_new_in_memory_session() {
     )
     .await
     .unwrap();
-    let error = client
+    client
         .send_api("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
         .await
-        .unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::SessionStore);
+        .unwrap();
+    let warnings = client.take_persistence_warnings();
+    assert_eq!(warnings.warnings.len(), 1);
+    assert_eq!(
+        warnings.warnings[0].operation,
+        b2_sdk::PersistenceOperation::Save
+    );
+    assert!(std::error::Error::source(&warnings.warnings[0].error).is_some());
     client
         .send_api("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
         .await
@@ -484,7 +490,7 @@ async fn incomplete_or_unsupported_document_reauthorizes() {
     }
 }
 #[tokio::test]
-async fn clear_failure_prevents_reauthorization() {
+async fn clear_failure_is_reported_but_reauthorization_succeeds() {
     use b2_sdk::transport::ScriptedFailure;
     #[derive(Debug)]
     struct FailingClear;
@@ -519,12 +525,18 @@ async fn clear_failure_prevents_reauthorization() {
     )
     .await
     .unwrap();
-    let error = client
+    client
         .send_api("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
         .await
-        .unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::SessionStore);
-    assert_eq!(sim.calls().get("b2_authorize_account"), Some(&1));
+        .unwrap();
+    let warnings = client.take_persistence_warnings();
+    assert_eq!(warnings.warnings.len(), 1);
+    assert_eq!(
+        warnings.warnings[0].operation,
+        b2_sdk::PersistenceOperation::Clear
+    );
+    assert!(std::error::Error::source(&warnings.warnings[0].error).is_some());
+    assert_eq!(sim.calls().get("b2_authorize_account"), Some(&2));
 }
 
 #[tokio::test]
@@ -628,7 +640,7 @@ fn session_store_breaking_change_has_migration_notice() {
 }
 
 #[test]
-fn clearing_invalid_cache_removes_it_but_loose_file_is_error() {
+fn clearing_unidentifiable_cache_preserves_it_but_loose_file_is_error() {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = private_tempdir();
@@ -636,9 +648,13 @@ fn clearing_invalid_cache_removes_it_but_loose_file_is_error() {
     let store = FileStore::new(&path);
     for bytes in [b"invalid json".to_vec(), vec![b'x'; (1 << 20) + 1]] {
         store.save(&session()).unwrap();
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
         store.clear("synthetic-id").unwrap();
-        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "unknown key must not be deleted"
+        );
     }
     #[cfg(unix)]
     {

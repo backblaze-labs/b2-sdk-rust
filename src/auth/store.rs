@@ -5,6 +5,8 @@
 //! document. The application key is **never** stored — only the token and endpoints, exactly the
 //! fields blazer's `AuthData` persists. A corrupt, oversized (> 1 MiB) or key-mismatched file is a
 //! cache miss for `Client::new`; direct store loads report corruption as `SessionStoreError::Invalid`.
+//! Clearing is best-effort by key ID, without cross-process locking: another writer can race the
+//! identity check and removal. An unidentifiable corrupt cache is left in place until a later save.
 
 use crate::types::auth::Allowed;
 use crate::types::{AccountId, B2TimestampMillis};
@@ -102,9 +104,9 @@ impl From<std::io::Error> for SessionStoreError {
 pub trait SessionStore: Send + Sync + fmt::Debug {
     /// Load a matching cached session, or return `None` for a missing or different key.
     fn load(&self, application_key_id: &str) -> Result<Option<StoredSession>, SessionStoreError>;
-    /// Save a session; failures are returned to the caller.
+    /// Save a session; construction failures are returned, refresh failures are queued as warnings.
     fn save(&self, session: &StoredSession) -> Result<(), SessionStoreError>;
-    /// Clear a stale session. A missing entry is not an error.
+    /// Clear a stale session for this key. A missing entry is not an error; refresh failures are queued as warnings.
     fn clear(&self, application_key_id: &str) -> Result<(), SessionStoreError>;
 }
 
@@ -290,8 +292,8 @@ impl SessionStore for FileStore {
         // Check the stored key first; the file store uses last-writer-wins replacement across
         // processes, so this check and removal are not an atomic compare-and-delete.
         match self.read_locked(id) {
-            Ok(None) => return Ok(()),
-            Ok(Some(_)) | Err(SessionStoreError::Invalid(_)) => (),
+            Ok(None) | Err(SessionStoreError::Invalid(_)) => return Ok(()),
+            Ok(Some(_)) => (),
             Err(error) => return Err(error),
         }
         match std::fs::remove_file(&self.path) {

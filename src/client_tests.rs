@@ -935,3 +935,24 @@ async fn keys_create_uses_v3_and_preserves_v4_for_other_calls() {
     assert_eq!(seen[1], "/b2api/v3/b2_create_key");
     assert_eq!(seen[2], "/b2api/v4/b2_list_keys");
 }
+
+#[test]
+fn persistence_warning_queue_bounds_memory_and_reports_overflow() {
+    let queue = Mutex::new(PersistenceWarnings::default());
+    for _ in 0..65 {
+        record_persistence_warning(
+            &queue,
+            PersistenceOperation::Clear,
+            Error::new(ErrorKind::SessionStore, "failure"),
+        );
+    }
+    let state = queue.lock().unwrap();
+    assert_eq!(state.warnings.len(), 64);
+    assert_eq!(state.dropped, 1);
+    assert!(
+        state
+            .warnings
+            .iter()
+            .all(|warning| warning.operation == PersistenceOperation::Clear)
+    );
+}

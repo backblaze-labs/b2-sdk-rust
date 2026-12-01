@@ -28,13 +28,56 @@ use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 #[cfg(feature = "reqwest-backend")]
 use crate::transport::ReqwestTransport;
 
 /// The default authorize endpoint base.
 const DEFAULT_API_BASE: &str = "https://api.backblazeb2.com";
+
+/// The persistence step that failed during a successful refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PersistenceOperation {
+    /// Clearing the stale cached session failed.
+    Clear,
+    /// Saving the refreshed session failed.
+    Save,
+}
+
+/// A non-fatal persistence failure recorded during refresh.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct PersistenceWarning {
+    /// The persistence operation that failed.
+    pub operation: PersistenceOperation,
+    /// The classified error; its source retains the store's error when available.
+    pub error: Error,
+}
+
+/// Warnings drained from a client and the count discarded after the queue reached its limit.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct PersistenceWarnings {
+    /// The earliest 64 warnings since the last drain, in recorded order.
+    pub warnings: Vec<PersistenceWarning>,
+    /// Additional warnings omitted after the limit, counted with saturation.
+    pub dropped: u64,
+}
+
+fn record_persistence_warning(
+    queue: &Mutex<PersistenceWarnings>,
+    operation: PersistenceOperation,
+    error: Error,
+) {
+    let mut state = queue.lock().unwrap_or_else(|e| e.into_inner());
+    if state.warnings.len() < 64 {
+        state.warnings.push(PersistenceWarning { operation, error });
+    } else {
+        state.dropped = state.dropped.saturating_add(1);
+    }
+}
 
 /// Options for [`Client::new`]: a custom transport, an API-base override, a `User-Agent` suffix, a
 /// session store, and the `danger_`-prefixed host-allowlist override for the local simulator (R8).
@@ -122,6 +165,7 @@ struct ClientInner {
     user_agent: String,
     host_policy: HostPolicy,
     store: Arc<dyn SessionStore>,
+    persistence_warnings: Arc<Mutex<PersistenceWarnings>>,
     session: RwLock<SessionState>,
     /// Serializes refreshes so concurrent 401s coalesce onto one `b2_authorize_account` (R4).
     refresh_lock: tokio::sync::Mutex<()>,
@@ -219,6 +263,7 @@ impl Client {
                 user_agent,
                 host_policy,
                 store,
+                persistence_warnings: Arc::new(Mutex::new(PersistenceWarnings::default())),
                 session: RwLock::new(SessionState {
                     session: Arc::new(session),
                     generation: 0,
@@ -229,6 +274,33 @@ impl Client {
                 seed: AtomicU64::new(0),
             }),
         })
+    }
+
+    /// Atomically drain non-fatal session-store failures from refreshes shared by all clones.
+    ///
+    /// A successful operation can still leave a stale on-disk cache after clear or save fails.
+    /// Poll this method to observe such failures; the first 64 are retained and `dropped` counts
+    /// additional failures. A cancelled operation's blocking store task may report its failure
+    /// after that operation is dropped, so poll again after the task finishes. Errors supplied by
+    /// a custom store may contain sensitive information. Errors during initial client construction
+    /// remain fatal and are returned directly.
+    ///
+    /// ```no_run
+    /// # fn inspect(client: &b2_sdk::Client) {
+    /// let report = client.take_persistence_warnings();
+    /// for warning in report.warnings {
+    ///     eprintln!("cache step {:?}: {:?}", warning.operation, warning.error.kind());
+    /// }
+    /// if report.dropped != 0 { eprintln!("additional cache failures: {}", report.dropped); }
+    /// # }
+    /// ```
+    pub fn take_persistence_warnings(&self) -> PersistenceWarnings {
+        let mut state = self
+            .inner
+            .persistence_warnings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *state)
     }
 
     /// The authorized account ID.
@@ -606,12 +678,30 @@ impl ClientInner {
         }
         let store = self.store.clone();
         let key_id = self.credentials.key_id.as_str().to_owned();
-        tokio::task::spawn_blocking(move || store.clear(&key_id))
-            .await
-            .map_err(|_| Error::new(crate::ErrorKind::SessionStore, "session store task failed"))?
-            .map_err(store_error)?;
-        // Install the refreshed session before persistence: if saving fails this operation returns
-        // the error, but later calls use the new token rather than repeatedly reauthorizing.
+        let warnings = self.persistence_warnings.clone();
+        let queue_for_join = warnings.clone();
+        if tokio::task::spawn_blocking(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.clear(&key_id)));
+            if let Err(error) = result
+                .map_err(|_| {
+                    Error::new(crate::ErrorKind::SessionStore, "session store task failed")
+                })
+                .and_then(|result| result.map_err(store_error))
+            {
+                record_persistence_warning(&warnings, PersistenceOperation::Clear, error);
+            }
+        })
+        .await
+        .is_err()
+        {
+            record_persistence_warning(
+                &queue_for_join,
+                PersistenceOperation::Clear,
+                Error::new(crate::ErrorKind::SessionStore, "session store task failed"),
+            );
+        }
+        // Availability wins: install the fresh session before attempting persistence.
         let session = do_authorize(
             &self.transport,
             &self.credentials,
@@ -626,7 +716,30 @@ impl ClientInner {
             state.session = Arc::new(session);
             state.generation += 1;
         }
-        save_store(self.store.clone(), snapshot).await?;
+        let store = self.store.clone();
+        let warnings = self.persistence_warnings.clone();
+        let queue_for_join = warnings.clone();
+        if tokio::task::spawn_blocking(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.save(&snapshot)));
+            if let Err(error) = result
+                .map_err(|_| {
+                    Error::new(crate::ErrorKind::SessionStore, "session store task failed")
+                })
+                .and_then(|result| result.map_err(store_error))
+            {
+                record_persistence_warning(&warnings, PersistenceOperation::Save, error);
+            }
+        })
+        .await
+        .is_err()
+        {
+            record_persistence_warning(
+                &queue_for_join,
+                PersistenceOperation::Save,
+                Error::new(crate::ErrorKind::SessionStore, "session store task failed"),
+            );
+        }
         Ok(())
     }
 

@@ -15,8 +15,7 @@ The existing public `FileStore` name remains available, with `FileSessionStore` 
 `load` and `save` return `Result<_, SessionStoreError>`, and `clear` is added. This is a
 breaking change for custom store implementations in the unreleased SDK. `ClientOptions::session_store`
 accepts an `Arc<dyn SessionStore>`. Storage I/O errors map to `ErrorKind::SessionStore`, retaining a
-source error; invalid cache data is a miss. On refresh, install the newly authorized in-memory session
-before saving; return any save error for that operation, without discarding the new session.
+source error; invalid cache data is a miss. On refresh, install the newly authorized in-memory session before saving; clear/save failures are non-fatal and observable via `Client::take_persistence_warnings` (D6). Keyed clear is best effort without cross-process locking (D5).
 
 ## Files that change
 - `src/auth/store.rs`: `FileSessionStore` (load/save/clear), the versioned JSON session document, `SessionStoreError::{Invalid, Io}`, mode checks (unix), atomic write.
@@ -33,7 +32,7 @@ before saving; return any save error for that operation, without discarding the 
 3. Implement `save`: serialize, reject over 1 MiB leaving the old file, create parent 0700, unique sibling temp created exclusively at 0600, write, fsync, rename, remove temp on any failure; Windows rename retry up to 2 s (R4, R5).
 4. Implement `clear` (not-found is fine) and serialize store operations in-process (R6, R10).
 5. Wire `Client::new`: load, compare key ID (R7), completeness (R4), foundation endpoint validation before any token is sent (R8), adopt (no authorize, R2) or authorize and save (R3); `Invalid` is a miss, other errors are returned (R9). Run file work on `spawn_blocking`.
-6. Wire the 401 refresh path: clear the store, re-authorize, install the session in memory, save; clear or save failures are returned (R6).
+6. Wire the 401 refresh path: attempt keyed clear, re-authorize, install the session in memory, save; record clear/save failures in a bounded shared warning channel even if the awaiting future is cancelled (R6, D5, D6).
 7. Fill the demo stub and add the changie fragment. Add a compile-tested example describing cache misses, errors, permissions, no at-rest encryption, and Windows limitations. Pin the versioned camelCase format with an independent fixture; exercise concurrent separate store instances.
 
 ## Risks

@@ -98,7 +98,9 @@ research and the Core SDKs page disagree, the Core SDKs page wins.
   store, constructs a new client from it, and asserts no authorize call occurs; a corrupt-file test
   asserts a clean reauthorize. The `SessionStore` trait returns typed errors and supports clearing;
   custom implementations must migrate from the original best-effort interface. I/O and unsafe mode
-  errors surface as `ErrorKind::SessionStore`, while invalid cache data is a client cache miss.
+  errors during construction surface as `ErrorKind::SessionStore`, while invalid cache data is a client cache miss.
+  During refresh, clear/save failures are non-fatal and available through `Client::take_persistence_warnings`;
+  see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D6.
 - **R9.** No whole-call timeout is set by default; the caller bounds an operation with a context/deadline.
   Connect and idle-pool timeouts have documented defaults (connect 10s, pool-idle 60s) — recommendation
   (blazer silent: it uses Go's `http.DefaultTransport`, `base/base.go` `getTransport`, and no whole-call

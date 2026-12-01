@@ -20,8 +20,8 @@ Items marked "recommendation (blazer silent)" are additions with no blazer count
 ## What it does
 Provides a file-backed session store. With it, `Client::new` loads a valid cached session (token, endpoints,
 part sizes, allowed scope) and skips `b2_authorize_account`; otherwise it authorizes and writes the new session.
-After an expired-token 401 the stale file is cleared, the client re-authorizes and the new session is written
-back. Writes use atomic replace and private permissions.
+After an expired-token 401 the stale file is cleared on a best-effort keyed basis, the client re-authorizes and the new session is written
+back. Refresh persistence failures are reported as non-fatal warnings. Writes use atomic replace and private permissions.
 
 ## What it does not do
 Does not store the application key (the caller supplies it again for reauthorization). Does not provide
@@ -33,12 +33,11 @@ format is the SDK's own versioned JSON, not interchangeable with blazer's file.
 ## Limits & caveats
 Async-only (tokio); file I/O runs on the blocking pool. Missing, corrupt, oversized (over 1 MiB) or incomplete
 files cause a fresh authorize; genuine I/O errors (permissions, disk full, a file not mode 0600 or a parent
-directory with group/other bits on POSIX) are returned, not swallowed, and so is a failure to write the new
-session after authorizing. Keep the file and its parent directory private and out of source control, logs and
+directory with group/other bits on POSIX) are returned during construction, not swallowed, and so is a failure to write the initial
+session after authorizing. During refresh, clear or save failures are reported through `Client::take_persistence_warnings` while the refreshed session remains usable. The shared warning queue retains 64 records and reports an overflow count; callers must drain it. Keep the file and its parent directory private and out of source control, logs and
 shared backups. The directory is created 0700 but an existing parent must already be private (blazer parity). On
 Windows, mode bits do not make the file private; use a protected user-profile directory. A caller that reads the
-store directly sees `Invalid` for a corrupt or oversized file; `Client::new` treats it as a cache miss. Errors are
-returned per call, so, unlike blazer's shared `Err()`, one client cannot see another's error.
+store directly sees `Invalid` for a corrupt or oversized file; `Client::new` treats it as a cache miss. Construction errors are returned per call. Refresh warnings are shared by clones of one client and atomically drained; separate clients do not share them.
 
 ## Requirements
 
@@ -65,10 +64,17 @@ returned per call, so, unlike blazer's shared `Err()`, one client cannot see ano
   On Windows a rename that fails on a sharing violation is retried for up to 2 seconds (blazer `renameReplace`).
   — Verify: `write_is_atomic_and_private` (mode bits asserted on unix; an injected rename failure leaves the old
   file intact and no temp file behind).
-- **R6.** On a 401-triggered refresh the store MUST be cleared (file removed; not-found is fine) before
-  re-authorizing, and the new session MUST be written after, so the next process starts with the new token. A
-  clear failure MUST be returned. Install a newly authorized session in memory before saving it; a save failure is returned for that operation while later operations use the new session. (Blazer `reauthorizeAccount` calls `clearAccountInfo` first.) — Verify:
-  `refresh_clears_then_updates_store` (store call order: clear, then save; second process reads the new token).
+- **R6.** On a 401-triggered refresh, attempt a best-effort keyed clear before reauthorizing, and save the new
+  session afterward. A clear or save failure MUST be recorded in the shared, bounded `Client::take_persistence_warnings`
+  side channel without blocking an otherwise successful refresh or operation. Install the freshly authorized session
+  in memory before save; a failure remains observable even if the awaiting operation is cancelled. Missing,
+  corrupt, or oversized cache data is a miss; an unidentifiable cache is not deleted by keyed clear. The check
+  and removal are not atomic across processes; a racing writer can lose its cache, causing a later reauthorization,
+  but a wrong-key session is never adopted. — Verify: `clear_failure_is_reported_without_blocking_refresh`,
+  `save_failure_is_reported_without_blocking_refresh`, `both_failures_are_reported_in_order_across_clones`,
+  `cancelled_clear_still_records_failure`, `cancelled_save_still_records_failure`,
+  `clearing_a_different_key_keeps_the_cached_session`, `clearing_unidentifiable_cache_preserves_it_but_loose_file_is_error`,
+  and `expired_token_clears_before_authorize_and_saves_after`.
 - **R7.** A cached session whose key ID differs from the supplied key ID MUST be ignored (fresh authorize, file
   overwritten). Blazer behavior (`usableCachedAuthData`). — Verify: `other_key_id_session_is_ignored`.
 - **R8.** Cached `apiUrl`, `downloadUrl` and `s3ApiUrl` MUST pass the foundation endpoint validation
@@ -79,7 +85,7 @@ returned per call, so, unlike blazer's shared `Err()`, one client cannot see ano
 - **R9.** Real I/O failures MUST surface as a typed error, MUST NOT be reported as corruption, and MUST NOT trigger
   a silent re-authorize: an unreadable file, an unwritable directory, a failure saving the fresh session, and (on
   POSIX) a session file whose mode is not exactly 0600 or a parent directory with any group/other permission bit.
-  `Client::new` returns `ErrorKind::SessionStore` with the underlying `SessionStoreError` in the source chain. (Blazer `AuthData` and `write`: mode checks yield errors that do not match
+  `Client::new` returns `ErrorKind::SessionStore` with the underlying `SessionStoreError` in the source chain. Refresh clear/save errors instead appear in the warning channel (R6). (Blazer `AuthData` and `write`: mode checks yield errors that do not match
   `ErrInvalidAccountInfo`, which `authorizeAccount` returns.) — Verify: `unwritable_dir_returns_io_error`,
   `loose_file_mode_is_error_not_miss`, `loose_parent_mode_is_error_not_miss`.
 - **R10.** Concurrent clients on one path MUST never read a torn document (in-process: serialized store
@@ -111,6 +117,9 @@ unix has mode checks; Windows skips them (blazer parity).
 | Token not printed | R11 |
 
 ## Open questions from the intent
+
+- Keyed clearing: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D5.
+- Refresh persistence errors: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D6.
 
 All resolved.
 - Default path helper: caller supplies the path; no default location (blazer `NewAccountInfoFile(path)`). (R3)
