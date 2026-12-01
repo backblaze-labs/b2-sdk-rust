@@ -2223,3 +2223,48 @@ async fn resume_sse_b2_unverifiable_encryption_rejected() {
     assert_eq!(sim.calls().get("b2_upload_part"), None);
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
+
+#[tokio::test]
+async fn resume_credits_completed_parts_in_progress() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-progress");
+    let id = seed_unfinished_part(&sim, &bucket).await;
+    let transport = Arc::new(existing_fixture(sim.clone(), id));
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let output = calls.clone();
+    let mut source = vec![1; 5_000_000];
+    source.extend(vec![2; 5_000_000]);
+    source.push(3);
+    client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(source),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .concurrency(1)
+                .resume(true)
+                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+        )
+        .await
+        .unwrap();
+    let values = calls.lock().unwrap();
+    assert!(
+        values
+            .first()
+            .is_some_and(|(done, total)| *done >= 5_000_000 && *total == 10_000_001)
+    );
+    assert_eq!(values.last(), Some(&(10_000_001, 10_000_001)));
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&3)); // one seed and two missing parts
+}

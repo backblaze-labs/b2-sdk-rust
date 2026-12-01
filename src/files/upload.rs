@@ -236,6 +236,12 @@ impl UploadBody for UploadFile {
     }
 }
 
+#[derive(Clone)]
+struct StreamChecks {
+    expected_checksum: Option<crate::types::Sha1Digest>,
+    meter: Option<crate::progress::Meter>,
+}
+
 // Validate the source length and, when needed, append the SHA-1 of the source bytes.
 fn checked_stream(
     stream: RequestBody,
@@ -244,7 +250,7 @@ fn checked_stream(
     read_error: Arc<Mutex<Option<std::io::Error>>>,
     completed: Arc<std::sync::atomic::AtomicBool>,
     checksum_mismatch: Arc<std::sync::atomic::AtomicBool>,
-    expected_checksum: Option<crate::types::Sha1Digest>,
+    checks: StreamChecks,
 ) -> RequestBody {
     let state = (stream, Sha1::new(), 0u64, length == 0 && !append_hash);
     Box::pin(futures_util::stream::unfold(
@@ -253,6 +259,7 @@ fn checked_stream(
             let read_error = read_error.clone();
             let completed = completed.clone();
             let checksum_mismatch = checksum_mismatch.clone();
+            let checks = checks.clone();
             async move {
                 if done {
                     return None;
@@ -294,6 +301,9 @@ fn checked_stream(
                             }
                             completed.store(true, std::sync::atomic::Ordering::Release);
                         }
+                        if let Some(meter) = &checks.meter {
+                            meter.observe(next);
+                        }
                         Some((
                             Ok(chunk),
                             (stream, hash, next, !append_hash && next == length),
@@ -319,7 +329,10 @@ fn checked_stream(
                     }
                     None if append_hash => {
                         let digest = crate::types::Sha1Digest(hash.clone().finalize().into());
-                        if expected_checksum.is_some_and(|expected| expected != digest) {
+                        if checks
+                            .expected_checksum
+                            .is_some_and(|expected| expected != digest)
+                        {
                             checksum_mismatch.store(true, std::sync::atomic::Ordering::Release);
                             return Some((
                                 Err(std::io::Error::new(
@@ -355,6 +368,8 @@ pub struct UploadOptions {
     pub(super) part_size: Option<u64>,
     pub(super) concurrency: usize,
     pub(super) resume: bool,
+    pub(super) progress_callback: Option<crate::progress::Callback>,
+    pub(super) progress_meter: Option<crate::progress::Meter>,
 }
 impl Default for UploadOptions {
     fn default() -> Self {
@@ -370,10 +385,26 @@ impl Default for UploadOptions {
             part_size: None,
             concurrency: 4,
             resume: false,
+            progress_callback: None,
+            progress_meter: None,
         }
     }
 }
 impl UploadOptions {
+    /// Attach an optional per-transfer progress callback. `total` is `-1` when unknown.
+    /// Updates may coalesce. A terminal callback also occurs on error and does not imply success;
+    /// inspect the upload result. Callback panics are caught when panics unwind and disable future callbacks, including terminal delivery.
+    /// The process panic hook may still run; forced cancellation delivers the terminal callback asynchronously.
+    ///
+    /// ```
+    /// use b2_sdk::UploadOptions;
+    /// let options = UploadOptions::default().progress(|done, total| { let _ = (done, total); });
+    /// # let _ = options;
+    /// ```
+    pub fn progress(mut self, callback: impl Fn(u64, i64) + Send + Sync + 'static) -> Self {
+        self.progress_callback = Some(crate::progress::Callback::new(callback));
+        self
+    }
     /// Add one custom file-information entry.
     ///
     /// At most ten entries are accepted. Names must be nonempty and distinct ignoring ASCII case;
@@ -572,15 +603,28 @@ impl FilesClient {
         bucket: &BucketId,
         name: &str,
         body: B,
-        options: UploadOptions,
+        mut options: UploadOptions,
     ) -> Result<UploadResult, Error> {
+        let total = body
+            .len()
+            .and_then(|length| i64::try_from(length).ok())
+            .unwrap_or(-1);
+        let mut guard = options
+            .progress_callback
+            .take()
+            .map(|callback| crate::progress::ProgressGuard::new(callback, total))
+            .transpose()?;
+        if let Some(guard) = &guard {
+            options.progress_meter = Some(crate::progress::Meter::new(guard.reporter()));
+        }
         let replayable = body.replayable();
         let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let tracked = TrackedUploadBody {
             body: &body,
             opened: opened.clone(),
         };
-        self.upload_inner(bucket, name, tracked, options)
+        let result = self
+            .upload_inner(bucket, name, tracked, options)
             .await
             .map_err(|error| {
                 if !replayable
@@ -591,7 +635,11 @@ impl FilesClient {
                 } else {
                     error
                 }
-            })
+            });
+        if let Some(guard) = &mut guard {
+            guard.finish().await;
+        }
+        result
     }
 
     async fn upload_inner<B: UploadBody>(
@@ -771,7 +819,10 @@ impl FilesClient {
             read_error.clone(),
             completed.clone(),
             checksum_mismatch.clone(),
-            options.whole_file_sha1,
+            StreamChecks {
+                expected_checksum: options.whole_file_sha1,
+                meter: options.progress_meter.clone(),
+            },
         );
         let mut builder = Request::post(&endpoint.upload_url)
             .header(header::AUTHORIZATION, token)

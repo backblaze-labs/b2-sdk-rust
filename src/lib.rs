@@ -23,6 +23,8 @@ mod listing;
 /// Inbound event notification verification and parsing (preview).
 #[cfg(feature = "unstable-data-plane")]
 pub mod notifications;
+#[cfg(feature = "unstable-data-plane")]
+mod progress;
 pub mod retry;
 pub mod secret;
 pub mod transport;

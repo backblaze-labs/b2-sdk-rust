@@ -46,6 +46,7 @@ seam, to B2. Login runs on the side and supplies the token and endpoints every r
 | `src/types/` | ID newtypes (`BucketId`, `FileId`, …), wire request/response types (`#[non_exhaustive]`, extensible enums), and percent-encoding for `X-Bz-File-Name` / `X-Bz-Info-*`. |
 | `src/buckets.rs` | Bucket CRUD and settings (lifecycle, CORS, default encryption, Object Lock, replication config). |
 | `src/keys.rs` | Application keys: create (single/multi-bucket), list, delete. |
+| `src/progress.rs` | Per-transfer progress reporting, callback isolation, and retry-aware byte meters. |
 | `src/files/` | `upload.rs` (single + large/multipart + resume), `download.rs` (ranges, verify, by-id), `copy.rs`, and file ops (info, hide, delete version). |
 | `src/urls.rs` | Native download URLs and prefix-scoped download authorizations. |
 | `src/listing.rs` | Lazy `Stream` paginators for file names, versions, parts, unfinished large files and keys. |

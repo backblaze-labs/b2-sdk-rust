@@ -136,6 +136,7 @@ struct PartUploadSettings<'a> {
     expected_digest: Option<Sha1Digest>,
     secure_headers: Option<&'a http::HeaderMap>,
     reused_parts: Option<&'a ExistingParts>,
+    progress: Option<crate::progress::Reporter>,
 }
 
 #[derive(Clone)]
@@ -436,6 +437,10 @@ impl FilesClient {
                     expected_digest: digest,
                     secure_headers: secure_headers.as_ref(),
                     reused_parts: existing.as_ref().map(|(_, parts, _, _)| parts),
+                    progress: options
+                        .progress_meter
+                        .as_ref()
+                        .map(crate::progress::Meter::reporter),
                 },
                 guard.tasks.as_mut().expect("multipart task set exists"),
             )
@@ -693,6 +698,7 @@ impl FilesClient {
             expected_digest,
             secure_headers,
             reused_parts,
+            progress,
         } = settings;
         let mut source = body
             .open()
@@ -750,6 +756,9 @@ impl FilesClient {
                             "upload source changed during resume",
                         ));
                     }
+                    if let Some(progress) = &progress {
+                        progress.add(expected as u64);
+                    }
                     remaining -= expected as u64;
                     drop(permit);
                     continue;
@@ -757,10 +766,18 @@ impl FilesClient {
                 let client = self.clone();
                 let file_id = id.clone();
                 let headers = secure_headers.cloned();
+                let progress = progress.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
                     client
-                        .send_large_part(&file_id, number, part, &digest, headers.as_ref())
+                        .send_large_part(
+                            &file_id,
+                            number,
+                            part,
+                            &digest,
+                            headers.as_ref(),
+                            progress,
+                        )
                         .await
                 });
                 remaining -= expected as u64;
@@ -985,10 +1002,21 @@ impl FilesClient {
                 let client = self.clone();
                 let file_id = id.clone();
                 let headers = secure_headers.clone();
+                let progress = options
+                    .progress_meter
+                    .as_ref()
+                    .map(crate::progress::Meter::reporter);
                 tasks.spawn(async move {
                     let _permit = permit;
                     client
-                        .send_large_part(&file_id, number, current, &digest, headers.as_ref())
+                        .send_large_part(
+                            &file_id,
+                            number,
+                            current,
+                            &digest,
+                            headers.as_ref(),
+                            progress,
+                        )
                         .await
                 });
                 if current_ends_stream {
@@ -1049,7 +1077,9 @@ impl FilesClient {
         bytes: Bytes,
         digest: &str,
         secure_headers: Option<&http::HeaderMap>,
+        progress: Option<crate::progress::Reporter>,
     ) -> Result<(), Error> {
+        let meter = progress.map(crate::progress::Meter::new);
         let (policy, sleeper, seed) = self.client.upload_retry_settings();
         crate::retry::run_upload(
             policy,
@@ -1088,6 +1118,7 @@ impl FilesClient {
             },
             |endpoint: PartEndpoint, _| {
                 let bytes = bytes.clone();
+                let meter = meter.clone();
                 async move {
                     let mut token = HeaderValue::from_str(endpoint.token.expose())
                         .map_err(|_| Error::invalid_config("invalid part token"))?;
@@ -1106,6 +1137,9 @@ impl FilesClient {
                     let body_consumed = consumed.clone();
                     let stream = Box::pin(futures_util::stream::once(async move {
                         body_consumed.store(true, std::sync::atomic::Ordering::Release);
+                        if let Some(meter) = &meter {
+                            meter.observe(bytes.len() as u64);
+                        }
                         Ok(bytes)
                     })) as RequestBody;
                     let response =

@@ -76,7 +76,7 @@ length.
   of bytes counted that survives retry, rewind and re-upload; the contribution is capped at the part's payload
   length and excludes any trailing 40-byte SHA1 appended to a streamed part (blazer `meteredReader.reported`,
   `progressSize`; `TestProgressMeterResetDoesNotDoubleCount`). — Verify:
-  `multipart_retry_does_not_double_count_consumed_bytes`, `trailing_sha1_bytes_do_not_count_as_progress`.
+  `multipart_retry_does_not_double_count_consumed_bytes`, `single_upload_retry_does_not_double_count_consumed_bytes`, `trailing_sha1_bytes_do_not_count_as_progress`.
 - **R9.** A panicking callback MUST NOT abort the transfer or poison the client; it is caught without SDK logging,
   and further callbacks for that transfer are skipped (recommendation, blazer silent: an uncaught panic
   there ends the process). — Verify: `panicking_progress_callback_does_not_fail_upload`.

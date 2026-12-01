@@ -27,6 +27,11 @@ the bucket default; it does not disable encryption. For SSE-C, provide a `SseCus
 request and keep the original key safe; keyed metadata reads use `head_by_id` or `head_by_name`.
 These file APIs require `unstable-data-plane`.
 
+Upload, download, and parallel-download options accept an optional `progress` callback. Updates
+may coalesce, and the terminal update can accompany an error; check the transfer result. Unknown
+lengths use `-1`. A callback panic disables further callbacks, and forced cancellation initiates
+the terminal callback asynchronously.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in
