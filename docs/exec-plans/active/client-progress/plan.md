@@ -10,29 +10,30 @@ implements: docs/product-specs/features/client-progress/spec.md
 
 # Plan: Report upload and download progress
 
-The [intent](../../../product-specs/features/client-progress/intent.md) and [spec](../../../product-specs/features/client-progress/spec.md) define R1–R10.
+The intent is `docs/product-specs/features/client-progress/intent.md`; requirements R1–R10 are in `docs/product-specs/features/client-progress/spec.md`.
 Wave: 3. Depends on: foundation (Wave 0), `files-upload` and `files-download-content` (hooks into their body wrapper and download stream; resume credit also touches `large-resume`).
 
 ## Files that change
 - `src/progress.rs` (new; not in the ARCHITECTURE module map, add it there): `ProgressReporter` (atomic pending bytes, `Notify`, stop flag, owner task, `catch_unwind`), drop guard, per-part high-water meter.
 - `src/files/upload.rs`: optional `progress(...)` on the upload builder; metered body wrapper counting polled bytes; resume credit when a completed part is reached; exclude the trailing 40-byte SHA1.
 - `src/files/large_upload.rs`: meter `send_large_parts` and `send_large_part`, maintain per-part high-water marks, and credit parts verified by `verify_resume_parts`.
-- `src/files/parallel.rs`: apply the callback contract to parallel downloads.
+- `src/files/parallel.rs`: add `ParallelDownloadOptions::progress`; count bytes only when `ParallelDownload::poll_next` emits them, never in retried chunk readers; total is `metadata.content_length`. Add `parallel_retry_progress_does_not_double_count`.
 - `src/files/download.rs`: optional `progress(...)` on the download builders; stream adapter; `total` from `Content-Length` or `Content-Range`; zero-length range issues no request.
 - `src/lib.rs`: re-export the callback type if public.
+- `Cargo.toml`: add the `log` facade for the fixed, payload-free callback-panic diagnostic.
 - `tests/client_progress.rs` (new): the spec's tests on the simulator / `MockTransport`.
 - `../rust-sdk-demo/src/capabilities/client_progress.rs`: fill the stub.
 - `.changes/unreleased/<fragment>.yaml`.
 
 ## Order of work
-1. Reporter with no-op when unset: builders accept `progress(Fn(u64, i64) + Send + Sync + 'static)`; unset creates no task or counter (R1). Test `progress_is_optional_and_unset_by_default`.
+1. Reporter with no-op when unset: builders accept `progress(Fn(u64, i64) + Send + Sync + 'static)`; unset creates no task or counter (R1). Create the reporter once at the outer upload entry point, pass it through inner calls, and remove the callback from options before the short unknown-stream fallback so no second owner or terminal event is created. Test `progress_is_optional_and_unset_by_default`, plus short unknown and empty unknown sources in `known_and_unknown_totals` and `zero_byte_transfer_emits_terminal`.
 2. Owner task: producers do atomic add + notify only; the owner coalesces and runs the synchronous callback on a dedicated blocking thread, outside any lock, serialized and monotonic (R2, R10). Tests `concurrent_part_uploads_report_serialized_monotonic_progress`, `callback_can_reenter_client_without_deadlock`, `slow_callback_does_not_stall_transfer`.
-3. Terminal call: `finish()` sets stop, notifies and awaits the owner; drop guard covers error and cancellation; exactly once, nothing after (R6). A slow callback cannot block network I/O, but the final transfer result waits for the terminal callback; the test observes transport completion before releasing the callback and then awaits the final result. Tests `terminal_callback_fires_on_error_and_cancel_and_result_is_err`, `zero_byte_transfer_emits_terminal`, `no_callback_after_terminal`.
+3. Terminal call: `finish()` sets stop, notifies and awaits the owner; normal success and error paths await `finish()` before returning; a drop guard initiates cancellation cleanup; exactly once, nothing after (R6). A slow callback cannot block network I/O, but the final transfer result waits for the terminal callback; the test observes transport completion before releasing the callback and then awaits the final result. Tests `terminal_callback_fires_on_error_and_cancel_and_result_is_err`, `zero_byte_transfer_emits_terminal`, `no_callback_after_terminal`.
 4. Upload totals: known source bytes remaining at the start of this transfer, `-1` for unbounded streams, `0` for empty (R3); for resume this includes reused parts present in that source, so credited bytes and total cover the same data. Final `done` equals payload bytes (R5).
 5. Per-part high-water mark with `fetch_max`, capped at part length, excluding trailing SHA1 (R8). Tests `retry_does_not_regress_or_double_count`, `trailing_sha1_bytes_are_not_counted`.
-6. Resume credit for completed parts through the normal callbacks (R7), `resume_credits_completed_parts`.
-7. Download totals: whole object from `Content-Length` else `-1`; finite range clipped at EOF from `Content-Range`; zero range total `0` with no request (R4).
-8. Panic isolation: `catch_unwind`, disable further callbacks, log without payload (R9).
+6. Resume credit for completed parts through the normal callbacks (R7), `resume_credits_completed_parts`; assert that total is the complete length of the supplied remaining source, including reused parts.
+7. Download totals: whole object from `Content-Length` else `-1`; finite range clipped at EOF from `Content-Range`, or `-1` if unavailable; a 416 has total `0`; an open-ended 206 range uses its `Content-Length`; zero range total `0` with no request (R4). Test 416, open-ended ranges and the unavailable-total fallback in `range_total_is_clipped_at_eof_and_zero_range_makes_no_request`.
+8. Panic isolation: `catch_unwind`, disable further callbacks, emit a fixed message through `log` without the payload (R9). The process-wide Rust panic hook is external to the SDK and may independently print the panic payload; `panic = "abort"` cannot be caught.
 9. Fill the demo stub and add the changie fragment.
 
 ## Risks
