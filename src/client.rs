@@ -154,7 +154,8 @@ impl std::fmt::Debug for Client {
 
 impl Client {
     /// Constructs a client for `key_id` / `key`, authorizing immediately unless a valid cached
-    /// session is found in the store (R1, R8).
+    /// session is found in the store (R1, R8). This requires a Tokio runtime; session-store
+    /// operations run on its blocking pool.
     pub async fn new(
         key_id: impl Into<String>,
         key: impl Into<String>,
@@ -188,7 +189,9 @@ impl Client {
             .await
             .map_err(|_| Error::new(crate::ErrorKind::SessionStore, "session store task failed"))?
         {
-            Ok(value) => value.and_then(|stored| session_from_stored(stored, host_policy).ok()),
+            Ok(value) => value
+                .filter(|stored| stored.application_key_id == credentials.key_id.as_str())
+                .and_then(|stored| session_from_stored(stored, host_policy).ok()),
             Err(SessionStoreError::Invalid(_)) => None,
             Err(error) => return Err(store_error(error)),
         };
@@ -729,6 +732,7 @@ fn session_from_stored(
 ) -> Result<AuthSession, Error> {
     if stored.application_key_id.is_empty()
         || stored.authorization_token.is_empty()
+        || HeaderValue::from_str(&stored.authorization_token).is_err()
         || stored.recommended_part_size == 0
         || stored.absolute_minimum_part_size == 0
     {

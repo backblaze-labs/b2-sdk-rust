@@ -75,6 +75,10 @@ fn loose_permissions_are_errors_and_not_repaired() {
         store.load("synthetic-id"),
         Err(SessionStoreError::Io(_))
     ));
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(
@@ -191,6 +195,30 @@ async fn cached_tampered_api_host_is_not_used() {
             };
             Box::pin(async move { Ok(Response::new(body)) })
         }
+    }
+    {
+        let dir = private_tempdir();
+        let store = Arc::new(FileStore::new(dir.path().join("session.json")));
+        store.save(&session()).unwrap();
+        let mock = Arc::new(Mock::default());
+        let client = Client::new(
+            "synthetic-id",
+            "synthetic-application-key",
+            ClientOptions::new()
+                .transport(mock.clone())
+                .session_store(store),
+        )
+        .await
+        .unwrap();
+        client
+            .send_api("b2_list_buckets", Bytes::from_static(b"{}"))
+            .await
+            .unwrap();
+        assert_eq!(
+            mock.hosts.lock().unwrap().len(),
+            1,
+            "valid strict-policy cache should skip authorization"
+        );
     }
     for field in ["api", "download", "s3"] {
         let dir = private_tempdir();
@@ -497,4 +525,104 @@ async fn clear_failure_prevents_reauthorization() {
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::SessionStore);
     assert_eq!(sim.calls().get("b2_authorize_account"), Some(&1));
+}
+
+#[tokio::test]
+async fn custom_store_wrong_key_id_forces_reauthorization() {
+    #[derive(Debug)]
+    struct WrongKeyStore;
+    impl SessionStore for WrongKeyStore {
+        fn load(&self, _: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+            Ok(Some(session()))
+        }
+        fn save(&self, _: &StoredSession) -> Result<(), SessionStoreError> {
+            Ok(())
+        }
+        fn clear(&self, _: &str) -> Result<(), SessionStoreError> {
+            Ok(())
+        }
+    }
+    let sim = Simulator::new();
+    Client::new(
+        "different-key-id",
+        "synthetic-application-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(Arc::new(WrongKeyStore)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sim.calls().get("b2_authorize_account"), Some(&1));
+}
+#[tokio::test]
+async fn malformed_cached_token_forces_reauthorization() {
+    let dir = private_tempdir();
+    let path = dir.path().join("session.json");
+    let store = Arc::new(FileStore::new(path));
+    let mut invalid = session();
+    invalid.authorization_token = "invalid\nheader".into();
+    store.save(&invalid).unwrap();
+    let sim = Simulator::new();
+    Client::new(
+        "synthetic-id",
+        "synthetic-application-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(store),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sim.calls().get("b2_authorize_account"), Some(&1));
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_cache_path_cannot_stall_load() {
+    let dir = private_tempdir();
+    let path = dir.path().join("session.json");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = FileStore::new(path).load("synthetic-id");
+        let _ = send.send(result);
+    });
+    let result = recv
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("cache load stalled on a FIFO");
+    assert!(matches!(result, Err(SessionStoreError::Io(_))));
+}
+
+#[test]
+fn clearing_a_different_key_keeps_the_cached_session() {
+    let dir = private_tempdir();
+    let path = dir.path().join("session.json");
+    let store = FileStore::new(&path);
+    store.save(&session()).unwrap();
+    store.clear("different-id").unwrap();
+    assert!(path.is_file());
+    assert!(store.load("synthetic-id").unwrap().is_some());
+}
+#[test]
+fn public_file_session_store_alias_is_constructible() {
+    let dir = private_tempdir();
+    let store = b2_sdk::FileSessionStore::new(dir.path().join("session.json"));
+    assert!(store.load("synthetic-id").unwrap().is_none());
+}
+#[test]
+fn session_store_breaking_change_has_migration_notice() {
+    let text = include_str!("../.changes/unreleased/Changed-20261201-client-auth-persistence.yaml");
+    assert!(text.contains("**Breaking:**"));
+    for expected in ["load", "save", "clear", "I/O"] {
+        assert!(text.contains(expected), "missing {expected}");
+    }
 }

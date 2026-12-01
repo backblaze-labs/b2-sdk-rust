@@ -195,7 +195,7 @@ impl FileStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(libc::O_NOFOLLOW);
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
         let file = match opts.open(&self.path) {
             Ok(f) => f,
@@ -283,9 +283,11 @@ impl SessionStore for FileStore {
         let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         self.save_locked(session)
     }
-    fn clear(&self, _id: &str) -> Result<(), SessionStoreError> {
+    fn clear(&self, id: &str) -> Result<(), SessionStoreError> {
         let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-        if !private_dir(self.parent(), false)? {
+        // Check the stored key first; the file store uses last-writer-wins replacement across
+        // processes, so this check and removal are not an atomic compare-and-delete.
+        if self.read_locked(id)?.is_none() {
             return Ok(());
         }
         match std::fs::remove_file(&self.path) {
