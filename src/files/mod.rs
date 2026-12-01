@@ -463,5 +463,20 @@ mod simulator_client_tests {
         }
         assert_eq!(result, b"abc");
         assert_eq!(reader.verification(), Verification::Verified);
+        let mut ranged = client
+            .files()
+            .download_content(
+                &bucket,
+                "dir/file.txt",
+                DownloadOptions::default().range(1, 10),
+            )
+            .await
+            .unwrap();
+        let mut partial = Vec::new();
+        while let Some(chunk) = ranged.next().await {
+            partial.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(partial, b"bc");
+        assert_eq!(ranged.verification(), Verification::Unavailable);
     }
 }

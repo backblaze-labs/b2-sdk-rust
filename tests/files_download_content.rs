@@ -1553,3 +1553,65 @@ fn range_options_docs_describe_negative_zero_offset() {
         )
     );
 }
+
+#[tokio::test]
+async fn range_longer_than_remaining_is_clamped() {
+    #[derive(Debug)]
+    struct Clamped;
+    impl HttpTransport for Clamped {
+        fn execute(
+            &self,
+            _: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async {
+                Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
+                    "fixtures/v4/authorize_account_master.json"
+                ))))
+            })
+        }
+        fn execute_stream(
+            &self,
+            req: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        {
+            assert_eq!(req.headers()["range"], "bytes=3-12");
+            let body: b2_sdk::transport::ResponseBody =
+                Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from_static(
+                    b"de",
+                ))]));
+            Box::pin(async move {
+                Ok(Response::builder()
+                    .status(206)
+                    .header("content-length", "2")
+                    .header("content-range", "bytes 3-4/5")
+                    .body(body)
+                    .unwrap())
+            })
+        }
+    }
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(Clamped)),
+    )
+    .await
+    .unwrap();
+    let mut reader = client
+        .files()
+        .download_content(
+            &BucketName::new("bucket").unwrap(),
+            "name",
+            DownloadOptions::default().range(3, 10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"de")
+    );
+    assert!(reader.next().await.is_none());
+    assert_eq!(
+        reader.verification(),
+        b2_sdk::files::download::Verification::Unavailable
+    );
+}
