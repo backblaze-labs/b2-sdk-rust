@@ -275,7 +275,10 @@ fn checksum(metadata: &DownloadMetadata) -> Option<String> {
         .map(|v| v.to_ascii_lowercase())
 }
 
-fn head_metadata(headers: &http::HeaderMap, id: FileId) -> Result<DownloadMetadata, Error> {
+pub(crate) fn head_metadata(
+    headers: &http::HeaderMap,
+    id: FileId,
+) -> Result<DownloadMetadata, Error> {
     let length = headers
         .get(http::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())

@@ -3,9 +3,10 @@
 //! Answers a subset of `/b2api/v4/` from in-memory state. Not for production use.
 //!
 //! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
-//! capabilities, customer-key cryptography, Object Lock, replication, CORS, lifecycle and
+//! capabilities, cryptographic encryption, Object Lock, replication, CORS, lifecycle and
 //! download-authorization signatures are stored or ignored, never enforced. SSE-B2 mode and
-//! algorithm metadata are validated and bucket defaults are inherited, but data is not encrypted. The simulator's own token is still required on
+//! algorithm metadata and customer-key checksums are validated and bucket defaults are inherited, but data
+//! is not encrypted. The simulator's own token is still required on
 //! every call after authorize. A passing simulator test says nothing about those behaviors.
 //!
 //! URLs it issues point at `http://b2sim.invalid`, so a real client needs the `danger_` host
@@ -24,12 +25,16 @@ use crate::types::{
     AccountId, B2TimestampMillis, BucketId, BucketType, ContentSha1, Encryption,
     EncryptionAlgorithm, FileAction, FileId, Sha1Digest,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use md5::Md5;
+use secrecy::{ExposeSecret, SecretBox};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
+use zeroize::Zeroizing;
 
 const ORIGIN: &str = "http://b2sim.invalid";
 const TOKEN: &str = "simulator-token";
@@ -71,6 +76,7 @@ impl ScriptedFailure {
 
 #[derive(Debug, Clone)]
 struct StoredFile {
+    customer_key_fingerprint: Option<CustomerFingerprint>,
     version: FileVersion,
     data: Bytes,
     seq: u64,
@@ -78,12 +84,79 @@ struct StoredFile {
 
 #[derive(Debug)]
 struct LargeFile {
+    customer_key_fingerprint: Option<CustomerFingerprint>,
     bucket_id: String,
     file_name: String,
     content_type: String,
     file_info: BTreeMap<String, String>,
     encryption: Option<Encryption>,
     parts: BTreeMap<u32, (Bytes, String)>,
+}
+
+// The simulator retains only a redacted, zeroizing fingerprint; it never stores the key itself.
+#[derive(Debug, Clone)]
+struct CustomerFingerprint(Arc<SecretBox<[u8; 20]>>);
+
+fn customer_fingerprint(
+    algorithm: Option<&str>,
+    key: Option<&str>,
+    checksum: Option<&str>,
+) -> Result<Option<CustomerFingerprint>, Reply> {
+    if algorithm.is_none() && key.is_none() && checksum.is_none() {
+        return Ok(None);
+    }
+    if algorithm != Some("AES256") {
+        return Err(bad_request("invalid customer encryption algorithm"));
+    }
+    let raw = Zeroizing::new(
+        STANDARD
+            .decode(key.unwrap_or_default())
+            .map_err(|_| bad_request("invalid customer encryption key"))?,
+    );
+    if raw.len() != 32 {
+        return Err(bad_request("invalid customer encryption key"));
+    }
+    let supplied = Zeroizing::new(
+        STANDARD
+            .decode(checksum.unwrap_or_default())
+            .map_err(|_| bad_request("invalid customer encryption checksum"))?,
+    );
+    let calculated = Zeroizing::new(Md5::digest(raw.as_slice()).to_vec());
+    if supplied.as_slice() != calculated.as_slice() {
+        return Err(bad_request("invalid customer encryption checksum"));
+    }
+    let digest = Zeroizing::new(<[u8; 20]>::from(Sha1::digest(raw.as_slice())));
+    Ok(Some(CustomerFingerprint(Arc::new(SecretBox::new(
+        Box::new(*digest),
+    )))))
+}
+
+fn customer_headers(req: &Request<Bytes>) -> Result<Option<CustomerFingerprint>, Reply> {
+    customer_fingerprint(
+        header_str(req, "x-bz-server-side-encryption-customer-algorithm"),
+        header_str(req, "x-bz-server-side-encryption-customer-key"),
+        header_str(req, "x-bz-server-side-encryption-customer-key-md5"),
+    )
+}
+
+fn require_customer_key(
+    expected: &Option<CustomerFingerprint>,
+    req: &Request<Bytes>,
+) -> Result<(), Reply> {
+    if let Some(expected) = expected {
+        let supplied = customer_headers(req)?;
+        if supplied
+            .as_ref()
+            .is_none_or(|value| value.0.expose_secret() != expected.0.expose_secret())
+        {
+            return Err(err(
+                403,
+                "access_denied",
+                "Customer encryption key does not match",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default)]
@@ -557,6 +630,7 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         .ok_or_else(|| err(400, "bad_bucket_id", "Bucket does not exist"))?;
     let explicit_b2 = header_str(req, "x-bz-server-side-encryption");
     let explicit_customer = header_str(req, "x-bz-server-side-encryption-customer-algorithm");
+    let customer_key_fingerprint = customer_headers(req)?;
     let encryption = match (explicit_b2, explicit_customer) {
         (Some("AES256"), None) => Some(Encryption::SseB2(EncryptionAlgorithm::Aes256)),
         (None, Some("AES256")) => Some(Encryption::SseC(EncryptionAlgorithm::Aes256)),
@@ -604,6 +678,7 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         .entry(bucket_id.into())
         .or_default()
         .push(StoredFile {
+            customer_key_fingerprint,
             version: version.clone(),
             data,
             seq,
@@ -616,16 +691,32 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     let i = bucket_index(st, &v)?;
     let bucket_id = st.buckets[i].bucket_id.as_str().to_string();
     let file_name = field(&v, "fileName")?.to_string();
-    let encryption = if let Some(value) = v.get("serverSideEncryption") {
-        let encryption: Encryption = serde_json::from_value(value.clone())
-            .map_err(|_| bad_request("invalid server-side encryption"))?;
-        match encryption {
-            Encryption::SseB2(EncryptionAlgorithm::Aes256)
-            | Encryption::SseC(EncryptionAlgorithm::Aes256) => Some(encryption),
+    let (encryption, customer_key_fingerprint) = if let Some(value) = v.get("serverSideEncryption")
+    {
+        let mode = value.get("mode").and_then(Value::as_str);
+        let algorithm = value.get("algorithm").and_then(Value::as_str);
+        match (mode, algorithm) {
+            (Some("SSE-B2"), Some("AES256")) => {
+                (Some(Encryption::SseB2(EncryptionAlgorithm::Aes256)), None)
+            }
+            (Some("SSE-C"), Some("AES256")) => {
+                let fingerprint = customer_fingerprint(
+                    algorithm,
+                    value.get("customerKey").and_then(Value::as_str),
+                    value.get("customerKeyMd5").and_then(Value::as_str),
+                )?;
+                if fingerprint.is_none() {
+                    return Err(bad_request("missing customer encryption key"));
+                }
+                (
+                    Some(Encryption::SseC(EncryptionAlgorithm::Aes256)),
+                    fingerprint,
+                )
+            }
             _ => return Err(bad_request("unsupported server-side encryption")),
         }
     } else {
-        st.buckets[i].default_server_side_encryption.clone()
+        (st.buckets[i].default_server_side_encryption.clone(), None)
     };
     let content_type = field(&v, "contentType").unwrap_or("b2/x-auto").to_string();
     let file_info: BTreeMap<String, String> = match v.get("fileInfo") {
@@ -653,6 +744,7 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     st.large.insert(
         version.file_id.as_str().into(),
         LargeFile {
+            customer_key_fingerprint,
             bucket_id,
             file_name,
             content_type,
@@ -683,7 +775,7 @@ fn get_upload_part_url(st: &mut State, req: &Request<Bytes>) -> Handled {
 
 fn upload_part(st: &mut State, req: &Request<Bytes>) -> Handled {
     let file_id = last_segment(req, "/upload/part/");
-    large_mut(st, file_id)?;
+    require_customer_key(&large_mut(st, file_id)?.customer_key_fingerprint, req)?;
     let n: u32 = header_str(req, "x-bz-part-number")
         .and_then(|s| s.parse().ok())
         .filter(|n| (1..=MAX_PARTS).contains(n))
@@ -760,6 +852,7 @@ fn finish_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         .entry(large.bucket_id)
         .or_default()
         .push(StoredFile {
+            customer_key_fingerprint: large.customer_key_fingerprint,
             version: version.clone(),
             data: data.into(),
             seq,
@@ -840,6 +933,7 @@ fn parse_range(spec: &str, total: usize) -> Option<(usize, usize)> {
 }
 
 fn serve(file: &StoredFile, req: &Request<Bytes>) -> Handled {
+    require_customer_key(&file.customer_key_fingerprint, req)?;
     let v = &file.version;
     let total = file.data.len();
     let (status, slice, content_range) = match header_str(req, "range") {

@@ -69,8 +69,9 @@ checksum); B2 server-side encryption documentation; blazer `b2/ssec.go`, `base/b
   `sourceServerSideEncryption` and the destination key as `destinationServerSideEncryption`, each in that
   same JSON shape. Native `b2_get_file_info` MUST NOT carry the headers (its body is only `fileId`);
   metadata of an SSE-C file is read with a keyed HEAD download. A call with no key sends none of these. —
-  Verify: `sse_c_wire_on_each_operation` (table-driven against the mock, asserting headers versus body per
-  operation) and `get_file_info_sends_no_ssec`.
+  Verify: `sse_c_wire_on_single_start_and_parts`, `sse_c_headers_sent_on_download`,
+  `sse_c_headers_are_used_for_by_name_downloads`, `keyed_head_by_id_and_name_requires_the_customer_key`,
+  `get_file_info_sends_no_ssec_but_keyed_head_does`, and the server-side-copy wire tests.
 - **R7.** Supplying an SSE-C key together with SSE-B2 in one call MUST fail locally with `InvalidConfig`
   and send no request. — Verify: `sse_c_with_sse_b2_rejected`.
 - **R8.** The optional key ID is a caller-chosen label, MUST NOT be derived from the key, and the SDK MUST NOT

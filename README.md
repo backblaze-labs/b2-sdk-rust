@@ -23,7 +23,9 @@ Name-based downloads preserve `.` and `..` segments because [B2 uses flat file n
 
 SSE-B2 can be selected for an upload with `UploadOptions::default().sse_b2()` or set as a bucket
 default with `DefaultServerSideEncryption::sse_b2()`. Omitting an upload encryption option inherits
-the bucket default; it does not disable encryption. These file APIs require `unstable-data-plane`.
+the bucket default; it does not disable encryption. For SSE-C, provide a `SseCustomerKey` on each
+request and keep the original key safe; keyed metadata reads use `head_by_id` or `head_by_name`.
+These file APIs require `unstable-data-plane`.
 
 ## Contributing
 

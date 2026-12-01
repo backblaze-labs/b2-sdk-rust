@@ -475,6 +475,67 @@ impl FilesClient {
             .await
     }
 
+    /// Read download metadata by file ID without transferring its content.
+    /// Pass the original customer key for an SSE-C file.
+    pub async fn head_by_id(
+        &self,
+        file_id: &FileId,
+        customer_key: Option<crate::encryption::SseCustomerKey>,
+    ) -> Result<DownloadMetadata, Error> {
+        let encoded = crate::codec::encode_info(file_id.as_str()).replace("%20", "+");
+        let path = format!("/b2api/v4/b2_download_file_by_id?fileId={encoded}");
+        self.head_from_path(&path, Some(file_id.clone()), customer_key)
+            .await
+    }
+
+    /// Read download metadata by bucket and name without transferring its content.
+    /// Pass the original customer key for an SSE-C file.
+    pub async fn head_by_name(
+        &self,
+        bucket: &BucketName,
+        name: &str,
+        customer_key: Option<crate::encryption::SseCustomerKey>,
+    ) -> Result<DownloadMetadata, Error> {
+        let encoded = crate::codec::encode_download_name(name)?;
+        let path = format!(
+            "/file/{}/{encoded}",
+            crate::codec::encode_info(bucket.as_str())
+        );
+        self.head_from_path(&path, None, customer_key).await
+    }
+
+    async fn head_from_path(
+        &self,
+        path: &str,
+        expected_id: Option<FileId>,
+        customer_key: Option<crate::encryption::SseCustomerKey>,
+    ) -> Result<DownloadMetadata, Error> {
+        let headers = customer_key.as_ref().map(|key| key.headers()).transpose()?;
+        let (response, _) = self
+            .client
+            .download_with_method(http::Method::HEAD, path, None, 20, headers.as_ref())
+            .await;
+        let response = response?;
+        if !response.status().is_success() {
+            return Err(self
+                .client
+                .download_error(response, path, headers.as_ref())
+                .await);
+        }
+        let id = if let Some(id) = expected_id {
+            id
+        } else {
+            let value = response
+                .headers()
+                .get("x-bz-file-id")
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| Error::serialization("download metadata has no file ID"))?;
+            FileId::new(value)
+                .map_err(|_| Error::serialization("invalid download metadata file ID"))?
+        };
+        super::parallel::head_metadata(response.headers(), id)
+    }
+
     async fn download_from_path(
         &self,
         path: Result<String, Error>,

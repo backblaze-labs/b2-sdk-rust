@@ -74,3 +74,9 @@ fn governance_bypass_has_no_client_level_switch() {
 fn upload_url_response_is_not_serializable() {
     trybuild::TestCases::new().compile_fail("tests/ui/upload_url_serialize.rs");
 }
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn sse_c_default_rejected_at_compile_time() {
+    trybuild::TestCases::new().compile_fail("tests/ui/client_default_sse_c.rs");
+}

@@ -77,7 +77,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   source content type and info. reference: [b2sdk `copy_manager.py`][PyCopy]; blazer `prepareCopySSECMetadata`;
   spec: `enc-sse-c` R13, `files-server-side-copy`; tests: `copy_rekey_swaps_key_id`,
   `copy_rekey_without_destination_id_removes_entry`, `copy_sse_c_source_and_rekey_bodies`.
-- SSE-C and SSE-B2 cannot be combined in one call. Supplying both fails locally with `InvalidArgument` and
+- SSE-C and SSE-B2 cannot be combined in one call. Supplying both fails locally with `InvalidConfig` and
   sends no request. An SSE-C key is per request: `Client`, bucket handles and object handles never retain
   one. Reading with no key or a wrong key surfaces B2's rejection classified and non-retryable; the SDK
   never retries without the headers. spec: `enc-sse-c` R7, R10, R11; tests: `sse_c_with_sse_b2_rejected`,
