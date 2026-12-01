@@ -1360,3 +1360,88 @@ async fn resume_before_first_byte_accepts_whole_object_but_rejects_changed_total
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn bounded_range_resumes_from_next_unread_byte() {
+    #[derive(Debug, Default)]
+    struct Broken(Mutex<Vec<(String, String)>>);
+    impl HttpTransport for Broken {
+        fn execute(
+            &self,
+            _: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async {
+                Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
+                    "fixtures/v4/authorize_account_master.json"
+                ))))
+            })
+        }
+        fn execute_stream(
+            &self,
+            req: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        {
+            let mut calls = self.0.lock().unwrap();
+            calls.push((
+                req.uri().path_and_query().unwrap().as_str().into(),
+                req.headers()["range"].to_str().unwrap().into(),
+            ));
+            let first = calls.len() == 1;
+            let body: b2_sdk::transport::ResponseBody = if first {
+                Box::pin(futures_util::stream::iter(vec![
+                    Ok(Bytes::from_static(b"c")),
+                    Err(TransportError::new("dropped")),
+                ]))
+            } else {
+                Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from_static(
+                    b"de",
+                ))]))
+            };
+            let (length, range) = if first {
+                ("3", "bytes 2-4/5")
+            } else {
+                ("2", "bytes 3-4/5")
+            };
+            let response = Response::builder()
+                .status(206)
+                .header("content-length", length)
+                .header("content-range", range)
+                .header("x-bz-file-id", "id")
+                .body(body)
+                .unwrap();
+            Box::pin(async move { Ok(response) })
+        }
+    }
+    let mock = Arc::new(Broken::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let mut reader = client
+        .files()
+        .download_content(
+            &BucketName::new("bucket").unwrap(),
+            "name",
+            DownloadOptions::default().range(2, 3),
+        )
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reader.next().await {
+        bytes.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(bytes, b"cde");
+    assert_eq!(
+        reader.verification(),
+        b2_sdk::files::download::Verification::Unavailable
+    );
+    assert_eq!(
+        mock.0.lock().unwrap().as_slice(),
+        &[
+            ("/file/bucket/name".into(), "bytes=2-4".into()),
+            (
+                "/b2api/v4/b2_download_file_by_id?fileId=id".into(),
+                "bytes=3-4".into()
+            )
+        ]
+    );
+}
