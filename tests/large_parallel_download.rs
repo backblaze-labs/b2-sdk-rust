@@ -605,6 +605,7 @@ async fn parallel_sends_sse_c_on_all_requests() {
 async fn empty_object_no_chunk_requests() {
     let (client, mock) = setup().await;
     *mock.empty.lock().unwrap() = true;
+    *mock.checksum.lock().unwrap() = Some("none");
     for target in [
         ParallelDownloadTarget::Name {
             bucket: BucketName::new("bucket").unwrap(),
@@ -627,7 +628,7 @@ async fn empty_object_no_chunk_requests() {
 async fn parallel_uses_large_file_sha1_fallback() {
     let (client, mock) = setup().await;
     *mock.checksum.lock().unwrap() = Some("none");
-    *mock.info_sha1.lock().unwrap() = Some("03de6c570bfe24bfc328ccd7ca46b76eadaf4334");
+    *mock.info_sha1.lock().unwrap() = Some("03DE6C570BFE24BFC328CCD7CA46B76EADAF4334");
     let mut reader = client
         .files()
         .parallel_download(
@@ -753,6 +754,7 @@ async fn pre_pin_failure_retries_by_name_then_pins_by_id() {
 async fn empty_name_200_yields_empty_stream() {
     let (client, mock) = setup().await;
     *mock.empty.lock().unwrap() = true;
+    *mock.checksum.lock().unwrap() = Some("none");
     *mock.empty_200.lock().unwrap() = true;
     let target = ParallelDownloadTarget::Name {
         bucket: BucketName::new("bucket").unwrap(),
@@ -776,4 +778,70 @@ fn parallel_target_debug_redacts_file_identity() {
     };
     assert!(!format!("{id:?}").contains("private-file-id-canary"));
     assert!(!format!("{name:?}").contains("private-name-canary"));
+}
+
+#[tokio::test]
+async fn empty_name_response_requires_file_id() {
+    let (client, mock) = setup().await;
+    *mock.empty.lock().unwrap() = true;
+    *mock.empty_200.lock().unwrap() = true;
+    *mock.missing_id.lock().unwrap() = true;
+    let target = ParallelDownloadTarget::Name {
+        bucket: BucketName::new("bucket").unwrap(),
+        name: "name".into(),
+    };
+    let error = match client
+        .files()
+        .parallel_download(target, ParallelDownloadOptions::default())
+        .await
+    {
+        Ok(_) => panic!("accepted an unpinned empty object"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn empty_object_verifies_available_checksum() {
+    let (client, mock) = setup().await;
+    *mock.empty.lock().unwrap() = true;
+    *mock.empty_200.lock().unwrap() = true;
+    *mock.checksum.lock().unwrap() = Some("da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    for target in [
+        ParallelDownloadTarget::Name {
+            bucket: BucketName::new("bucket").unwrap(),
+            name: "name".into(),
+        },
+        ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
+    ] {
+        let mut reader = client
+            .files()
+            .parallel_download(target, ParallelDownloadOptions::default())
+            .await
+            .unwrap();
+        assert!(reader.next().await.is_none());
+        assert_eq!(reader.verification(), Verification::Verified);
+    }
+}
+
+#[tokio::test]
+async fn empty_object_rejects_incorrect_checksum() {
+    let (client, mock) = setup().await;
+    *mock.empty.lock().unwrap() = true;
+    *mock.empty_200.lock().unwrap() = true;
+    *mock.checksum.lock().unwrap() = Some("03de6c570bfe24bfc328ccd7ca46b76eadaf4334");
+    let mut reader = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
+            ParallelDownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.next().await.unwrap().unwrap_err().kind(),
+        b2_sdk::ErrorKind::ChecksumMismatch
+    );
+    assert_eq!(reader.verification(), Verification::Failed);
 }

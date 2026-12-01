@@ -545,10 +545,17 @@ impl FilesClient {
             .await;
         let response = response?;
         if response.status() == http::StatusCode::RANGE_NOT_SATISFIABLE {
+            let file_id = response
+                .headers()
+                .get("x-bz-file-id")
+                .and_then(|value| value.to_str().ok())
+                .map(FileId::new)
+                .transpose()
+                .map_err(|_| Error::serialization("invalid file ID"))?;
             return Ok(DownloadReader {
                 metadata: DownloadMetadata {
                     content_length: 0,
-                    file_id: None,
+                    file_id,
                     content_type: None,
                     content_sha1: None,
                     file_info: Default::default(),

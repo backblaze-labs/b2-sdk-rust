@@ -1116,3 +1116,54 @@ async fn invalid_adopted_download_url_does_not_leak_canaries() {
     assert!(!rendered.contains("file-id-canary"));
     assert!(!rendered.contains("token-canary"));
 }
+
+#[tokio::test]
+async fn missing_sse_key_400_preserves_error_and_hint() {
+    #[derive(Debug)]
+    struct Rejected400;
+    impl HttpTransport for Rejected400 {
+        fn execute(
+            &self,
+            _: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async {
+                Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
+                    "fixtures/v4/authorize_account_master.json"
+                ))))
+            })
+        }
+        fn execute_stream(
+            &self,
+            _: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
+            let body: ResponseBody =
+                Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from_static(
+                    br#"{"status":400,"code":"bad_request","message":"missing key"}"#,
+                ))]));
+            Box::pin(async move { Ok(Response::builder().status(400).body(body).unwrap()) })
+        }
+    }
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(Rejected400)),
+    )
+    .await
+    .unwrap();
+    let error = match client
+        .files()
+        .download_by_id(&FileId::new("id").unwrap(), DownloadOptions::default())
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("expected error"),
+    };
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
+    assert_eq!(error.status(), Some(400));
+    assert_eq!(error.b2_code(), Some("bad_request"));
+    assert!(
+        error
+            .to_string()
+            .ends_with("(if this version is SSE-C encrypted, supply the key)")
+    );
+}

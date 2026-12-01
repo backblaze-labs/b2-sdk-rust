@@ -114,8 +114,19 @@ async fn copy_name_validation() {
 async fn copy_range_inclusive_and_malformed() {
     let (client, mock) = setup().await;
     assert!(CopyRange::new(9, 8).is_err());
-    assert!("bytes=3-2".parse::<CopyRange>().is_err());
-    assert!("3-5".parse::<CopyRange>().is_err());
+    for invalid in [
+        "bytes=3-2",
+        "3-5",
+        "bytes=+3-5",
+        "bytes=3-",
+        "bytes=-5",
+        "bytes=a-b",
+        "bytes=1-2-3",
+    ] {
+        assert!(invalid.parse::<CopyRange>().is_err(), "accepted {invalid}");
+    }
+    assert!(CopyRange::new(3, 3).is_ok());
+    assert!("bytes=3-3".parse::<CopyRange>().is_ok());
     let range = "bytes=3-5".parse::<CopyRange>().unwrap();
     client
         .files()
@@ -216,6 +227,8 @@ async fn copy_part_body_and_number_bounds() {
         .await
         .unwrap();
     assert_eq!((result.part_number, result.content_length), (2, 3));
+    assert_eq!(result.file_id.as_str(), "large-id");
+    assert_eq!(result.content_sha1, "abc");
     assert_eq!(
         mock.calls.lock().unwrap()[0].1,
         json!({"sourceFileId":"source-id","largeFileId":"large-id","partNumber":2,"range":"bytes=1-3"})
@@ -863,4 +876,22 @@ async fn reqwest_lost_copy_response_is_not_replayed() {
         0,
         "copy was replayed after its response was lost"
     );
+}
+
+#[tokio::test]
+async fn copy_key_id_values_are_case_sensitive() {
+    let (client, mock) = setup().await;
+    mock.replies.lock().unwrap().push_back((
+        200,
+        info_response(Some(("SSE_C_KEY_ID", "OLD")), "text/plain"),
+    ));
+    let options = CopyOptions::default().destination_sse(key(), Some("old".into()));
+    client
+        .files()
+        .copy(&source(), &bucket(), "new", options)
+        .await
+        .unwrap();
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls[1].1["metadataDirective"], "REPLACE");
+    assert_eq!(calls[1].1["fileInfo"]["sse_c_key_id"], "old");
 }

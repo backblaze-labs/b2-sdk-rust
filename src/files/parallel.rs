@@ -32,6 +32,9 @@ use std::task::{Context, Poll};
 #[non_exhaustive]
 pub enum ParallelDownloadTarget {
     /// Resolve the currently visible version from its bucket and name.
+    ///
+    /// Names with `.` or `..` path segments are rejected with `InvalidConfig`, matching
+    /// [`FilesClient::download_content`].
     Name {
         /// Bucket name.
         bucket: BucketName,
@@ -152,9 +155,7 @@ impl Stream for ParallelDownload {
             }
             if self.next_to_emit == self.count {
                 self.finished = true;
-                if self.count > 0
-                    && let Some(expected) = &self.expected_sha1
-                {
+                if let Some(expected) = &self.expected_sha1 {
                     let actual: String = self
                         .hash
                         .clone()
@@ -343,7 +344,7 @@ impl FilesClient {
                 let mut metadata = reader.metadata().clone();
                 let total = reader.object_total().unwrap_or(0);
                 let id = metadata.file_id.clone();
-                if total > 0 && id.is_none() {
+                if id.is_none() {
                     return Err(Error::stream_io("download response has no file ID to pin"));
                 }
                 let attempts = reader.attempts();
