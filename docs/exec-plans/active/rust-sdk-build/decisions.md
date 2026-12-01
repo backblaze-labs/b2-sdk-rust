@@ -149,6 +149,20 @@ non-fatal, surfaced error (the operation succeeds and the persistence failure is
 **Verify.** Offline tests: save-failure during refresh → token still returned **and** failure surfaced;
 clear-failure → same; corrupt store → reauthorize; coalesced refresh stays single-flight.
 
+## D7 — Single-pass multipart checksum contract (#60 → unblocks large-multipart, large-concurrent, large-unbound for non-replayable sources)
+
+**Decision.** `large_file_sha1` in `fileInfo` is **optional and only ever a true value**. For a large upload:
+(a) caller supplied a whole-file SHA-1 → send it in `fileInfo` on `b2_start_large_file`;
+(b) source is replayable/seekable and no SHA-1 supplied → hash in one pass first (bounded memory, no buffering), then send it;
+(c) source is single-pass (non-replayable), no SHA-1 supplied → **omit `large_file_sha1`**, upload normally, and report whole-file verification as **not performed** (never invent or fake one). Per-part SHA-1 verification still applies to every part.
+No error, no buffering of the whole source, no automatic replay. Remove the `InvalidConfig` ("requires a replayable source or a supplied checksum") rejection.
+
+**Rationale.** blazer sets `large_file_sha1` only when the caller supplies `Attrs.SHA1` (`b2/writer.go:602-604`) and otherwise omits it; it never buffers or hashes ahead for single-pass writers. B2 treats `large_file_sha1` as optional metadata. This satisfies both contracts: files-upload (no replay/buffer of single-pass sources) and the intent of large-multipart R8 (never an unverified value presented as verified).
+
+**Required change.** Amend large-multipart **R8** to "SHA-1 is included when supplied or computable in one pass over a replayable source; omitted otherwise, and the result reports whole-file verification as unavailable." Reflect the same in files-upload R7-R8, the changelog, and the capability docs. Resolve #60 and mark the specs `Resolved: see decisions.md §D7`.
+
+**Verify.** Offline tests: (1) 5,000,001-byte single-pass source, 5,000,000 part size, no checksum → completes, `start_large_file` request has no `large_file_sha1`, result flags verification unavailable; (2) caller-supplied SHA-1 → present in request; (3) replayable source → computed SHA-1 present and correct; (4) source read failure mid-parts → error surfaced, no finish call; (5) a fake/wrong SHA-1 is never sent. Add simulator demo subchecks for the same.
+
 ## Inherited / no new decision
 
 - **#40, #41, #42, #43** (large-file uploads), **#52, #53** (SSE-B2 / SSE-C), **#55** (progress) are
@@ -162,7 +176,7 @@ clear-failure → same; corrupt store → reauthorize; coalesced refresh stays s
 
 ## Bottom line
 
-With **D1–D6**, every Wave 1–3 capability has a resolved contract and nothing should return a `needs-human`
+With **D1–D7**, every Wave 1–3 capability has a resolved contract and nothing should return a `needs-human`
 `Skip` for a *decision* again. The only legitimate remaining `Skip`s are the simulator-unsupported set
 (keys, hide, server-side-copy, notification-rules, the live lock paths, urls-native live auth), which the
 master plan already proves by unit tests rather than a demo `PASS`.
