@@ -45,9 +45,9 @@ The toolchain lives in the `b2-sdk-rust` conda env locally
 ```bash
 make verify   # the one gate: fmt check, clippy -D warnings, tests, docs, review-tooling tests (mirrors CI)
 make fmt      # cargo fmt --all
-make test     # cargo test --all-targets
-make clippy   # cargo clippy --all-targets -- -D warnings
-make doc      # RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+make test     # cargo test --all-targets, then cargo test --all-targets --all-features
+make clippy   # cargo clippy --all-targets --all-features -- -D warnings
+make doc      # RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 make changelog-new     # add a changie fragment (needs Go; in the conda env)
 make changelog-check   # what the changelog workflow runs (BASE_REF=origin/main)
 make release-test      # workflow/Changie regression tests; setup in CONTRIBUTING.md

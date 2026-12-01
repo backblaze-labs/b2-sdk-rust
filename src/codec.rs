@@ -77,6 +77,8 @@ fn check_name(name: &str) -> Result<(), CoreError> {
 }
 
 /// Encode a download path while rejecting segments normalized by URL clients.
+/// The [WHATWG URL path parser](https://url.spec.whatwg.org/#path-state) removes single-dot
+/// segments and shortens paths for double-dot segments, including percent-encoded dots.
 #[cfg(feature = "unstable-data-plane")]
 pub(crate) fn encode_download_name(name: &str) -> Result<String, crate::Error> {
     if name.split('/').any(|segment| matches!(segment, "." | "..")) {

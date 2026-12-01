@@ -218,7 +218,7 @@ async fn auth_url_rejects_crlf_disposition() {
 }
 #[tokio::test]
 async fn download_token_and_authorized_url_canary_not_leaked() {
-    let (client, _) = setup().await;
+    let (client, mock) = setup().await;
     let token = client
         .urls()
         .auth_token(&bucket_id(), "name", Duration::from_secs(1))
@@ -243,6 +243,19 @@ async fn download_token_and_authorized_url_canary_not_leaked() {
     ] {
         assert!(!rendered.contains(TOKEN));
         assert!(!rendered.contains("token-canary"));
+    }
+    mock.replies.lock().unwrap().push_back((
+        403,
+        format!(r#"{{"code":"access_denied","message":"{TOKEN} {SESSION}"}}"#),
+    ));
+    let error = client
+        .urls()
+        .auth_token(&bucket_id(), "name", Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    for rendered in [format!("{error:?}"), format!("{error}")] {
+        assert!(!rendered.contains(TOKEN));
+        assert!(!rendered.contains(SESSION));
     }
 }
 #[test]

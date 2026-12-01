@@ -256,6 +256,8 @@ async fn range_validation_rejects_bad_replies() {
         (2, 3, 200, Some("3"), None),
         (0, 3, 200, Some("4"), None),
         (2, 3, 206, Some("3"), Some("bytes 1-3/5")),
+        (2, 3, 206, Some("3"), Some("bytes 2-1/5")),
+        (2, 3, 206, Some("3"), Some("bytes 2-1/2")),
         (2, 3, 206, Some("3"), Some("bytes +2-4/5")),
         (2, 3, 206, Some("3"), Some("bytes 2-4/4")),
         (2, 3, 206, Some("3"), Some("bytes 2-3/5")),
