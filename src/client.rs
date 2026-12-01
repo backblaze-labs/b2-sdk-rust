@@ -367,6 +367,7 @@ impl Client {
     }
 
     /// Execute a GET or HEAD using the transfer retry and authorization policy.
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) async fn download_with_method(
         &self,
         method: Method,
@@ -401,6 +402,7 @@ impl Client {
     }
 
     /// Read a bounded error body and classify it without exposing request or SSE-C secrets.
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) async fn download_error(
         &self,
         response: Response<crate::transport::ResponseBody>,

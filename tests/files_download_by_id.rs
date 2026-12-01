@@ -1,3 +1,4 @@
+#![cfg(feature = "unstable-data-plane")]
 //! Exact-version download contracts through the public client.
 use b2_sdk::files::download::{DownloadOptions, Verification};
 use b2_sdk::transport::{BoxFuture, HttpTransport, ResponseBody, TransportError};

@@ -38,14 +38,26 @@ pub type ResponseBody =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportError {
     message: String,
+    outcome_unknown: bool,
 }
 
 impl TransportError {
-    /// Creates an error carrying `message`.
+    /// Creates an error for a failure known to have occurred before transmission.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            outcome_unknown: false,
         }
+    }
+    /// Creates an error when a request may have reached the service.
+    pub fn outcome_unknown(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            outcome_unknown: true,
+        }
+    }
+    pub(crate) fn is_outcome_unknown(&self) -> bool {
+        self.outcome_unknown
     }
 }
 

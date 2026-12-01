@@ -1,5 +1,8 @@
 //! Lazy file-name and version listing.
 
+/// Server-side file and part copies.
+pub mod copy;
+
 /// Streaming file downloads.
 pub mod download;
 

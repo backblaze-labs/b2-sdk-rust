@@ -440,13 +440,12 @@ impl FilesClient {
         name: &str,
         options: DownloadOptions,
     ) -> Result<DownloadReader, Error> {
-        let path = crate::codec::encode_download_name(name)
-            .map(|encoded| {
-                format!(
-                    "/file/{}/{encoded}",
-                    crate::codec::encode_info(bucket.as_str())
-                )
-            });
+        let path = crate::codec::encode_download_name(name).map(|encoded| {
+            format!(
+                "/file/{}/{encoded}",
+                crate::codec::encode_info(bucket.as_str())
+            )
+        });
         self.download_from_path(path, options, None).await
     }
 

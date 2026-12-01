@@ -31,7 +31,7 @@ pub enum ErrorKind {
     /// The HTTP exchange could not be completed before the request was sent (DNS, connect, TLS,
     /// reset). Treated as a pre-transmission failure by the retry rules (R8).
     Transport,
-    /// A request was sent but no response arrived in time (outcome unknown). A non-idempotent call
+    /// A request may have reached the service but its outcome is unknown. A non-idempotent call
     /// is not retried after this (R8).
     Timeout,
     /// A downloaded or uploaded body failed its SHA-1 check. Never retried (R3).
@@ -187,7 +187,70 @@ impl Error {
         self
     }
 
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn redact_sse_response(self, headers: &http::HeaderMap) -> Self {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use zeroize::Zeroizing;
+        let mut error = self.without_response_message();
+        let mut patterns: Vec<Zeroizing<String>> = Vec::new();
+        for name in [
+            "x-bz-server-side-encryption-customer-key",
+            "x-bz-server-side-encryption-customer-key-md5",
+        ] {
+            for value in headers.get_all(name) {
+                if let Ok(value) = value.to_str() {
+                    patterns.push(Zeroizing::new(value.to_owned()));
+                    patterns.push(Zeroizing::new(crate::codec::encode_info(value)));
+                    if let Ok(decoded) = STANDARD.decode(value) {
+                        let decoded = Zeroizing::new(decoded);
+                        patterns.push(Zeroizing::new(
+                            decoded.iter().map(|b| format!("{b:02x}")).collect(),
+                        ));
+                        patterns.push(Zeroizing::new(
+                            decoded.iter().map(|b| format!("{b:02X}")).collect(),
+                        ));
+                        if let Ok(text) = std::str::from_utf8(&decoded) {
+                            patterns.push(Zeroizing::new(text.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        let contains_secret = |value: &str| {
+            patterns
+                .iter()
+                .any(|p| !p.is_empty() && value.contains(p.as_str()))
+        };
+        if contains_secret(&error.0.message) {
+            error.0.message = "copy operation failed".to_owned();
+        }
+        let mut source: Option<&(dyn StdError + 'static)> = error
+            .0
+            .source
+            .as_deref()
+            .map(|value| value as &(dyn StdError + 'static));
+        let mut unsafe_source = false;
+        while let Some(current) = source {
+            if contains_secret(&current.to_string()) || contains_secret(&format!("{current:?}")) {
+                unsafe_source = true;
+                break;
+            }
+            source = current.source();
+        }
+        if unsafe_source {
+            error.0.source = None;
+        }
+        if error.0.code.as_deref().is_some_and(contains_secret) {
+            error.0.code = None;
+        }
+        if error.0.request_id.as_deref().is_some_and(contains_secret) {
+            error.0.request_id = None;
+        }
+        error
+    }
+
     /// Classify a download failure without exposing its body, URL, ID, or SSE-C values.
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn from_download_response(
         response: &Response<Bytes>,
         path: &str,
@@ -271,6 +334,14 @@ impl Error {
                 .push_str(" (if this version is SSE-C encrypted, supply the key)");
         }
         error
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn with_copy_size_hint(mut self) -> Self {
+        self.0
+            .message
+            .push_str("; use large-compose-mixed or select a smaller range");
+        self
     }
 
     /// The error category (R1).
@@ -408,7 +479,12 @@ impl From<crate::types::CoreError> for Error {
 
 impl From<crate::transport::TransportError> for Error {
     fn from(e: crate::transport::TransportError) -> Self {
-        Self::transport(e.to_string()).with_source(Box::new(e))
+        let error = if e.is_outcome_unknown() {
+            Self::timeout(e.to_string())
+        } else {
+            Self::transport(e.to_string())
+        };
+        error.with_source(Box::new(e))
     }
 }
 

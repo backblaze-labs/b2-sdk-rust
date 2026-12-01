@@ -1,3 +1,4 @@
+#![cfg(feature = "unstable-data-plane")]
 //! Public-client contracts for bounded parallel downloads.
 use b2_sdk::files::download::Verification;
 use b2_sdk::files::parallel::{ParallelDownloadOptions, ParallelDownloadTarget};

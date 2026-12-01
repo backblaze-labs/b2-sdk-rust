@@ -11,6 +11,7 @@ pub mod auth;
 pub mod buckets;
 pub mod client;
 pub mod codec;
+#[cfg(feature = "unstable-data-plane")]
 pub mod encryption;
 pub mod error;
 #[cfg(feature = "unstable-data-plane")]

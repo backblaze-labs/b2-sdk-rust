@@ -21,10 +21,19 @@ fn customer_key_fingerprint_is_private() {
     trybuild::TestCases::new().compile_fail("tests/ui/customer_key_fingerprint.rs");
 }
 
+#[cfg(feature = "unstable-data-plane")]
 #[test]
 fn sse_customer_key_is_not_default_serializable_or_displayable() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/ui/sse_key_default.rs");
     cases.compile_fail("tests/ui/sse_key_serialize.rs");
     cases.compile_fail("tests/ui/sse_key_display.rs");
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn copy_metadata_and_part_options_cannot_accept_inapplicable_fields() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/ui/copy_metadata_fields.rs");
+    cases.compile_fail("tests/ui/copy_part_sse.rs");
 }

@@ -1,0 +1,3 @@
+kind: Added
+body: Copy file versions and large-file parts server-side with explicit metadata and SSE-C re-keying.
+time: 2026-11-30T23:00:00-06:00
