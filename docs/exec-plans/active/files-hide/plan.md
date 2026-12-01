@@ -9,7 +9,7 @@ implements: docs/product-specs/features/files-hide/spec.md
 ---
 
 # Plan: Hiding and revealing files (from intent.md and spec.md)
-Wave: 3. Depends on: foundation (Wave 0), files-list, files-delete-version.
+Wave: 3. Depends on foundation (Wave 0) and files-list. The delete-version endpoint is used internally for marker deletion; the public delete-version capability is built separately later in the wave.
 
 ## Files that change
 - `src/files/` (`Files::hide`, `Files::reveal`, `Revealed` enum with `Removed` and `NotHidden`, hide-marker result type)
@@ -26,8 +26,8 @@ Wave: 3. Depends on: foundation (Wave 0), files-list, files-delete-version.
 4. Implement `reveal(bucket, name)`: one bounded version read (`bucketId`, `prefix = name`, `startFileName = name`, `maxFileCount = 1`); match the exact name only; if the newest version is `FileEntry::HideMarker`, call `delete_version` on its `fileId` and `fileName` with no `bypassGovernance` (R3, R5). Tests: `reveal_deletes_newest_marker_only`, `reveal_exact_name_not_prefix`.
 5. Newest version is an upload: send no delete and return `NotHidden` (R4). Name with no versions or a different first name: classified not-found, no delete (R11). Tests: `reveal_noop_when_newest_is_upload`, `reveal_absent_name_not_found`.
 6. Remove one marker per call; with two stacked markers one remains (R6). Test: `reveal_removes_one_of_two_markers`.
-7. Not-found on the delete (marker vanished between read and delete) returns success as already revealed (R7). Test: `reveal_tolerates_concurrent_removal`.
-8. Expired-token 401 refreshes once for both hide and reveal (R9). Test: `hide_refreshes_once_on_expired_token`.
+7. A marker that vanished during deletion returns success for B2's HTTP 400 `file_not_present` (and 404 not-found where applicable), without treating other 400 errors as success. Test `reveal_tolerates_concurrent_removal` with a representative B2 error body.
+8. Expired-token 401 refreshes once for hide and for each reveal operation (R9). Tests: `hide_refreshes_once_on_expired_token` and `reveal_refreshes_once_on_expired_token`, exercising both list and delete refresh paths.
 9. Compile-time `assert_send` test inside `tokio::spawn`; `#[non_exhaustive]` on result types (R10).
 10. Rustdoc stating plainly that hide is not delete (no data removed, storage still billed) and that repeat hide adds another marker; changie fragment; fill the demo stub.
 
@@ -68,3 +68,11 @@ This capability's **Done** condition is extended: `cargo run` in simulator mode 
 **every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
 Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
 remain the offline gate.
+
+
+## Reviewed endpoint details
+
+The existing `Error::is_not_found` checks HTTP 404 only; it does not classify B2's `400
+file_not_present` from `b2_delete_file_version`. Match that code and status explicitly for a
+vanished marker, and preserve all other errors. The simulator-unsupported clause above takes
+precedence over the earlier simulator PASS wording. Planned fixture paths are new files.
