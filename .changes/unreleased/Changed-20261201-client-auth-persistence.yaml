@@ -1,0 +1,3 @@
+kind: Changed
+body: Harden persisted sessions with private atomic writes and typed errors; custom SessionStore implementations must migrate to fallible load, save, and clear methods.
+time: 2026-12-01T00:40:00Z

@@ -15,7 +15,7 @@
 //! an error; and `b2_authorize_account` is never itself re-logged-in.
 
 use crate::auth::store::StoredSession;
-use crate::auth::{AuthSession, InMemoryStore, SessionStore};
+use crate::auth::{AuthSession, InMemoryStore, SessionStore, SessionStoreError};
 use crate::error::Error;
 use crate::retry::{self, CallClass, RetryPolicy, Sleeper, TokioSleeper};
 use crate::secret::Secret;
@@ -182,9 +182,16 @@ impl Client {
 
         // R8: reuse a cached session only for the same key with URLs that still pass validation;
         // anything else (absent, corrupt, key-mismatched, bad host) falls back to a fresh authorize.
-        let cached = store
-            .load(credentials.key_id.as_str())
-            .and_then(|stored| session_from_stored(stored, host_policy).ok());
+        let key_id = credentials.key_id.as_str().to_owned();
+        let read_store = store.clone();
+        let cached = match tokio::task::spawn_blocking(move || read_store.load(&key_id))
+            .await
+            .map_err(|_| Error::new(crate::ErrorKind::SessionStore, "session store task failed"))?
+        {
+            Ok(value) => value.and_then(|stored| session_from_stored(stored, host_policy).ok()),
+            Err(SessionStoreError::Invalid(_)) => None,
+            Err(error) => return Err(store_error(error)),
+        };
         let session = match cached {
             Some(session) => session,
             None => {
@@ -196,7 +203,7 @@ impl Client {
                     host_policy,
                 )
                 .await?;
-                store.save(&to_stored(&credentials.key_id, &session));
+                save_store(store.clone(), to_stored(&credentials.key_id, &session)).await?;
                 session
             }
         };
@@ -575,8 +582,14 @@ impl ClientInner {
                 return Ok(());
             }
         }
-        // b2_authorize_account is never itself re-logged-in: a 401 here becomes Err below, not a
-        // recursive refresh (R4).
+        let store = self.store.clone();
+        let key_id = self.credentials.key_id.as_str().to_owned();
+        tokio::task::spawn_blocking(move || store.clear(&key_id))
+            .await
+            .map_err(|_| Error::new(crate::ErrorKind::SessionStore, "session store task failed"))?
+            .map_err(store_error)?;
+        // Install the refreshed session before persistence: if saving fails this operation returns
+        // the error, but later calls use the new token rather than repeatedly reauthorizing.
         let session = do_authorize(
             &self.transport,
             &self.credentials,
@@ -585,13 +598,13 @@ impl ClientInner {
             self.host_policy,
         )
         .await?;
-        self.store
-            .save(&to_stored(&self.credentials.key_id, &session));
+        let snapshot = to_stored(&self.credentials.key_id, &session);
         {
             let mut state = self.session.write().unwrap_or_else(|e| e.into_inner());
             state.session = Arc::new(session);
             state.generation += 1;
         }
+        save_store(self.store.clone(), snapshot).await?;
         Ok(())
     }
 
@@ -674,6 +687,17 @@ async fn do_authorize(
     session_from_response(parsed, host_policy)
 }
 
+fn store_error(error: SessionStoreError) -> Error {
+    Error::new(crate::ErrorKind::SessionStore, "session persistence failed")
+        .with_source(Box::new(error))
+}
+async fn save_store(store: Arc<dyn SessionStore>, session: StoredSession) -> Result<(), Error> {
+    tokio::task::spawn_blocking(move || store.save(&session))
+        .await
+        .map_err(|_| Error::new(crate::ErrorKind::SessionStore, "session store task failed"))?
+        .map_err(store_error)
+}
+
 /// Builds and validates an [`AuthSession`] from a fresh authorize response.
 fn session_from_response(
     response: AuthorizeAccountResponse,
@@ -683,6 +707,8 @@ fn session_from_response(
     host::validate(&storage.api_url, host_policy)?;
     host::validate(&storage.download_url, host_policy)
         .map_err(|_| Error::invalid_url_host("invalid download host"))?;
+    host::validate(&storage.s3_api_url, host_policy)
+        .map_err(|_| Error::invalid_url_host("invalid S3 host"))?;
     Ok(AuthSession::new(
         response.account_id,
         response.authorization_token,
@@ -701,6 +727,15 @@ fn session_from_stored(
     stored: StoredSession,
     host_policy: HostPolicy,
 ) -> Result<AuthSession, Error> {
+    if stored.application_key_id.is_empty()
+        || stored.authorization_token.is_empty()
+        || stored.recommended_part_size == 0
+        || stored.absolute_minimum_part_size == 0
+    {
+        return Err(Error::invalid_config("incomplete stored session"));
+    }
+    host::validate(&stored.s3_api_url, host_policy)
+        .map_err(|_| Error::invalid_url_host("invalid S3 host"))?;
     host::validate(&stored.api_url, host_policy)?;
     host::validate(&stored.download_url, host_policy)
         .map_err(|_| Error::invalid_url_host("invalid download host"))?;

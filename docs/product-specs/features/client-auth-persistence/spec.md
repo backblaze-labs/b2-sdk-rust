@@ -67,7 +67,7 @@ returned per call, so, unlike blazer's shared `Err()`, one client cannot see ano
   file intact and no temp file behind).
 - **R6.** On a 401-triggered refresh the store MUST be cleared (file removed; not-found is fine) before
   re-authorizing, and the new session MUST be written after, so the next process starts with the new token. A
-  clear failure MUST be returned. (Blazer `reauthorizeAccount` calls `clearAccountInfo` first.) — Verify:
+  clear failure MUST be returned. Install a newly authorized session in memory before saving it; a save failure is returned for that operation while later operations use the new session. (Blazer `reauthorizeAccount` calls `clearAccountInfo` first.) — Verify:
   `refresh_clears_then_updates_store` (store call order: clear, then save; second process reads the new token).
 - **R7.** A cached session whose key ID differs from the supplied key ID MUST be ignored (fresh authorize, file
   overwritten). Blazer behavior (`usableCachedAuthData`). — Verify: `other_key_id_session_is_ignored`.
@@ -79,7 +79,7 @@ returned per call, so, unlike blazer's shared `Err()`, one client cannot see ano
 - **R9.** Real I/O failures MUST surface as a typed error, MUST NOT be reported as corruption, and MUST NOT trigger
   a silent re-authorize: an unreadable file, an unwritable directory, a failure saving the fresh session, and (on
   POSIX) a session file whose mode is not exactly 0600 or a parent directory with any group/other permission bit.
-  `Client::new` returns the error. (Blazer `AuthData` and `write`: mode checks yield errors that do not match
+  `Client::new` returns `ErrorKind::SessionStore` with the underlying `SessionStoreError` in the source chain. (Blazer `AuthData` and `write`: mode checks yield errors that do not match
   `ErrInvalidAccountInfo`, which `authorizeAccount` returns.) — Verify: `unwritable_dir_returns_io_error`,
   `loose_file_mode_is_error_not_miss`, `loose_parent_mode_is_error_not_miss`.
 - **R10.** Concurrent clients on one path MUST never read a torn document (in-process: serialized store
@@ -90,7 +90,7 @@ returned per call, so, unlike blazer's shared `Err()`, one client cannot see ano
 
 ## Design
 
-`SessionStore` (trait, defined in `foundation/transport-auth`) has `load`, `save` and `clear`. `FileSessionStore`
+`SessionStore` has `load`, `save` and `clear` returning `Result`; existing custom store implementations must migrate. `FileStore` (also exported as `FileSessionStore`)
 implements it over a caller-supplied path. `load` checks the parent directory and file modes (POSIX), reads at most
 1 MiB + 1 byte, deserializes a versioned JSON struct and returns `Ok(None)` for a missing file or directory,
 `Err(Invalid)` for a corrupt, unparseable or oversized document, and `Err(Io)` for any other failure. `Client::new`

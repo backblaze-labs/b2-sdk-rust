@@ -698,8 +698,18 @@ async fn r8_file_store_round_trip_skips_authorize() {
 #[tokio::test]
 async fn r8_corrupt_file_reauthorizes_cleanly() {
     let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let path = dir.path().join("session.json");
     std::fs::write(&path, b"}{ this is not valid json").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let store: Arc<dyn SessionStore> = Arc::new(crate::auth::FileStore::new(&path));
 
     let sim = Simulator::new();
@@ -727,11 +737,24 @@ async fn r8_corrupt_file_reauthorizes_cleanly() {
 #[tokio::test]
 async fn r8_oversized_file_is_a_cache_miss() {
     let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let path = dir.path().join("session.json");
     std::fs::write(&path, vec![b'x'; (1 << 20) + 1]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let store = crate::auth::FileStore::new(&path);
     assert!(
-        store.load("000000000000000000000000").is_none(),
+        matches!(
+            store.load("000000000000000000000000"),
+            Err(crate::auth::SessionStoreError::Invalid(_))
+        ),
         "a file over 1 MiB is treated as corrupt"
     );
 }

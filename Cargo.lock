@@ -79,6 +79,7 @@ dependencies = [
  "futures-util",
  "hmac",
  "http",
+ "libc",
  "md-5",
  "proptest",
  "reqwest",

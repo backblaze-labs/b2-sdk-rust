@@ -40,6 +40,8 @@ pub enum ErrorKind {
     InvalidUrlHost,
     /// A caller-supplied option is invalid (for example a `User-Agent` suffix containing CR/LF).
     InvalidConfig,
+    /// The configured session store returned an I/O or persistence failure.
+    SessionStore,
     /// Existing bucket replication configuration could not be read safely.
     ReplicationUnreadable,
     /// Replication destination was updated, but updating the source failed.
@@ -400,6 +402,7 @@ impl Error {
             ErrorKind::ChecksumMismatch
             | ErrorKind::InvalidUrlHost
             | ErrorKind::InvalidConfig
+            | ErrorKind::SessionStore
             | ErrorKind::ReplicationUnreadable
             | ErrorKind::ReplicationPartial
             | ErrorKind::ObjectLockUnreadable
@@ -486,6 +489,7 @@ impl fmt::Display for Error {
             ErrorKind::ObjectLockUnreadable => {
                 write!(f, "Object Lock settings unreadable: {}", self.0.message)
             }
+            ErrorKind::SessionStore => write!(f, "session store error: {}", self.0.message),
             ErrorKind::Serialization => write!(f, "serialization error: {}", self.0.message),
             ErrorKind::StreamIo => write!(f, "stream I/O error: {}", self.0.message),
         }

@@ -30,6 +30,7 @@ pub mod types;
 #[cfg(feature = "unstable-data-plane")]
 pub mod urls;
 
+pub use auth::FileSessionStore;
 pub use client::{Client, ClientOptions};
 pub use error::{Error, ErrorKind};
 pub use secret::Secret;
