@@ -201,6 +201,11 @@ impl FilesClient {
                 let algorithm = encryption
                     .get("algorithm")
                     .and_then(serde_json::Value::as_str);
+                if options.sse_b2 && (mode != Some("SSE-B2") || algorithm != Some("AES256")) {
+                    return Err(Error::invalid_config(
+                        "unfinished upload encryption does not match",
+                    ));
+                }
                 match &options.customer_key {
                     Some(key) => {
                         if mode != Some("SSE-C")
@@ -635,6 +640,10 @@ impl FilesClient {
         }
         if let Some(hold) = &options.legal_hold {
             start["legalHold"] = serde_json::json!(hold.as_str());
+        }
+        if options.sse_b2 {
+            start["serverSideEncryption"] =
+                serde_json::json!({"mode":"SSE-B2", "algorithm":"AES256"});
         }
         let secure_headers = if let Some(key) = &options.customer_key {
             let headers = key.headers()?;

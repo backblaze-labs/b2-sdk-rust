@@ -74,6 +74,7 @@ pub struct CopyOptions {
     metadata: CopyMetadata,
     source_sse: Option<CopyKey>,
     destination_sse: Option<CopyKey>,
+    destination_sse_b2: bool,
 }
 #[derive(Debug, Clone)]
 struct CopyKey {
@@ -111,6 +112,11 @@ impl CopyOptions {
     /// If both the key and this argument carry an ID, they must match.
     pub fn source_sse(mut self, key: SseCustomerKey, key_id: Option<String>) -> Self {
         self.source_sse = Some(CopyKey { key, id: key_id });
+        self
+    }
+    /// Encrypt the destination with Backblaze-managed AES256 encryption.
+    pub fn destination_sse_b2(mut self) -> Self {
+        self.destination_sse_b2 = true;
         self
     }
     /// Supply the destination SSE-C key and its optional file-info key ID.
@@ -190,6 +196,11 @@ impl FilesClient {
         if name.is_empty() || name.len() > 1024 {
             return Err(Error::invalid_config("invalid destination file name"));
         }
+        if options.destination_sse_b2 && options.destination_sse.is_some() {
+            return Err(Error::invalid_config(
+                "SSE-B2 and SSE-C cannot both encrypt the destination",
+            ));
+        }
         let source_id = options
             .source_sse
             .as_ref()
@@ -215,7 +226,9 @@ impl FilesClient {
                 secret_headers.append(name, value.clone());
             }
         }
-        let rewrite = options.destination_sse.is_some() || source_id.is_some();
+        let rewrite = options.destination_sse.is_some()
+            || source_id.is_some()
+            || (options.destination_sse_b2 && options.source_sse.is_some());
         let mut metadata = options.metadata;
         if rewrite && matches!(metadata, CopyMetadata::Copy) {
             let source_info = self
@@ -253,6 +266,10 @@ impl FilesClient {
         }
         if let Some(key) = &options.destination_sse {
             body["destinationServerSideEncryption"] = encryption_body(&key.key)?;
+        }
+        if options.destination_sse_b2 {
+            body["destinationServerSideEncryption"] =
+                serde_json::json!({"mode":"SSE-B2","algorithm":"AES256"});
         }
         if let Some(range) = options.range {
             body["range"] = range.wire().into();

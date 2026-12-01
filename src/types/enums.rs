@@ -155,3 +155,11 @@ string_enum! {
         Off => "off",
     }
 }
+
+string_enum! {
+    /// A server-side encryption algorithm reported by B2.
+    EncryptionAlgorithm {
+        /// AES with a 256-bit key.
+        Aes256 => "AES256",
+    }
+}

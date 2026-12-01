@@ -67,6 +67,10 @@ impl<'de> Deserialize<'de> for FileInfo {
         }
         let mut wire: FileInfoWire = serde_json::from_value(value)
             .map_err(|_| serde::de::Error::custom("invalid file metadata"))?;
+        wire.version.server_side_encryption = wire
+            .server_side_encryption
+            .as_ref()
+            .map(|metadata| Box::new(metadata.encryption.clone()));
         wire.version.file_retention = wire.file_retention.clone().map(Box::new);
         wire.version.legal_hold = wire.legal_hold.clone().map(Box::new);
         Ok(Self {
@@ -93,10 +97,9 @@ impl FileInfo {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct EncryptionMetadata {
-    /// Encryption mode, when reported.
-    pub mode: Option<String>,
-    /// Encryption algorithm, when reported.
-    pub algorithm: Option<String>,
+    /// The typed encryption mode and algorithm.
+    #[serde(flatten)]
+    pub encryption: crate::types::Encryption,
     /// Key fingerprint retained privately for future resume checks, and redacted in diagnostics.
     #[allow(dead_code)]
     #[serde(default, deserialize_with = "deserialize_key_fingerprint")]

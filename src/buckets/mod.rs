@@ -64,9 +64,9 @@ pub struct BucketCreate {
     /// Whether to enable Object Lock on the new bucket. False is omitted, not a disable request.
     #[serde(skip_serializing_if = "file_lock_not_enabled")]
     pub file_lock_enabled: Option<bool>,
-    /// Default server-side encryption (untyped).
+    /// Default server-side encryption, when explicitly set.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_server_side_encryption: Option<Value>,
+    pub default_server_side_encryption: Option<crate::types::DefaultServerSideEncryption>,
     /// Replication configuration (untyped).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replication_configuration: Option<Value>,
@@ -104,6 +104,9 @@ pub struct BucketUpdate {
     #[cfg(feature = "unstable-data-plane")]
     #[serde(skip_serializing_if = "default_lock::RetentionUpdate::is_keep")]
     pub default_retention: default_lock::RetentionUpdate,
+    /// Set the bucket's default server-side encryption; omission preserves it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_server_side_encryption: Option<crate::types::DefaultServerSideEncryption>,
     /// Optimistic lock: the update fails with a conflict unless the bucket is at this revision.
     /// Pass `bucket.revision` to mirror blazer's always-send behavior.
     #[serde(rename = "ifRevisionIs", skip_serializing_if = "Option::is_none")]

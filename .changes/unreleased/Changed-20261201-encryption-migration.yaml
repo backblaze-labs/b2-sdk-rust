@@ -1,0 +1,3 @@
+kind: Changed
+body: "Encryption metadata uses a typed encryption field instead of mode and algorithm; bucket defaults use typed encryption values. BucketUpdate now has a default_server_side_encryption field; use ..Default::default() when constructing it."
+time: 2026-12-01T10:01:00-06:00

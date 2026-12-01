@@ -28,9 +28,14 @@ pub struct Bucket {
     pub lifecycle_rules: Vec<Value>,
     /// Revision counter.
     pub revision: i64,
-    /// Default server-side encryption setting, untyped until its feature owns it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_server_side_encryption: Option<Value>,
+    /// Readable default server-side encryption, if authorized and configured.
+    #[serde(
+        default,
+        deserialize_with = "super::encryption::deserialize_bucket_default",
+        serialize_with = "super::encryption::serialize_bucket_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_server_side_encryption: Option<super::Encryption>,
     /// Object Lock settings behind the read-authorization envelope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_lock_configuration: Option<ReadAuthorized>,

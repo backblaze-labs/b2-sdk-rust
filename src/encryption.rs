@@ -10,12 +10,36 @@ use std::fmt;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
+/// Explicit server-side encryption requested for a transfer.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum EncryptionRequest {
+    /// Backblaze-managed AES256 encryption.
+    SseB2,
+    /// Customer-managed AES256 encryption.
+    SseC(SseCustomerKey),
+}
+
+/// Marker for Backblaze-managed AES256 encryption.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SseB2;
+impl From<SseB2> for EncryptionRequest {
+    fn from(_: SseB2) -> Self {
+        Self::SseB2
+    }
+}
+impl From<SseCustomerKey> for EncryptionRequest {
+    fn from(key: SseCustomerKey) -> Self {
+        Self::SseC(key)
+    }
+}
+
 /// A caller-chosen, non-secret label for a customer-managed key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyId(String);
 impl KeyId {
     /// Validate a nonempty label without control characters. Pairing it with a key also rejects
-    /// values equal to that key or its protocol checksum.
+    /// labels containing the key or its protocol checksum, including their usual encodings.
     pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         if value.is_empty() || value.chars().any(char::is_control) {
@@ -40,7 +64,8 @@ impl SseCustomerKey {
         Self(Arc::new(SecretBox::new(Box::new(*key))), None)
     }
 
-    /// Attach a caller-assigned label, never the key or a key-derived fingerprint.
+    /// Attach a caller-assigned label that contains neither the key nor its protocol checksum,
+    /// including raw bytes and their common base64 and hexadecimal encodings.
     pub fn with_key_id(mut self, id: KeyId) -> Result<Self, Error> {
         let key = self.0.expose_secret();
         let digest = Zeroizing::new(Md5::digest(key).to_vec());

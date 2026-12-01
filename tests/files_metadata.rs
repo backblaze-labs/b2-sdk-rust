@@ -169,8 +169,10 @@ fn sse_c_key_canary_and_authorization_envelopes() {
     value["legalHold"] = serde_json::json!({"isClientAuthorizedToRead":true,"value":"on"});
     let info: b2_sdk::files::FileInfo = serde_json::from_value(value).unwrap();
     let enc = info.server_side_encryption.as_ref().unwrap();
-    assert_eq!(enc.mode.as_deref(), Some("SSE-C"));
-    assert_eq!(enc.algorithm.as_deref(), Some("AES256"));
+    assert_eq!(
+        enc.encryption,
+        b2_sdk::types::Encryption::SseC(b2_sdk::types::EncryptionAlgorithm::Aes256)
+    );
     assert!(
         !info
             .file_retention

@@ -3,8 +3,9 @@
 //! Answers a subset of `/b2api/v4/` from in-memory state. Not for production use.
 //!
 //! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
-//! capabilities, encryption, Object Lock, replication, CORS, lifecycle and download-authorization
-//! signatures are stored or ignored, never enforced. The simulator's own token is still required on
+//! capabilities, customer-key cryptography, Object Lock, replication, CORS, lifecycle and
+//! download-authorization signatures are stored or ignored, never enforced. SSE-B2 mode and
+//! algorithm metadata are validated and bucket defaults are inherited, but data is not encrypted. The simulator's own token is still required on
 //! every call after authorize. A passing simulator test says nothing about those behaviors.
 //!
 //! URLs it issues point at `http://b2sim.invalid`, so a real client needs the `danger_` host
@@ -20,7 +21,8 @@ use crate::types::bucket::{Bucket, ListBucketsResponse};
 use crate::types::error_body::ErrorBody;
 use crate::types::file::FileVersion;
 use crate::types::{
-    AccountId, B2TimestampMillis, BucketId, BucketType, ContentSha1, FileAction, FileId, Sha1Digest,
+    AccountId, B2TimestampMillis, BucketId, BucketType, ContentSha1, Encryption,
+    EncryptionAlgorithm, FileAction, FileId, Sha1Digest,
 };
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
@@ -80,6 +82,7 @@ struct LargeFile {
     file_name: String,
     content_type: String,
     file_info: BTreeMap<String, String>,
+    encryption: Option<Encryption>,
     parts: BTreeMap<u32, (Bytes, String)>,
 }
 
@@ -422,6 +425,14 @@ fn apply_bucket_settings(b: &mut Bucket, v: &Value) -> Result<(), Reply> {
             lock["defaultRetention"] = retention.clone();
         }
     }
+    if let Some(value) = v.get("defaultServerSideEncryption") {
+        let encryption: Encryption = serde_json::from_value(value.clone())
+            .map_err(|_| bad_request("invalid default encryption"))?;
+        if encryption != Encryption::SseB2(EncryptionAlgorithm::Aes256) {
+            return Err(bad_request("unsupported default encryption"));
+        }
+        b.default_server_side_encryption = Some(encryption);
+    }
     if let Some(config) = v.get("replicationConfiguration") {
         b.replication_configuration = Some(crate::types::bucket::ReadAuthorized {
             is_client_authorized_to_read: true,
@@ -541,8 +552,19 @@ fn last_segment<'a>(req: &'a Request<Bytes>, prefix: &str) -> &'a str {
 
 fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     let bucket_id = last_segment(req, "/upload/file/");
-    st.bucket_by_id(bucket_id)
+    let bucket_index = st
+        .bucket_by_id(bucket_id)
         .ok_or_else(|| err(400, "bad_bucket_id", "Bucket does not exist"))?;
+    let explicit_b2 = header_str(req, "x-bz-server-side-encryption");
+    let explicit_customer = header_str(req, "x-bz-server-side-encryption-customer-algorithm");
+    let encryption = match (explicit_b2, explicit_customer) {
+        (Some("AES256"), None) => Some(Encryption::SseB2(EncryptionAlgorithm::Aes256)),
+        (None, Some("AES256")) => Some(Encryption::SseC(EncryptionAlgorithm::Aes256)),
+        (None, None) => st.buckets[bucket_index]
+            .default_server_side_encryption
+            .clone(),
+        _ => return Err(bad_request("invalid server-side encryption")),
+    };
     let name =
         header_str(req, "x-bz-file-name").ok_or_else(|| bad_request("missing X-Bz-File-Name"))?;
     let name = codec::decode_file_name(name).map_err(|e| bad_request(e.to_string()))?;
@@ -573,6 +595,7 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_id: new_file_id(bucket_id, seq),
         file_info: info,
         file_name: name,
+        server_side_encryption: encryption.map(Box::new),
         file_retention: None,
         legal_hold: None,
         upload_timestamp: timestamp(seq),
@@ -593,6 +616,17 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     let i = bucket_index(st, &v)?;
     let bucket_id = st.buckets[i].bucket_id.as_str().to_string();
     let file_name = field(&v, "fileName")?.to_string();
+    let encryption = if let Some(value) = v.get("serverSideEncryption") {
+        let encryption: Encryption = serde_json::from_value(value.clone())
+            .map_err(|_| bad_request("invalid server-side encryption"))?;
+        match encryption {
+            Encryption::SseB2(EncryptionAlgorithm::Aes256)
+            | Encryption::SseC(EncryptionAlgorithm::Aes256) => Some(encryption),
+            _ => return Err(bad_request("unsupported server-side encryption")),
+        }
+    } else {
+        st.buckets[i].default_server_side_encryption.clone()
+    };
     let content_type = field(&v, "contentType").unwrap_or("b2/x-auto").to_string();
     let file_info: BTreeMap<String, String> = match v.get("fileInfo") {
         Some(f) => serde_json::from_value(f.clone())
@@ -611,6 +645,7 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_id: new_file_id(&bucket_id, seq),
         file_info: file_info.clone(),
         file_name: file_name.clone(),
+        server_side_encryption: encryption.clone().map(Box::new),
         file_retention: None,
         legal_hold: None,
         upload_timestamp: timestamp(seq),
@@ -622,6 +657,7 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
             file_name,
             content_type,
             file_info,
+            encryption,
             parts: BTreeMap::new(),
         },
     );
@@ -715,6 +751,7 @@ fn finish_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_id: FileId::new(file_id).unwrap(),
         file_info,
         file_name: large.file_name,
+        server_side_encryption: large.encryption.map(Box::new),
         file_retention: None,
         legal_hold: None,
         upload_timestamp: timestamp(seq),

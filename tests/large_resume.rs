@@ -2132,3 +2132,51 @@ fn key_id_rejects_embedded_key_encodings() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn resume_sse_b2_mismatched_encryption_rejected() {
+    assert_lock_resume_rejected(
+        serde_json::Value::Null,
+        serde_json::Value::Null,
+        UploadOptions::default().sse_b2(),
+    )
+    .await;
+}
+#[tokio::test]
+async fn resume_sse_b2_unverifiable_encryption_rejected() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-sseb2-unverified");
+    let transport = Arc::new(UnfinishedListing {
+        sim: sim.clone(),
+        pages: std::sync::Mutex::new(std::collections::VecDeque::from([
+            serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id"}],"nextFileId":null}),
+        ])),
+        requests: std::sync::Mutex::new(Vec::new()),
+    });
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .resume(true)
+                .sse_b2(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert_eq!(sim.calls().get("b2_upload_part"), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}

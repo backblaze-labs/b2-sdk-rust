@@ -990,3 +990,67 @@ async fn copy_rejects_invalid_legacy_key_ids_before_request() {
     }
     assert!(mock.calls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn copy_body_has_destination_sse_b2() {
+    let (client, mock) = setup().await;
+    client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default().destination_sse_b2(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.calls.lock().unwrap()[0].1["destinationServerSideEncryption"],
+        json!({"mode":"SSE-B2","algorithm":"AES256"})
+    );
+}
+#[tokio::test]
+async fn copy_rejects_conflicting_destination_encryption() {
+    let (client, mock) = setup().await;
+    let error = client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default()
+                .destination_sse_b2()
+                .destination_sse(key(), None),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    assert!(mock.calls.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn copy_allows_sse_c_source_and_sse_b2_destination() {
+    let (client, mock) = setup().await;
+    mock.replies.lock().unwrap().push_back((
+        200,
+        info_response(Some(("sse_c_key_id", "old")), "text/plain"),
+    ));
+    client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default()
+                .source_sse(key(), None)
+                .destination_sse_b2(),
+        )
+        .await
+        .unwrap();
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls[1].1["sourceServerSideEncryption"]["mode"], "SSE-C");
+    assert_eq!(calls[1].1["fileInfo"], json!({"keep":"value"}));
+    assert_eq!(
+        calls[1].1["destinationServerSideEncryption"],
+        json!({"mode":"SSE-B2","algorithm":"AES256"})
+    );
+}

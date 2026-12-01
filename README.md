@@ -21,6 +21,10 @@ The crate is not yet published; use a local checkout while developing.
 
 Name-based downloads preserve `.` and `..` segments because [B2 uses flat file names](https://www.backblaze.com/docs/cloud-storage-files). Native URL strings also preserve them, but [some URL parsers normalize dot segments](https://url.spec.whatwg.org/#path-state), which can address a different object or bucket. Send native URLs with a client that preserves the raw path; otherwise use download-by-ID.
 
+SSE-B2 can be selected for an upload with `UploadOptions::default().sse_b2()` or set as a bucket
+default with `DefaultServerSideEncryption::sse_b2()`. Omitting an upload encryption option inherits
+the bucket default; it does not disable encryption. These file APIs require `unstable-data-plane`.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in

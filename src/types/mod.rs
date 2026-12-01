@@ -3,6 +3,7 @@
 //! Wire structs are `#[non_exhaustive]` and ignore unknown fields; enums carry an `Unknown(String)`
 //! catch-all. Callers matching on either must keep a wildcard arm.
 
+mod encryption;
 mod enums;
 mod ids;
 
@@ -12,7 +13,10 @@ pub mod error_body;
 pub mod file;
 pub mod upload;
 
-pub use enums::{BucketType, Capability, FileAction, LegalHold, RetentionMode};
+pub use encryption::{DefaultServerSideEncryption, Encryption};
+pub use enums::{
+    BucketType, Capability, EncryptionAlgorithm, FileAction, LegalHold, RetentionMode,
+};
 pub use ids::{
     AccountId, ApplicationKeyId, B2TimestampMillis, BucketId, BucketName, ContentSha1, FileId,
     Sha1Digest,

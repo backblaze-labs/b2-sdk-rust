@@ -348,6 +348,7 @@ pub struct UploadOptions {
     pub(super) content_type_explicit: bool,
     pub(super) file_info: Vec<(String, String)>,
     pub(super) customer_key: Option<crate::encryption::SseCustomerKey>,
+    pub(super) sse_b2: bool,
     pub(super) file_retention: Option<crate::files::retention::FileRetention>,
     pub(super) legal_hold: Option<crate::types::LegalHold>,
     pub(super) whole_file_sha1: Option<crate::types::Sha1Digest>,
@@ -362,6 +363,7 @@ impl Default for UploadOptions {
             content_type_explicit: false,
             file_info: Vec::new(),
             customer_key: None,
+            sse_b2: false,
             file_retention: None,
             legal_hold: None,
             whole_file_sha1: None,
@@ -380,7 +382,10 @@ impl UploadOptions {
     /// whole-file SHA-1 accepts at most nine custom entries because the checksum occupies one slot.
     /// An SSE-C key ID occupies one of the ten entries, leaving nine custom entries (eight when
     /// a whole-file SHA-1 is also recorded). Its encoded name and value count toward the
-    /// 2,048-byte secure-header limit.
+    /// 2,048-byte secure-header limit. Without SSE-C, `sse_c_key_id` is ordinary file info.
+    /// With an SSE-C key, supplying that name requires an ID attached via
+    /// [`SseCustomerKey::with_key_id`](crate::encryption::SseCustomerKey::with_key_id), and the
+    /// value must match the attached ID; otherwise the upload fails before any request.
     /// Encoded name and metadata
     /// headers together must fit the B2 wire limit: 7,000 bytes normally, or 2,048 bytes with
     /// customer-key encryption or Object Lock settings. Invalid options fail before any request.
@@ -393,6 +398,19 @@ impl UploadOptions {
     pub fn customer_key(mut self, key: crate::encryption::SseCustomerKey) -> Self {
         self.customer_key = Some(key);
         self
+    }
+    /// Request Backblaze-managed AES256 encryption for this upload.
+    /// Omission inherits the bucket default; it does not disable encryption.
+    pub fn sse_b2(mut self) -> Self {
+        self.sse_b2 = true;
+        self
+    }
+    /// Request a typed server-side encryption mode for this upload.
+    pub fn encryption(self, request: impl Into<crate::encryption::EncryptionRequest>) -> Self {
+        match request.into() {
+            crate::encryption::EncryptionRequest::SseB2 => self.sse_b2(),
+            crate::encryption::EncryptionRequest::SseC(key) => self.customer_key(key),
+        }
     }
     /// Set the multipart part size and single-request threshold, in bytes.
     ///
@@ -480,6 +498,15 @@ impl UploadOptions {
             size += 4;
         }
         let mut headers = http::HeaderMap::new();
+        if self.sse_b2 && self.customer_key.is_some() {
+            return Err(Error::invalid_config("SSE-B2 and SSE-C cannot be combined"));
+        }
+        if self.sse_b2 {
+            headers.insert(
+                "x-bz-server-side-encryption",
+                HeaderValue::from_static("AES256"),
+            );
+        }
         for (name, value) in &self.file_info {
             if name.is_empty() {
                 return Err(Error::invalid_config("empty file information name"));
