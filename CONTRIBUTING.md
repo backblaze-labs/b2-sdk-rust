@@ -36,9 +36,8 @@ issues.
 ### Setup
 
 You need a stable Rust toolchain (`rustup`, with `rustfmt` and `clippy`), Python 3.11 or later,
-Git with SSH signing support (2.34 or later), OpenSSH, and, for changelog entries, Go (changie
-runs through `go run`). Release-tooling tests generate temporary test keys and tags locally;
-they do not use a maintainer's private key or push tags. Fork the repository, clone your fork
+Git, and, for changelog entries, Go (changie runs through `go run`). Release-tooling tests
+create temporary repositories and tags locally; they do not push tags. Fork the repository, clone your fork
 and work on a branch:
 
 ```shell

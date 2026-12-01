@@ -19,13 +19,13 @@ jobs:
     outputs:
       commit: ${{ steps.verify.outputs.commit }}
     steps:
-      # Trust the verifier and maintainer keys on main, never those in the candidate tag.
+      # Trust the verifier on main, never one shipped in the candidate tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify signed tag and release metadata
+      - name: Verify tag and release metadata
         id: verify
         env:
           RELEASE_TAG: ${{ github.ref_name }}

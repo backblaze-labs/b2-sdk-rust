@@ -1,6 +1,6 @@
 # Releasing the B2 SDK for Rust
 
-A release is a reviewed version commit on `main`, an SSH-signed `vX.Y.Z` tag on that commit,
+A release is a reviewed version commit on `main`, an annotated `vX.Y.Z` tag on that commit,
 and the same version published to crates.io. The changelog follows
 [blazer's Changie flow](https://github.com/Backblaze/blazer/blob/main/RELEASE.md): fragments in
 `.changes/unreleased/` are batched and merged by [Changie](https://changie.dev).
@@ -25,7 +25,7 @@ Two crate-level decisions must be completed by a human in a reviewed PR:
 Before the first release, a human must also select a real version through Changie and make
 the repository public. Version `0.0.0` is rejected by the tag gate. Cargo itself rejects
 `cargo publish --dry-run` while `publish = false`; use `cargo package --locked` for a local
-packaging check during development. A signed tag still cannot cause an upload while the
+packaging check during development. A release tag still cannot cause an upload while the
 repository is private or the publishing opt-in below is absent.
 
 To enable automated publication, a repository administrator must:
@@ -41,7 +41,7 @@ To enable automated publication, a repository administrator must:
   prerequisites and environment protection are ready. An unset value keeps uploads disabled;
   removing the variable disables future uploads again.
 
-The tag workflow verifies the signature and metadata, then checks out the verified immutable
+The tag workflow verifies the annotated tag and its metadata, then checks out the verified immutable
 commit for `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and
 `cargo publish --dry-run --locked --registry crates-io`. The dry-run job receives no publishing
 credential or OIDC permission. Only after it succeeds can the opt-in upload job enter the
@@ -51,20 +51,13 @@ GitHub checkout authentication is separate from crates.io/OIDC publishing authen
 All three jobs can use GitHub's read-only repository token for checkout; only `publish` can
 request an OIDC identity and obtain a crates.io publishing token.
 
-## Maintainer signing keys
+## Tag verification
 
-Release tags use Git's SSH signing format (Git 2.34+ and OpenSSH). The public keys trusted by
-`git verify-tag` are checked in at [`.github/release/allowed_signers`](.github/release/allowed_signers).
-The initial key is `goanpeca`'s GitHub-registered `signkey-backblaze`, key ID `921659`, fingerprint
-`SHA256:HcjVHuvR9pE+31GiX3U1zSt7Xv+ymkRI4xAjw/dx5s0`.
-
-Before merging a key enrollment or rotation, a code owner must confirm the public key and
-fingerprint directly with the maintainer. Add the public key in OpenSSH allowed-signers format
-with `namespaces="git"`; private keys stay with their owners. Remove revoked keys in a reviewed
-PR. CI checks out `main` for both the verifier and trust list, so keys introduced only in a tag
-cannot authorize that tag. It rejects unsigned/lightweight tags, unknown signing keys, a release
-target changed since the push, a renamed signed tag, commits outside `main`, version
-mismatches, and missing `.changes/vX.Y.Z.md` release notes.
+Release-tag signing is not required; any provenance control is tracked in
+[Backblaze/blazer#605](https://github.com/Backblaze/blazer/issues/605). CI checks out `main` for the
+verifier, so a verifier changed only in a tag cannot authorize that tag. It rejects lightweight tags, a
+release target changed since the push, a renamed tag, commits outside `main`, version mismatches, and
+missing `.changes/vX.Y.Z.md` release notes.
 
 ## What a release commit contains
 
@@ -142,19 +135,15 @@ holding, and the code owner approving the release PR confirms the fix is in it.
    sha=$(gh pr view <release-pr-number> --json mergeCommit --jq .mergeCommit.oid)
    git log -1 --oneline "$sha"   # must be the reviewed release commit
    git fetch origin main --tags
-   git -c gpg.format=ssh -c user.signingkey=/path/to/maintainer-key \
-     tag -s vX.Y.Z "$sha" -m "vX.Y.Z"
+   git tag -a vX.Y.Z -m "vX.Y.Z" "$sha"
    make release-tag-check TAG=vX.Y.Z
    git push origin refs/tags/vX.Y.Z
    ```
 
-   Use the private key path for signing. The `.pub` public key belongs only in
-   `allowed_signers`, never in the documented signing command.
    `make release-tag-check` must run from the trusted `main` checkout with current `origin/main`.
-   The CI gate runs `git verify-tag` with that checkout's allowed-signers file and checks the
-   push event's peeled commit against the tag target. When the event identifies the annotated
-   tag object, that identity must also match. Signature and metadata checks use the captured
-   tag object before handing its immutable commit to subsequent jobs.
+   The CI gate checks the push event's peeled commit against the tag target. When the event
+   identifies the annotated tag object, that identity must also match. Metadata checks use the
+   captured tag object before handing its immutable commit to subsequent jobs.
 7. Inspect the `Release` workflow. With the opt-in unset, it performs only the dry-run. With all
    prerequisites complete and the opt-in set, approve the protected `crates-io` environment to
    publish. For a manual human release, leave automated uploads disabled and, from a clean

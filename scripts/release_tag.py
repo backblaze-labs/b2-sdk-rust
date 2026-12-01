@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a release tag using the maintainer keys from the trusted main checkout."""
+"""Verify a release tag and its release metadata from the trusted main checkout."""
 
 import argparse
 import re
@@ -39,7 +39,7 @@ def verify_release_tag(repo, tag, expected_revision=None):
         raise ReleaseTagError("Tag must be a v-prefixed semantic version")
     ref = f"refs/tags/{tag}"
     if git(repo, "cat-file", "-t", ref) != "tag":
-        raise ReleaseTagError("Release requires an annotated, signed tag")
+        raise ReleaseTagError("Release requires an annotated tag")
     tag_object = git(repo, "rev-parse", ref)
     commit = git(repo, "rev-parse", f"{tag_object}^{{commit}}")
     if expected_revision is not None:
@@ -54,17 +54,10 @@ def verify_release_tag(repo, tag, expected_revision=None):
             raise ReleaseTagError("Release target differs from the push event; refusing a moved tag")
     # All remaining checks use the captured object, even if its ref changes later.
     contents = git(repo, "cat-file", "tag", tag_object)
-    header, _, body = contents.partition("\n\n")
+    header = contents.partition("\n\n")[0]
     fields = dict(line.split(" ", 1) for line in header.splitlines())
     if fields.get("tag") != tag or fields.get("type") != "commit":
-        raise ReleaseTagError("Signed tag name/target does not match the release ref")
-    if "-----BEGIN SSH SIGNATURE-----" not in body:
-        raise ReleaseTagError("Release tag must carry an SSH signature")
-    signers = repo / ".github/release/allowed_signers"
-    git(
-        repo, "-c", f"gpg.ssh.allowedSignersFile={signers}",
-        "verify-tag", "--", tag_object,
-    )
+        raise ReleaseTagError("Tag name/target does not match the release ref")
     try:
         git(repo, "merge-base", "--is-ancestor", commit, "refs/remotes/origin/main")
     except ReleaseTagError as error:
@@ -91,7 +84,7 @@ def main():
         result = verify_release_tag(Path.cwd(), args.tag, args.expected_revision)
     except (ReleaseTagError, KeyError, tomllib.TOMLDecodeError) as error:
         sys.exit(f"Release blocked: {error}")
-    print("Verified maintainer SSH signature, main ancestry, version and release notes.", file=sys.stderr)
+    print("Verified annotated tag, main ancestry, version and release notes.", file=sys.stderr)
     for key, value in result.items():
         print(f"{key}={value}")
 

@@ -1,0 +1,3 @@
+kind: Changed
+body: Release tags no longer need to be signed; the release workflow verifies an annotated tag, main ancestry, version and release notes, and the maintainer signer list is removed.
+time: 2026-12-01T12:00:00.000000-06:00
