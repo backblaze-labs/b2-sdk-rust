@@ -279,7 +279,9 @@ async fn auth_token_permanent_errors_are_not_retried() {
         let (client, mock) = setup().await;
         mock.replies.lock().unwrap().push_back((
             status,
-            format!(r#"{{"status":{status},"code":"{code}","message":"denied"}}"#),
+            format!(
+                r#"{{"status":{status},"code":"{code}","message":"denied {SESSION} {TOKEN}"}}"#
+            ),
         ));
         let err = client
             .urls()
@@ -293,6 +295,7 @@ async fn auth_token_permanent_errors_are_not_retried() {
         assert_eq!(mock.calls.lock().unwrap().len(), 1);
         assert_eq!(*mock.auth_count.lock().unwrap(), 1);
         assert!(!format!("{err:?} {err}").contains(TOKEN));
+        assert!(!format!("{err:?} {err}").contains(SESSION));
     }
 }
 #[tokio::test]

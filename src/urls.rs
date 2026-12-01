@@ -109,9 +109,10 @@ impl UrlClient {
                 "b2_get_download_authorization",
                 Bytes::from(body.to_string()),
             )
-            .await?;
+            .await
+            .map_err(Error::without_response_message)?;
         if !response.status().is_success() {
-            return Err(Error::from_api_response(&response));
+            return Err(Error::from_api_response(&response).without_response_message());
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]

@@ -28,7 +28,8 @@ impl Default for DownloadOptions {
 }
 impl DownloadOptions {
     /// Select an offset and length; zero returns no bytes and a negative length means the remainder.
-    /// A negative offset returns `InvalidConfig`, including when the length is zero.
+    /// Download operations reject a negative offset with `InvalidConfig`,
+    /// including when the length is zero; this builder does not validate it.
     pub fn range(mut self, offset: i64, length: i64) -> Self {
         self.offset = offset;
         self.length = length;

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Default)]
 struct Mock {
-    requests: Mutex<Vec<(String, String, String)>>,
+    requests: Mutex<Vec<(String, String, String, String)>>,
 }
 impl HttpTransport for Mock {
     fn execute(
@@ -29,6 +29,12 @@ impl HttpTransport for Mock {
                 request
                     .headers()
                     .get("accept-encoding")
+                    .and_then(|h| h.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned(),
+                request
+                    .headers()
+                    .get("authorization")
                     .and_then(|h| h.to_str().ok())
                     .unwrap_or("")
                     .to_owned(),
@@ -96,7 +102,8 @@ async fn download_by_name_returns_stream_and_metadata() {
         &[(
             "/file/example-bucket/a%20b%2Bc/%C3%A9.txt".into(),
             "GET".into(),
-            "identity".into()
+            "identity".into(),
+            "4_0000000000000000000000000_00000000_000000_acct_EXAMPLE_TOKEN".into()
         )]
     );
 }
@@ -434,15 +441,23 @@ async fn partial_range_not_verified() {
                     "fixtures/v4/authorize_account_master.json"
                 )))
             } else {
+                let at_zero = req.headers().get("range").is_some_and(|v| v == "bytes=0-1");
                 Response::builder()
                     .status(206)
                     .header("content-length", "2")
-                    .header("content-range", "bytes 1-2/3")
+                    .header(
+                        "content-range",
+                        if at_zero {
+                            "bytes 0-1/3"
+                        } else {
+                            "bytes 1-2/3"
+                        },
+                    )
                     .header(
                         "x-bz-content-sha1",
                         "0000000000000000000000000000000000000000",
                     )
-                    .body(Bytes::from_static(b"bc"))
+                    .body(Bytes::from_static(if at_zero { b"ab" } else { b"bc" }))
                     .unwrap()
             };
             Box::pin(async move { Ok(response) })
@@ -480,6 +495,21 @@ async fn partial_range_not_verified() {
     assert_eq!(
         reader.next().await.unwrap().unwrap(),
         Bytes::from_static(b"bc")
+    );
+    assert!(reader.next().await.is_none());
+    assert_eq!(reader.verification(), Verification::Unavailable);
+    let mut reader = client
+        .files()
+        .download_content(
+            &BucketName::new("bucket").unwrap(),
+            "name",
+            DownloadOptions::default().range(0, 2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"ab")
     );
     assert!(reader.next().await.is_none());
     assert_eq!(reader.verification(), Verification::Unavailable);
@@ -1571,11 +1601,8 @@ fn range_options_docs_describe_negative_zero_offset() {
         .rsplit("impl DownloadOptions")
         .next()
         .unwrap();
-    assert!(
-        docs.contains(
-            "A negative offset returns `InvalidConfig`, including when the length is zero."
-        )
-    );
+    assert!(docs.contains("Download operations reject a negative offset with `InvalidConfig`"));
+    assert!(docs.contains("including when the length is zero; this builder does not validate it."));
 }
 
 #[tokio::test]
