@@ -92,20 +92,27 @@ async fn empty_scope_and_duplicate_ids_rejected_without_requests() {
 
 #[test]
 fn scope_parses_both_wire_shapes() {
-    for (extra, expected) in [
-        (serde_json::json!({}), vec![]),
-        (serde_json::json!({"bucketId":"a"}), vec![id("a")]),
+    for (extra, expected, expected_single) in [
+        (serde_json::json!({}), vec![], None),
+        (
+            serde_json::json!({"bucketId":"a"}),
+            vec![id("a")],
+            Some(id("a")),
+        ),
         (
             serde_json::json!({"bucketIds":["a","b"],"bucketId":"c"}),
             vec![id("a"), id("b")],
+            None,
         ),
         (
             serde_json::json!({"bucketIds":[],"bucketId":"c"}),
             vec![id("c")],
+            Some(id("c")),
         ),
         (
             serde_json::json!({"bucketIds":null,"bucketId":null}),
             vec![],
+            None,
         ),
     ] {
         let mut body =
@@ -115,6 +122,7 @@ fn scope_parses_both_wire_shapes() {
             .extend(extra.as_object().unwrap().clone());
         let key: b2_sdk::keys::Key = serde_json::from_value(body).unwrap();
         assert_eq!(key.bucket_ids, expected);
+        assert_eq!(key.bucket_id, expected_single);
     }
 }
 

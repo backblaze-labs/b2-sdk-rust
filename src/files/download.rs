@@ -506,11 +506,13 @@ impl FilesClient {
         let content_sha1 = headers
             .get("x-bz-content-sha1")
             .and_then(|v| v.to_str().ok())
+            .map(|v| v.strip_prefix("unverified:").unwrap_or(v))
             .filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()))
             .map(|v| v.to_ascii_lowercase());
         let checksum = headers
             .get("x-bz-content-sha1")
-            .and_then(|v| v.to_str().ok());
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.strip_prefix("unverified:").unwrap_or(v));
         let checksum = if checksum == Some("none") {
             headers
                 .get("x-bz-info-large_file_sha1")

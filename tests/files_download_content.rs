@@ -78,6 +78,10 @@ async fn download_by_name_returns_stream_and_metadata() {
     let reader = future.await.unwrap();
     assert_eq!(reader.metadata().content_length, 3);
     assert_eq!(
+        reader.metadata().content_type.as_deref(),
+        Some("text/plain")
+    );
+    assert_eq!(
         reader.metadata().file_id.as_ref().unwrap().as_str(),
         "file-id"
     );
@@ -353,6 +357,20 @@ async fn checksum_verification_full_partial_and_large() {
             false,
         ),
         (false, "none", None, DownloadOptions::default(), false),
+        (
+            false,
+            "unverified:0000000000000000000000000000000000000000",
+            None,
+            DownloadOptions::default(),
+            true,
+        ),
+        (
+            false,
+            "unverified:a9993e364706816aba3e25717850c26c9cd0d89d",
+            None,
+            DownloadOptions::default(),
+            false,
+        ),
     ];
     for (range, digest, large, options, mismatch) in cases {
         let client = Client::new(
@@ -371,6 +389,12 @@ async fn checksum_verification_full_partial_and_large() {
             .download_content(&BucketName::new("bucket").unwrap(), "name", options)
             .await
             .unwrap();
+        if digest.starts_with("unverified:") {
+            assert_eq!(
+                reader.metadata().content_sha1.as_deref(),
+                digest.strip_prefix("unverified:")
+            );
+        }
         assert_eq!(
             reader.next().await.unwrap().unwrap(),
             Bytes::from_static(b"abc")
@@ -385,7 +409,7 @@ async fn checksum_verification_full_partial_and_large() {
             assert!(end.is_none());
             assert_eq!(
                 reader.verification(),
-                if large.is_some() {
+                if large.is_some() || digest.starts_with("unverified:") {
                     Verification::Verified
                 } else {
                     Verification::Unavailable

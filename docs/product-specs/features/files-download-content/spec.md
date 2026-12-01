@@ -73,7 +73,9 @@ disagree, blazer is the parity target and the Core SDKs page wins on retry defau
   `Content-Length`, 200 with chunked/no length).
 - **R4a.** A 416 reply to the first request MUST yield an empty stream (no error, `verification: Unavailable`).
   — Verify: `range_past_end_yields_empty_stream` (blazer `b2/baseline.go` `downloadFileByName`).
-- **R5.** After a complete full-object read with a 40-hex SHA-1 available, the SDK MUST compare the
+- **R5.** An `unverified:`-prefixed SHA-1 is normalized to its 40-hex digest in metadata and is still
+  checked against downloaded bytes; the prefix means the service did not verify the upload. After a complete
+  full-object read with a 40-hex SHA-1 available, the SDK MUST compare the
   incrementally computed SHA-1 and return `ErrorKind::ChecksumMismatch` at end of stream on mismatch. A "complete
   full-object read" is offset 0 and the stream ended having yielded exactly the object's total size
   (`Content-Length` of a 200, or the `Content-Range` total of a 206), so a bounded request that happens to
