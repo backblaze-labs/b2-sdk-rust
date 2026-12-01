@@ -408,3 +408,33 @@ async fn retention_timestamp_overflow_is_rejected_locally() {
         assert!(mock.calls.lock().unwrap().is_empty());
     }
 }
+
+#[tokio::test]
+async fn service_validates_retention_timestamp_range() {
+    let docs = include_str!("../src/files/retention.rs");
+    assert!(docs.contains("B2 validates the accepted timestamp range"));
+    let (client, mock) = setup(vec![(
+        400,
+        json!({"code":"bad_request","message":"invalid retention"}),
+    )])
+    .await;
+    let far_future = UNIX_EPOCH + Duration::from_secs(4_102_444_800);
+    let error = client
+        .files()
+        .update_retention(
+            &id(),
+            "name",
+            Some(FileRetention::new(RetentionMode::Governance, far_future)),
+            UpdateRetentionOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.status(), error.b2_code()),
+        (Some(400), Some("bad_request"))
+    );
+    assert_eq!(
+        mock.calls.lock().unwrap()[0].1["fileRetention"]["retainUntilTimestamp"],
+        4_102_444_800_000_i64
+    );
+}

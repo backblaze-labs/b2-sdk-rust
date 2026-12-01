@@ -124,7 +124,8 @@ impl FileVersion {
 impl FilesClient {
     /// Set or clear retention on exactly one version. Compliance retention cannot be shortened or
     /// removed, even with governance bypass. A successful update can report `Unauthorized` if the
-    /// key cannot read the result. B2 enforces capability and existing-retention rules.
+    /// key cannot read the result. B2 enforces capability and existing-retention rules. B2 validates the accepted timestamp range;
+    /// the SDK checks Unix-epoch and integer representability but does not impose a local duration limit.
     pub async fn update_retention(
         &self,
         id: &FileId,

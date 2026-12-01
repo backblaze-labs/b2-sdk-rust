@@ -109,6 +109,8 @@ authorized JSON POST helper and deserializes the response. `UpdateRetentionOptio
 | Async, v4, no new deps | R1, R10 |
 | Upload-time retention elsewhere | scope boundary, "What it does not do" |
 
+Per-file retention uses an absolute timestamp. The SDK checks timestamp representability; B2 validates the accepted timestamp range and returns any service error. The documented 1–3,000-day range for default bucket retention is not imposed on this per-file API. See [b2_update_file_retention](https://www.backblaze.com/apidocs/b2-update-file-retention).
+
 ## Open questions from the intent
 
 - `RetentionMode` catch-all: resolved, an `Unknown(String)` variant, read-only (rejected on write). Source:
