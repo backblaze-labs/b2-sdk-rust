@@ -6,6 +6,9 @@ pub mod copy;
 /// Streaming file downloads.
 pub mod download;
 
+/// Hide markers and safe reveal operations.
+pub mod hide;
+
 /// Bounded parallel download operations.
 pub mod parallel;
 use crate::client::Client;
