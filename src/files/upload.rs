@@ -388,7 +388,7 @@ impl UploadOptions {
     /// value must match the attached ID; otherwise the upload fails before any request.
     /// Encoded name and metadata
     /// headers together must fit the B2 wire limit: 7,000 bytes normally, or 2,048 bytes with
-    /// customer-key encryption or Object Lock settings. Invalid options fail before any request.
+    /// server-side encryption (SSE-B2 or SSE-C) or Object Lock settings. Invalid options fail before any request.
     pub fn file_info(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.file_info.push((name.into(), value.into()));
         self
@@ -490,7 +490,8 @@ impl UploadOptions {
         }
         HeaderValue::from_str(&self.content_type)
             .map_err(|_| Error::invalid_config("invalid upload content type"))?;
-        let secure = self.customer_key.is_some()
+        let secure = self.sse_b2
+            || self.customer_key.is_some()
             || self.file_retention.is_some()
             || self.legal_hold.is_some();
         let mut size = "X-Bz-File-Name".len() + encoded_name.len();

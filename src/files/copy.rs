@@ -257,7 +257,10 @@ impl FilesClient {
                     info,
                 };
             }
-        } else if rewrite && let CopyMetadata::Replace { ref mut info, .. } = metadata {
+        } else if rewrite
+            && !(options.destination_sse_b2 && options.source_sse.is_some())
+            && let CopyMetadata::Replace { ref mut info, .. } = metadata
+        {
             rewrite_key_id(info, destination_id, true)?;
         }
         let mut body = serde_json::json!({"sourceFileId": source, "destinationBucketId": destination, "fileName": name});

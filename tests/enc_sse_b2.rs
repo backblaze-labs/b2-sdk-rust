@@ -343,7 +343,7 @@ async fn simulator_rejects_invalid_sse_b2_algorithm() {
 }
 
 #[test]
-fn unknown_algorithm_rejected_without_request() {
+fn unknown_algorithm_rejected_for_bucket_default() {
     use b2_sdk::types::{DefaultServerSideEncryption, Encryption};
     let error = DefaultServerSideEncryption::try_from(Encryption::SseB2(
         EncryptionAlgorithm::Unknown("FUTURE".into()),
@@ -551,4 +551,104 @@ async fn simulator_bucket_encryption_uses_authorization_envelope_on_wire() {
             "value": {"mode":"SSE-B2", "algorithm":"AES256"}
         })
     );
+}
+
+#[cfg(all(feature = "unstable-data-plane", feature = "simulator"))]
+#[tokio::test]
+async fn sse_b2_rejects_oversized_file_info_before_upload_or_start() {
+    use b2_sdk::transport::Simulator;
+    use b2_sdk::{Client, ClientOptions, UploadOptions};
+    use std::sync::Arc;
+    let sim = Simulator::new();
+    let bucket = sim.seed("sseb2-info-limit");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    for length in [1, 5_000_001] {
+        let before = sim.calls();
+        let result = client
+            .files()
+            .upload(
+                &bucket,
+                "file",
+                bytes::Bytes::from(vec![0; length]),
+                UploadOptions::default()
+                    .part_size(5_000_000)
+                    .sse_b2()
+                    .file_info("key", "v".repeat(3000)),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(ref error) if error.kind() == b2_sdk::ErrorKind::InvalidConfig)
+        );
+        assert_eq!(sim.calls(), before);
+    }
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+#[allow(deprecated)]
+fn encryption_metadata_keeps_legacy_fields_during_migration() {
+    let metadata: b2_sdk::files::EncryptionMetadata =
+        serde_json::from_value(serde_json::json!({"mode":"SSE-B2", "algorithm":"AES256"})).unwrap();
+    assert_eq!(metadata.mode.as_deref(), Some("SSE-B2"));
+    assert_eq!(metadata.algorithm.as_deref(), Some("AES256"));
+    assert_eq!(
+        metadata.encryption,
+        b2_sdk::types::Encryption::SseB2(EncryptionAlgorithm::Aes256)
+    );
+}
+
+#[test]
+fn encryption_migration_changelog_marks_breaking_bucket_changes() {
+    let entry = include_str!("../.changes/unreleased/Changed-20261201-encryption-migration.yaml");
+    assert!(entry.contains("**Breaking:**"));
+    assert!(entry.contains("BucketUpdate"));
+    assert!(entry.contains("deprecated"));
+}
+
+#[cfg(all(feature = "unstable-data-plane", feature = "simulator"))]
+#[tokio::test]
+async fn sse_b2_secure_header_limit_has_inclusive_boundary() {
+    use b2_sdk::transport::Simulator;
+    use b2_sdk::{Client, ClientOptions, UploadOptions};
+    use std::sync::Arc;
+    let sim = Simulator::new();
+    let bucket = sim.seed("sseb2-info-boundary");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    // File-name header name (14), value (4), info-header name (11), and info value.
+    for (length, accepted) in [(2019, true), (2020, false)] {
+        let before = sim.calls();
+        let result = client
+            .files()
+            .upload(
+                &bucket,
+                "file",
+                bytes::Bytes::from_static(b"x"),
+                UploadOptions::default()
+                    .sse_b2()
+                    .file_info("k", "v".repeat(length)),
+            )
+            .await;
+        assert_eq!(result.is_ok(), accepted);
+        if !accepted {
+            assert_eq!(sim.calls(), before);
+        }
+    }
 }

@@ -1054,3 +1054,29 @@ async fn copy_allows_sse_c_source_and_sse_b2_destination() {
         json!({"mode":"SSE-B2","algorithm":"AES256"})
     );
 }
+
+#[tokio::test]
+async fn sse_b2_copy_preserves_explicit_replacement_key_id_metadata() {
+    let (client, mock) = setup().await;
+    let mut info = BTreeMap::new();
+    info.insert("sse_c_key_id".into(), "business-label".into());
+    client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default()
+                .source_sse(b2_sdk::encryption::SseCustomerKey::new([7; 32]), None)
+                .destination_sse_b2()
+                .metadata(CopyMetadata::Replace {
+                    content_type: "text/plain".into(),
+                    info,
+                }),
+        )
+        .await
+        .unwrap();
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1["fileInfo"]["sse_c_key_id"], "business-label");
+}

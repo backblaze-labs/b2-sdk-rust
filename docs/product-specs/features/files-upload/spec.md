@@ -29,7 +29,7 @@ remain owned by their Wave 2 specifications.
 ## Limits & caveats
 A single request carries at most 5 GB. The SDK threshold defaults to the recommended part size from
 authorize (100 MB if unknown), with a 5 MB minimum. File name is at most 1,024 bytes of UTF-8; name plus
-all `X-Bz-Info-*` values at most 7,000 bytes (2,048 with SSE-C or Object Lock), and at most 10 file info entries
+all `X-Bz-Info-*` values at most 7,000 bytes (2,048 with SSE-B2, SSE-C or Object Lock), and at most 10 file info entries
 (including SDK-written `large_file_sha1` and `src_last_modified_millis`). Chunked transfer encoding
 is rejected by B2, so the length must be exact. B2's published HTTP header limits additionally count
 encoded header names and, for the 7,000-byte limit, framing; the SDK applies that stricter wire limit
@@ -68,9 +68,9 @@ Core SDKs page (this spec) uses the recommended part size; blazer escapes with `
   `X-Bz-Info-<name>`. — Verify: `upload_percent_encodes_metadata_values`, `upload_percent_encodes_metadata_names`, and `upload_name_codec_round_trips_utf8`, a property test
   that the codec round-trips arbitrary UTF-8 names up to 1,024 bytes.
 - **R5.** The SDK MUST reject, before any network call, a name plus file info above 7,000 bytes (2,048
-  when SSE-C or Object Lock is set), or more than 10 file info entries, with `InvalidConfig`. — Verify: `upload_validates_encoded_info_limits_before_network` at the
+  when SSE-B2, SSE-C or Object Lock is set), or more than 10 file info entries, with `InvalidConfig`. — Verify: `upload_validates_encoded_info_limits_before_network` at the
   7,000 and 7,001 byte boundaries and the 2,048 and 2,049 byte SSE-C boundaries and 10 versus 11 entries; the mock records zero
-  requests.
+  requests. SSE-B2 uses the same secure limit; `sse_b2_rejects_oversized_file_info_before_upload_or_start` checks both upload paths.
 - **R6.** On a retryable upload failure (408, 500, 502, 503, 504, a 401 on the upload token, network error,
   `service_unavailable` for an upload; blazer `base/base.go` `Action` returns `AttemptNewUpload` for these on
   `b2_upload_file` and `b2_upload_part`) the SDK MUST discard the upload URL, obtain a new one with `b2_get_upload_url` (at most

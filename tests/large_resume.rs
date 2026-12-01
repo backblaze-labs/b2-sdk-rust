@@ -2149,7 +2149,7 @@ async fn resume_sse_b2_unverifiable_encryption_rejected() {
     let transport = Arc::new(UnfinishedListing {
         sim: sim.clone(),
         pages: std::sync::Mutex::new(std::collections::VecDeque::from([
-            serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id"}],"nextFileId":null}),
+            serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","serverSideEncryption":{"mode":"none","algorithm":null}}],"nextFileId":null}),
         ])),
         requests: std::sync::Mutex::new(Vec::new()),
     });
@@ -2177,6 +2177,7 @@ async fn resume_sse_b2_unverifiable_encryption_rejected() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert!(error.to_string().contains("encryption does not match"));
     assert_eq!(sim.calls().get("b2_upload_part"), None);
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }

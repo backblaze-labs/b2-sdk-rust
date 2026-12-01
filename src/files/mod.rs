@@ -93,17 +93,45 @@ impl FileInfo {
 }
 
 /// Server-reported encryption details; customer keys are never retained.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct EncryptionMetadata {
     /// The typed encryption mode and algorithm.
-    #[serde(flatten)]
     pub encryption: crate::types::Encryption,
+    /// Original wire mode; migrate to `encryption`.
+    #[deprecated(note = "use the typed encryption field")]
+    pub mode: Option<String>,
+    /// Original wire algorithm; migrate to `encryption`.
+    #[deprecated(note = "use the typed encryption field")]
+    pub algorithm: Option<String>,
     /// Key fingerprint retained privately for future resume checks, and redacted in diagnostics.
     #[allow(dead_code)]
-    #[serde(default, deserialize_with = "deserialize_key_fingerprint")]
     pub(crate) customer_key_md5: Option<crate::Secret<String>>,
+}
+
+#[allow(deprecated)]
+impl<'de> Deserialize<'de> for EncryptionMetadata {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            mode: Option<String>,
+            algorithm: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_key_fingerprint")]
+            customer_key_md5: Option<crate::Secret<String>>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let encryption = serde_json::from_value(serde_json::json!({
+            "mode": wire.mode, "algorithm": wire.algorithm
+        }))
+        .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            encryption,
+            mode: wire.mode,
+            algorithm: wire.algorithm,
+            customer_key_md5: wire.customer_key_md5,
+        })
+    }
 }
 
 fn deserialize_key_fingerprint<'de, D: serde::Deserializer<'de>>(

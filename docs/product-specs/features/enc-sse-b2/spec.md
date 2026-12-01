@@ -29,7 +29,7 @@ client-wide writer default of SSE-C; no S3-style SSE headers; no retry policy (t
 AES256 is the only algorithm and SSE-B2/AES256 is the only value accepted as a bucket default. SSE-B2 and
 SSE-C cannot be set in the same call, and a resumed large upload must match the mode and algorithm of the
 unfinished file, or be refused when they cannot be verified. Custom file info plus name stays within the
-7,000-byte limit (2,048 with SSE-C or Object Lock). Reading an SSE-B2 file needs no key. Omitting encryption
+7,000-byte limit (2,048 with SSE-B2, SSE-C or Object Lock). Reading an SSE-B2 file needs no key. Omitting encryption
 means "use the bucket default", not "no encryption".
 
 Sources: Go SDK usage guide, "Encrypt files server-side" (SSE-B2); B2 server-side encryption documentation;
@@ -40,7 +40,7 @@ blazer `base/base.go`, `internal/b2types/b2types.go`, `b2/writer.go`, `docs/b2-c
 - **R1.** `EncryptionAlgorithm::Aes256` MUST serialize to exactly `AES256` and carry an `Unknown(String)`
   catch-all that round-trips on read. Passing `Unknown` to any request MUST fail locally with
   `InvalidConfig` and send no request. — Verify: `algorithm_wire_string`, `algorithm_unknown_roundtrip`
-  and `unknown_algorithm_rejected_without_request`.
+  and `unknown_algorithm_rejected_for_bucket_default`.
 - **R2.** An upload with `SseB2` MUST send `X-Bz-Server-Side-Encryption: AES256` on `b2_upload_file`, and
   MUST send `"serverSideEncryption": { "mode": "SSE-B2", "algorithm": "AES256" }` in the
   `b2_start_large_file` body. It MUST NOT send the header on `b2_upload_part` (blazer sends it only on the
