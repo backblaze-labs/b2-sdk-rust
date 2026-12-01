@@ -864,3 +864,135 @@ async fn single_upload_retry_does_not_double_count_consumed_bytes() {
     assert_eq!(values.last(), Some(&(3, 3)));
     assert!(values.iter().all(|(done, _)| *done <= 3));
 }
+
+#[test]
+fn file_upload_progress_does_not_hold_tokio_blocking_pool() {
+    use b2_sdk::files::upload::UploadFile;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), b"file payload").unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (client, bucket) = setup().await;
+        let source = UploadFile::open(file.path()).await.unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let output = events.clone();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.files().upload(
+                &bucket,
+                "file",
+                source,
+                UploadOptions::default()
+                    .progress(move |done, total| output.lock().unwrap().push((done, total))),
+            ),
+        )
+        .await
+        .expect("file read must not be starved by progress owner")
+        .unwrap();
+        assert_eq!(events.lock().unwrap().last(), Some(&(12, 12)));
+    });
+}
+
+#[tokio::test]
+async fn checksum_error_waits_for_terminal_progress_before_returning() {
+    use b2_sdk::transport::{BoxFuture, HttpTransport, ResponseBody, TransportError};
+    use http::{Request, Response};
+    #[derive(Debug)]
+    struct BadChecksum(Simulator);
+    impl HttpTransport for BadChecksum {
+        fn execute(
+            &self,
+            req: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            self.0.execute(req)
+        }
+        fn execute_stream(
+            &self,
+            req: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
+            let is_download = req.uri().path().ends_with("b2_download_file_by_id");
+            Box::pin(async move {
+                let mut response = self.0.execute_stream(req).await?;
+                if is_download {
+                    response.headers_mut().insert(
+                        "x-bz-content-sha1",
+                        http::HeaderValue::from_static("0000000000000000000000000000000000000000"),
+                    );
+                }
+                Ok(response)
+            })
+        }
+        fn execute_upload(
+            &self,
+            req: Request<b2_sdk::transport::RequestBody>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            self.0.execute_upload(req)
+        }
+    }
+    let sim = Simulator::new();
+    let bucket = sim.seed("progress-checksum");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(BadChecksum(sim)))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let file = client
+        .files()
+        .upload(
+            &bucket,
+            "bad-sha1",
+            Bytes::from_static(b"abc"),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let entered_tx = Mutex::new(Some(entered_tx));
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Mutex::new(release_rx);
+    let mut reader = client
+        .files()
+        .download_by_id(
+            &file.file_id,
+            DownloadOptions::default().progress(move |_, _| {
+                if let Some(sender) = entered_tx.lock().unwrap().take() {
+                    let _ = sender.send(());
+                    release_rx.lock().unwrap().recv().unwrap();
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"abc")
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut completion = tokio::spawn(async move { reader.next().await });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut completion)
+            .await
+            .is_err(),
+        "checksum error escaped before progress callback completed"
+    );
+    release_tx.send(()).unwrap();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(2), completion)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+}

@@ -389,11 +389,8 @@ impl FilesClient {
         target: ParallelDownloadTarget,
         mut options: ParallelDownloadOptions,
     ) -> Result<ParallelDownload, Error> {
-        let mut guard = options
-            .progress_callback
-            .take()
-            .map(|callback| crate::progress::ProgressGuard::new(callback, -1))
-            .transpose()?;
+        let mut guard =
+            crate::progress::ProgressGuard::optional(options.progress_callback.take(), -1)?;
         match self.parallel_download_inner(target, options).await {
             Ok(mut stream) => {
                 if let Some(guard) = &guard {

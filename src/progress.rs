@@ -121,6 +121,11 @@ pub(crate) struct ProgressGuard {
     reporter: Reporter,
 }
 impl ProgressGuard {
+    pub(crate) fn optional(callback: Option<Callback>, total: i64) -> Result<Option<Self>, Error> {
+        callback
+            .map(|callback| Self::new(callback, total))
+            .transpose()
+    }
     pub(crate) fn new(callback: Callback, total: i64) -> Result<Self, Error> {
         let state = Arc::new(State {
             callback,
@@ -166,6 +171,11 @@ impl Drop for ProgressGuard {
 mod tests {
     use super::{Callback, ProgressGuard};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn no_callback_creates_no_progress_owner() {
+        assert!(ProgressGuard::optional(None, -1).unwrap().is_none());
+    }
 
     #[tokio::test]
     async fn reporter_delivers_monotonic_terminal_update() {

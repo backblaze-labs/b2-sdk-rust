@@ -620,11 +620,8 @@ impl FilesClient {
         mut options: DownloadOptions,
         pinned_id: Option<FileId>,
     ) -> Result<DownloadReader, Error> {
-        let mut guard = options
-            .progress_callback
-            .take()
-            .map(|callback| crate::progress::ProgressGuard::new(callback, -1))
-            .transpose()?;
+        let mut guard =
+            crate::progress::ProgressGuard::optional(options.progress_callback.take(), -1)?;
         match self
             .download_from_path_inner(path, options, pinned_id)
             .await

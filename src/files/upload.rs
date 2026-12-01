@@ -609,11 +609,8 @@ impl FilesClient {
             .len()
             .and_then(|length| i64::try_from(length).ok())
             .unwrap_or(-1);
-        let mut guard = options
-            .progress_callback
-            .take()
-            .map(|callback| crate::progress::ProgressGuard::new(callback, total))
-            .transpose()?;
+        let mut guard =
+            crate::progress::ProgressGuard::optional(options.progress_callback.take(), total)?;
         if let Some(guard) = &guard {
             options.progress_meter = Some(crate::progress::Meter::new(guard.reporter()));
         }

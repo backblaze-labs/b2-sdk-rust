@@ -42,7 +42,7 @@ length.
 
 - **R1.** Upload and download builders MUST accept an optional `progress(Fn(u64, i64) + Send + Sync + 'static)`
   callback; when unset no reporter, task or counter is created (blazer `newProgressReporter` returns nil and
-  `add` is a nil-check). — Verify: `progress_is_optional_and_unset_by_default`.
+  `add` is a nil-check). — Verify: `progress_is_optional_and_unset_by_default`, `no_callback_creates_no_progress_owner`.
 - **R2.** Callbacks for one transfer MUST be delivered from a single owner task (so never concurrent), MUST NOT be
   invoked while holding a transfer lock, and `done` MUST be non-decreasing even when parts upload concurrently.
   — Verify: `concurrent_parts_deliver_serial_monotonic_progress` (4 parallel parts; an atomic
@@ -66,7 +66,7 @@ length.
   and the terminal callback alone does not imply success. Forced future cancellation initiates terminal delivery
   asynchronously because Rust drop cannot await; explicit completion waits for the terminal callback. It MUST be delivered before the transfer's `close`/`finish`/stream-end returns
   (blazer `finish` waits for the owner). — Verify: `upload_validation_error_waits_for_terminal_progress`, `terminal_progress_is_emitted_for_pre_response_errors`,
-  `cancelling_upload_eventually_emits_terminal_progress`,
+  `cancelling_upload_eventually_emits_terminal_progress`, `checksum_error_waits_for_terminal_progress_before_returning`,
   `known_empty_upload_emits_one_terminal_callback`, `empty_unknown_stream_emits_only_one_terminal`, `no_callback_after_terminal`.
 - **R7.** A resumed multipart upload MUST credit the bytes of each already-completed part to `done` when the upload
   reaches that part, before uploading the remaining parts' bytes for it, through the normal callbacks (not a
@@ -81,7 +81,7 @@ length.
   and further callbacks for that transfer are skipped (recommendation, blazer silent: an uncaught panic
   there ends the process). — Verify: `panicking_progress_callback_does_not_fail_upload`.
 - **R10.** A slow callback MUST NOT block the I/O path: producers only add to an atomic counter and wake the owner,
-  which invokes synchronous callbacks on a blocking thread. — Verify: `slow_callback_does_not_block_upload_io`
+  which invokes synchronous callbacks on a blocking thread. — Verify: `slow_callback_does_not_block_upload_io`, `file_upload_progress_does_not_hold_tokio_blocking_pool`
   (the transport completes while the callback is blocked; releasing the callback lets the terminal call run
   and the transfer future return, as required by R6).
 
