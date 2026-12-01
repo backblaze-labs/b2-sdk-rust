@@ -9,7 +9,7 @@ implements: docs/product-specs/features/bucket-cors/intent.md
 ---
 
 # Spec: Bucket CORS rules
-From: intent.md (Felipe Fumero). Status: ready for review.
+From: [intent](../../../product-specs/features/bucket-cors/intent.md) (Felipe Fumero). Status: ready for review.
 Covers capability: `bucket.cors`.
 
 ## What it does
@@ -23,23 +23,30 @@ Rules replace the whole list: updating one rule means resending all of them, so 
 
 Sources: Core SDKs page §9 (defaults); the Blazer usage guide ("Work with buckets" and the matching
 reference rows); the B2 Native API v4 bucket endpoints. Where the usage guide and the Core SDKs page
-disagree, the Core SDKs page wins. Wire shapes were verified against blazer `internal/b2types/b2types.go`
+disagree, the Core SDKs page wins. Wire shapes were verified against blazer [blazer b2types](https://github.com/Backblaze/blazer/blob/main/internal/b2types/b2types.go)
 (path:line cited per requirement); anything blazer does not define is labeled "recommendation (blazer silent)".
 
 ## Requirements
 
-- **R1.** `CorsRule` MUST serialize to the v4 JSON keys `corsRuleName`, `allowedOrigins`, `allowedOperations`, `allowedHeaders`, `exposeHeaders` and `maxAgeSeconds`; empty lists and an unset `maxAgeSeconds` are omitted (blazer `internal/b2types/b2types.go:578-585`, every field `omitempty`, verified against `b2/update_cors_name_test.go`) — Verify: serde round-trip test against a verbatim v4 `corsRules` fixture.
-- **R2.** `BucketCreate::cors_rules(Vec<CorsRule>)` MUST send `corsRules` on `b2_create_bucket` — Verify: unit test asserts the request body contains the rule array.
-- **R3.** `BucketUpdate::cors_rules` set to `None` MUST omit `corsRules` so the stored rules are kept (blazer `b2/b2.go:319-322`, `b2types.go:179`) — Verify: serialization test asserts the key is absent when unset.
+- **R1.** `CorsRule` MUST serialize to the v4 JSON keys `corsRuleName`, `allowedOrigins`, `allowedOperations`, `allowedHeaders`, `exposeHeaders` and `maxAgeSeconds`; empty lists and an unset `maxAgeSeconds` are omitted (blazer `internal/b2types/b2types.go:578-585`, every field `omitempty`, verified against [blazer CORS test](https://github.com/Backblaze/blazer/blob/main/b2/update_cors_name_test.go)) — Verify: serde round-trip test against a verbatim v4 `corsRules` fixture.
+- **R2.** a typed `BucketCreate::with_cors_rules(Vec<CorsRule>)` setter MUST send `corsRules` on `b2_create_bucket` — Verify: unit test asserts the request body contains the rule array.
+- **R3.** the existing `BucketUpdate::cors_rules` field set to `None` MUST omit `corsRules` so the stored rules are kept (blazer `b2/b2.go:319-322`, `b2types.go:179`) — Verify: serialization test asserts the key is absent when unset.
 - **R4.** `BucketUpdate::cors_rules` set to `Some(vec![])` MUST send `"corsRules":[]` to clear the rules (blazer `b2/b2.go:319-322`: a non-nil empty slice clears) — Verify: serialization test asserts the empty array is present.
-- **R5.** A rule with an empty name, an empty `allowedOrigins` or empty `allowedOperations`, or a duplicate name in one request, MUST be rejected with `InvalidConfig` before any request is sent. Recommendation (blazer silent: it performs no CORS validation, and the service rejects these rules); origin patterns and operation names are NOT validated locally — Verify: table test asserts `InvalidConfig` and zero transport calls for each case.
+- **R5.** A rule with an empty name, an empty `allowedOrigins` or empty `allowedOperations`, a missing `maxAgeSeconds`, or a duplicate name in one request, MUST be rejected with `InvalidConfig` before any request is sent. Recommendation (blazer silent: it performs no CORS validation, and the service rejects these rules); origin patterns and operation names are NOT validated locally — Verify: table test asserts `InvalidConfig` and zero transport calls for each case.
 - **R6.** `list` and `get` MUST parse `corsRules` into `Vec<CorsRule>`, mapping an unknown operation name to a catch-all enum variant instead of failing (blazer carries operations as plain strings, `b2types.go:581`, so it never fails on an unknown one) — Verify: parse test with an unrecognized operation string asserts `Other(..)` and success.
-- **R7.** `maxAgeSeconds` MUST be `Option<u32>` and serialize as a JSON number; `None` omits the key, which is also what blazer does for a zero value (`b2types.go:584`, `omitempty` on `int`); a negative value is unrepresentable — Verify: compile-time and serde test.
+- **R7.** `maxAgeSeconds` MUST be `Option<u32>` and serialize as a JSON number; `None` is accepted when parsing older responses but rejected before a create or update because the [B2 CORS documentation](https://www.backblaze.com/docs/cloud-storage-cross-origin-resource-sharing-rules) requires it. `Some(0)` is serialized as zero, a valid value; a negative value is unrepresentable — Verify: compile-time and serde test.
 - **R8.** A service rejection of a rule MUST surface the B2 code and message through the shared `Error` unchanged — Verify: mock returns a `bad_request` with a message and the test asserts `b2_code()` and the message text.
 
 ## Design
 
-`src/buckets/cors.rs` defines `CorsRule` (`#[non_exhaustive]`, builder-style constructor) and `CorsOperation` (extensible enum). `BucketCreate` and `BucketUpdate` in `src/buckets/` gain a `cors_rules` field typed `Option<Vec<CorsRule>>`; the keep/clear rule is the one defined in `bucket-crud`. Local validation is a pure function run in the builder's `build()`, before any async call. `CorsOperation` is an extensible enum over the string names blazer passes through (`b2_download_file_by_id`, `b2_download_file_by_name`, `b2_upload_file`, `b2_upload_part`, plus the S3 names the service accepts); the closed list is not in blazer, so the catch-all variant is required.
+`src/buckets/cors.rs` defines documented `CorsRule` and `CorsOperation` types behind the
+`unstable-data-plane` feature. Constructors accept name, origins, operations and max age; setters
+cover optional headers. `Other(String)` round-trips an unknown operation verbatim. Existing raw
+`Vec<Value>` request and response fields remain available. Typed `with_cors_rules` helpers encode
+rules into the existing request fields, and a typed bucket accessor parses the response while
+preserving unknown members. Both `create` and `update` validate the full raw rule list before any
+transport request, including the create existence lookup. A public rustdoc example demonstrates
+construction, keep versus clear, unknown operations and `InvalidConfig`.
 
 ## How each constraint in the intent is met
 
