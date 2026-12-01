@@ -1,0 +1,5 @@
+error[E0451]: fields `id` and `name` of struct `BucketRef` are private
+ --> tests/ui/bucket_ref_literal.rs:3:25
+  |
+3 |     let _ = BucketRef { id: BucketId::new("a").unwrap(), name: BucketName::new("b").unwrap() };
+  |                         ^^ private field                 ^^^^ private field

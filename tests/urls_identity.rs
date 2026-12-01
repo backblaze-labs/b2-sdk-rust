@@ -1,0 +1,237 @@
+#![cfg(feature = "unstable-data-plane")]
+//! Bucket identities for prefix-scoped authorized URLs.
+use b2_sdk::buckets::{BucketCreate, BucketFilter, BucketUpdate};
+use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
+use b2_sdk::types::{BucketId, bucket::Bucket};
+use b2_sdk::{Client, ClientOptions};
+use bytes::Bytes;
+use http::{Request, Response};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Debug)]
+struct IdentityMock {
+    auth: serde_json::Value,
+    calls: Mutex<Vec<(String, serde_json::Value)>>,
+    empty_list: AtomicBool,
+}
+impl HttpTransport for IdentityMock {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        let path = request.uri().path().to_owned();
+        let body = if path.ends_with("b2_authorize_account") {
+            self.auth.to_string()
+        } else {
+            let value = serde_json::from_slice(request.body()).unwrap();
+            self.calls.lock().unwrap().push((path.clone(), value));
+            if path.ends_with("b2_list_buckets") {
+                if self.empty_list.load(Ordering::SeqCst) {
+                    "{\"buckets\":[]}".to_owned()
+                } else {
+                    include_str!("fixtures/v4/list_buckets.json").to_owned()
+                }
+            } else if path.ends_with("b2_create_bucket") || path.ends_with("b2_update_bucket") {
+                let fixture: serde_json::Value =
+                    serde_json::from_str(include_str!("fixtures/v4/list_buckets.json")).unwrap();
+                fixture["buckets"][0].to_string()
+            } else if path.ends_with("b2_get_download_authorization") {
+                serde_json::json!({"authorizationToken":"test-token"}).to_string()
+            } else {
+                panic!("unexpected endpoint {path}");
+            }
+        };
+        Box::pin(async move { Ok(Response::new(Bytes::from(body))) })
+    }
+}
+async fn client(fixture: &str) -> (Client, Arc<IdentityMock>) {
+    let auth: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    let transport = Arc::new(IdentityMock {
+        auth,
+        calls: Mutex::new(Vec::new()),
+        empty_list: AtomicBool::new(false),
+    });
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new().transport(transport.clone()),
+    )
+    .await
+    .unwrap();
+    (client, transport)
+}
+
+#[tokio::test]
+async fn auth_url_uses_identity_captured_before_bucket_fields_change() {
+    let (client, transport) =
+        client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let mut bucket = client.buckets().get("example-bucket").await.unwrap();
+    let round_trip: Bucket =
+        serde_json::from_value(serde_json::to_value(&bucket).unwrap()).unwrap();
+    assert_eq!(
+        bucket, round_trip,
+        "wire equality does not depend on the private binding"
+    );
+    assert!(round_trip.bucket_ref().is_none());
+    bucket.bucket_id = BucketId::new("attacker-id").unwrap();
+    bucket.bucket_name = "other-bucket".into();
+    let identity = bucket
+        .bucket_ref()
+        .expect("service result has a captured identity");
+    transport.calls.lock().unwrap().clear();
+    let url = client
+        .urls()
+        .auth_url(&identity, "file.txt", Duration::from_secs(60), None)
+        .await
+        .unwrap();
+    assert!(url.expose().contains("/file/example-bucket/file.txt?"));
+    let calls = transport.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.ends_with("b2_get_download_authorization"));
+    assert_eq!(calls[0].1["bucketId"], "4a48fe8875c6214145260818");
+}
+
+#[test]
+fn deserialized_bucket_cannot_forge_bound_identity() {
+    let raw: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/v4/list_buckets.json")).unwrap();
+    let bucket: Bucket = serde_json::from_value(raw["buckets"][0].clone()).unwrap();
+    assert!(bucket.bucket_ref().is_none());
+}
+
+#[tokio::test]
+async fn named_allowed_bucket_does_not_require_list_permission() {
+    let mut auth: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/v4/authorize_account_single_bucket.json"
+    ))
+    .unwrap();
+    auth["apiInfo"]["storageApi"]["capabilities"] = serde_json::json!(["shareFiles", "readFiles"]);
+    auth["apiInfo"]["storageApi"]["allowed"]["capabilities"] =
+        serde_json::json!(["shareFiles", "readFiles"]);
+    let (client, transport) = client(&auth.to_string()).await;
+    let id = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    let identity = client
+        .allowed_bucket_ref(&id)
+        .expect("named allowed bucket");
+    assert!(
+        client
+            .allowed_bucket_ref(&BucketId::new("unknown").unwrap())
+            .is_none()
+    );
+    let url = client
+        .urls()
+        .auth_url(&identity, "file", Duration::from_secs(60), None)
+        .await
+        .unwrap();
+    assert!(url.expose().contains("/file/example-bucket/file?"));
+    let calls = transport.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.ends_with("b2_get_download_authorization"));
+}
+
+#[tokio::test]
+async fn unnamed_allowed_bucket_cannot_form_an_identity() {
+    let (client, transport) = client(include_str!(
+        "fixtures/v4/authorize_account_deleted_bucket.json"
+    ))
+    .await;
+    let id = BucketId::new("6c6a00aa97e8436367482a3a").unwrap();
+    assert!(client.allowed_bucket_ref(&id).is_none());
+    assert!(transport.calls.lock().unwrap().is_empty());
+}
+
+// Expected values below are literal identities in fixtures/v4/list_buckets.json; the mock
+// does not cover live service behavior.
+fn assert_fixture_identity(bucket: &Bucket) {
+    let identity = bucket.bucket_ref().expect("response must be bound");
+    assert_eq!(identity.id().as_str(), "4a48fe8875c6214145260818");
+    assert_eq!(identity.name().as_str(), "example-bucket");
+}
+
+#[tokio::test]
+async fn unrestricted_list_and_get_capture_identity() {
+    let (client, _) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    assert!(
+        client
+            .allowed_bucket_ref(&BucketId::new("4a48fe8875c6214145260818").unwrap())
+            .is_none()
+    );
+    let buckets = client
+        .buckets()
+        .list(&BucketFilter::default())
+        .await
+        .unwrap();
+    assert_fixture_identity(&buckets[0]);
+    let round_trip: Bucket =
+        serde_json::from_value(serde_json::to_value(&buckets[0]).unwrap()).unwrap();
+    assert_eq!(buckets[0], round_trip);
+    assert_fixture_identity(&client.buckets().get("example-bucket").await.unwrap());
+}
+
+#[tokio::test]
+async fn restricted_list_merge_captures_identity() {
+    let (client, mock) = client(include_str!(
+        "fixtures/v4/authorize_account_single_bucket.json"
+    ))
+    .await;
+    let buckets = client
+        .buckets()
+        .list(&BucketFilter::default())
+        .await
+        .unwrap();
+    assert_fixture_identity(&buckets[0]);
+    assert_eq!(
+        mock.calls.lock().unwrap()[0].1["bucketId"],
+        "4a48fe8875c6214145260818"
+    );
+}
+
+#[tokio::test]
+async fn create_existing_captures_identity() {
+    let (client, _) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let created = client
+        .buckets()
+        .create("example-bucket", BucketCreate::default())
+        .await
+        .unwrap();
+    assert!(created.existed);
+    assert_fixture_identity(&created.bucket);
+}
+
+#[tokio::test]
+async fn create_new_captures_identity() {
+    let (client, mock) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    mock.empty_list.store(true, Ordering::SeqCst);
+    let created = client
+        .buckets()
+        .create("example-bucket", BucketCreate::default())
+        .await
+        .unwrap();
+    assert!(!created.existed);
+    assert_fixture_identity(&created.bucket);
+    assert!(
+        mock.calls
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .0
+            .ends_with("b2_create_bucket")
+    );
+}
+
+#[tokio::test]
+async fn update_captures_identity() {
+    let (client, _) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let bucket = client
+        .buckets()
+        .update(
+            &BucketId::new("4a48fe8875c6214145260818").unwrap(),
+            BucketUpdate::default(),
+        )
+        .await
+        .unwrap();
+    assert_fixture_identity(&bucket);
+}

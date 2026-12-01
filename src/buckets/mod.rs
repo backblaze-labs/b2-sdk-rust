@@ -224,7 +224,8 @@ impl BucketsClient {
         let account_id = self.client.account_id();
         let mut create = attrs;
         create.bucket_type.get_or_insert(BucketType::AllPrivate);
-        let bucket = self
+        #[allow(unused_mut)]
+        let mut bucket: Bucket = self
             .call(
                 "b2_create_bucket",
                 &CreateBody {
@@ -234,6 +235,8 @@ impl BucketsClient {
                 },
             )
             .await?;
+        #[cfg(feature = "unstable-data-plane")]
+        bucket.capture_identity();
         Ok(CreatedBucket {
             bucket,
             existed: false,
@@ -263,7 +266,13 @@ impl BucketsClient {
                     },
                 )
                 .await?;
-            return Ok(resp.buckets);
+            #[allow(unused_mut)]
+            let mut buckets = resp.buckets;
+            #[cfg(feature = "unstable-data-plane")]
+            for bucket in &mut buckets {
+                bucket.capture_identity();
+            }
+            return Ok(buckets);
         };
         let mut out = Vec::new();
         for entry in allowed.iter().filter(|e| e.name.is_some()) {
@@ -278,7 +287,13 @@ impl BucketsClient {
                     },
                 )
                 .await?;
-            out.extend(resp.buckets);
+            #[allow(unused_mut)]
+            let mut buckets = resp.buckets;
+            #[cfg(feature = "unstable-data-plane")]
+            for bucket in &mut buckets {
+                bucket.capture_identity();
+            }
+            out.extend(buckets);
         }
         Ok(out)
     }
@@ -320,15 +335,20 @@ impl BucketsClient {
         #[cfg(feature = "unstable-data-plane")]
         self.prepare_file_lock(bucket_id, &mut update).await?;
         let account_id = self.client.account_id();
-        self.call(
-            "b2_update_bucket",
-            &UpdateBody {
-                account_id: &account_id,
-                bucket_id,
-                update: &update,
-            },
-        )
-        .await
+        #[allow(unused_mut)]
+        let mut bucket: Bucket = self
+            .call(
+                "b2_update_bucket",
+                &UpdateBody {
+                    account_id: &account_id,
+                    bucket_id,
+                    update: &update,
+                },
+            )
+            .await?;
+        #[cfg(feature = "unstable-data-plane")]
+        bucket.capture_identity();
+        Ok(bucket)
     }
 
     /// Deletes an empty bucket. Irreversible, and there is no confirmation. A non-empty bucket

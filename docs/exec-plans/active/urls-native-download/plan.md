@@ -29,7 +29,7 @@ Wave: 1. Depends on: foundation (Wave 0).
 3. `validate_ttl(Duration) -> Result<u64>` as a pure function with the truncating `as_secs` table: 0, 0.5s, 1s, 1.9s, 604800s, 604801s, 1000 days minus 1s, 1000 days (R4).
 4. `auth_token`: POST `{apiUrl}/b2api/v4/b2_get_download_authorization` through the standard authenticated JSON path; assert body and response mapping (R3).
 5. `DownloadToken` newtype: redacted `Debug`/`Display`, `expose()` only; apply to `auth_url` output (R6).
-6. `auth_url`: whole object name as prefix, form-encoded sorted query (`Authorization`, `b2ContentDisposition`, space as `+`), CR/LF disposition rejected before any request (R5).
+6. Apply D3: capture a matched, immutable `BucketRef` from trusted bucket responses or named allowed session entries, and test each response path, deserialization, mutation, and absence; `auth_url` never looks up a bucket. `auth_url`: whole object name as prefix, form-encoded sorted query (`Authorization`, `b2ContentDisposition`, space as `+`), CR/LF disposition rejected before any request (R5).
 7. Single coalesced 401 refresh; 401 `unauthorized`, 403 and 400 surface as `ErrorKind::Api` without retry (R8).
 8. Prove no built URL contains the session token (R9).
 9. Rustdoc stating prefix scope and bearer-credential nature, plus the CI doc-grep check (R7).

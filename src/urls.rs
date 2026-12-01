@@ -8,7 +8,7 @@
 use crate::Secret;
 use crate::client::Client;
 use crate::error::Error;
-use crate::types::{BucketId, BucketName};
+use crate::types::{BucketId, BucketName, bucket::BucketRef};
 use bytes::Bytes;
 use serde::Deserialize;
 use std::fmt;
@@ -126,14 +126,13 @@ impl UrlClient {
     }
 
     /// Obtain a prefix-scoped bearer credential URL; the entire name is the authorized prefix.
-    /// `bucket_id` and `bucket` must identify the same bucket.
+    /// The opaque bucket reference supplies the matched ID and name without a lookup.
     /// The URL also authorizes files whose names start with that prefix, not just this file.
     /// The returned string preserves `.` and `..`; use an HTTP client that does not normalize
     /// the path when sending it.
     pub async fn auth_url(
         &self,
-        bucket_id: &BucketId,
-        bucket: &BucketName,
+        bucket: &BucketRef,
         name: &str,
         ttl: Duration,
         disposition: Option<&str>,
@@ -146,9 +145,9 @@ impl UrlClient {
         // Validate before issuing a credential, then use the current host after any auth refresh.
         crate::codec::encode_download_name(name)?;
         let token = self
-            .auth_token_with_disposition(bucket_id, name, ttl, disposition)
+            .auth_token_with_disposition(bucket.id(), name, ttl, disposition)
             .await?;
-        let url = self.download_url(bucket, name)?;
+        let url = self.download_url(bucket.name(), name)?;
         let mut url = format!("{url}?Authorization={}", form(token.expose()));
         if let Some(value) = disposition {
             url.push_str("&b2ContentDisposition=");

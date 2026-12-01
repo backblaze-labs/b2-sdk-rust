@@ -123,6 +123,8 @@ impl State {
                 ),
             }),
             replication_configuration: None,
+            #[cfg(feature = "unstable-data-plane")]
+            bound_ref: None,
         };
         self.buckets.push(bucket.clone());
         bucket

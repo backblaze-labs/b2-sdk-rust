@@ -49,3 +49,17 @@ fn cors_max_age_cannot_be_negative() {
 fn lifecycle_day_count_cannot_be_negative() {
     trybuild::TestCases::new().compile_fail("tests/ui/lifecycle_negative_days.rs");
 }
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn authorized_url_rejects_loose_bucket_identifiers() {
+    trybuild::TestCases::new().compile_fail("tests/ui/auth_url_loose_args.rs");
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn bucket_ref_cannot_be_constructed_or_mutated_externally() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/ui/bucket_ref_literal.rs");
+    cases.compile_fail("tests/ui/bucket_ref_mutation.rs");
+}

@@ -61,7 +61,7 @@ download authorization"; Core SDKs page §9.
   whole seconds, and values above 604,800 and below 1000 days MUST be sent for B2 to reject. A negative value
   cannot be expressed (`std::time::Duration`). — Verify: `auth_token_lifetime_table` covering 0, 0.5s, 1s,
   1.9s (sent as 1), 604800s, 604801s, 1000 days minus 1s, 1000 days.
-- **R5.** `urls().auth_url(bucket_id, bucket_name, name, ttl, disposition)` MUST take the ID and name of the same bucket, use the full object name as the prefix, obtain
+- **R5.** `urls().auth_url(bucket, name, ttl, disposition)` MUST take an opaque `BucketRef` with the matched ID and name of the same bucket, use the full object name as the prefix, obtain
   a token (R3, passing the disposition when given), and return the by-name object URL (R1) with the query
   `Authorization=<token>` and, when given, `b2ContentDisposition=<value>`, encoded as Go's `url.Values.Encode`
   does (form encoding, keys sorted: `Authorization` before `b2ContentDisposition`, space as `+`). A disposition
@@ -102,6 +102,7 @@ goes through the standard authenticated JSON path with the single coalesced 401 
 
 ## Open questions from the intent
 
+- Bucket identity: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D3. A `BucketRef` is captured from a client bucket response or a named allowed bucket in the current session, without a lookup in `auth_url`. Custom transports and session stores are trusted. An unrestricted key without a bucket response cannot manufacture a reference.
 - Dot-segment names: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D2.
 
 All resolved (see the intent for sources):

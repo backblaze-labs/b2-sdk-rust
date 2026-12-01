@@ -263,6 +263,25 @@ impl Client {
             .to_owned()
     }
 
+    /// Return a trusted named bucket identity from the current authorization session.
+    ///
+    /// Returns `None` when the ID is absent, its name is unavailable, or the key is unrestricted.
+    /// This performs no request. Custom transports and session stores are trusted inputs.
+    #[cfg(feature = "unstable-data-plane")]
+    pub fn allowed_bucket_ref(
+        &self,
+        id: &crate::types::BucketId,
+    ) -> Option<crate::types::bucket::BucketRef> {
+        let session = self.inner.current().0;
+        let entry = session
+            .allowed
+            .buckets
+            .as_ref()?
+            .iter()
+            .find(|entry| &entry.id == id)?;
+        crate::types::bucket::BucketRef::from_trusted(entry.id.clone(), entry.name.as_deref()?)
+    }
+
     /// Access application-key operations.
     #[cfg(feature = "unstable-data-plane")]
     pub fn keys(&self) -> crate::keys::KeysClient {
