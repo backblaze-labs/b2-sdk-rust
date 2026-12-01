@@ -1,0 +1,3 @@
+kind: Added
+body: Support application keys scoped to multiple bucket IDs, with validated scopes and v3 single-bucket compatibility.
+time: 2026-11-30T18:01:00-06:00
