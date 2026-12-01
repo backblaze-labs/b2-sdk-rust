@@ -268,3 +268,131 @@ fn authorized_url_documents_identity_sources_and_permissions() {
     let plan = include_str!("../docs/exec-plans/active/urls-native-download/plan.md");
     assert!(plan.contains("delete responses are excluded"));
 }
+
+#[test]
+fn native_url_documents_a_raw_path_sending_recipe() {
+    let docs = include_str!("../src/urls.rs");
+    for required in [
+        "ReqwestTransport",
+        "execute_stream",
+        "AsyncWriteExt",
+        "raw-path sending recipe",
+    ] {
+        assert!(
+            docs.contains(required),
+            "native URL recipe omits {required}"
+        );
+    }
+}
+
+#[cfg(feature = "reqwest-backend")]
+#[tokio::test]
+async fn native_url_recipe_sends_exact_dot_segments_on_wire() {
+    use b2_sdk::transport::{HostPolicy, ReqwestTransport};
+    use b2_sdk::types::BucketName;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    if let Ok(address) = std::env::var("B2_NATIVE_URL_RECIPE_CHILD") {
+        let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "fixtures/v4/authorize_account_single_bucket.json"
+        ))
+        .unwrap();
+        fixture["apiInfo"]["storageApi"]["downloadUrl"] = format!("http://{address}").into();
+        let mock = Arc::new(IdentityMock {
+            auth: fixture,
+            calls: Mutex::new(Vec::new()),
+            empty_list: AtomicBool::new(false),
+        });
+        let client = Client::new(
+            "id",
+            "key",
+            ClientOptions::new()
+                .transport(mock)
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let plain = client
+            .urls()
+            .download_url(&BucketName::new("example-bucket").unwrap(), "a/../b")
+            .unwrap();
+        let identity = client
+            .allowed_bucket_ref(&BucketId::new("4a48fe8875c6214145260818").unwrap())
+            .unwrap();
+        let authorized = client
+            .urls()
+            .auth_url(&identity, "a/../b", Duration::from_secs(60), None)
+            .await
+            .unwrap();
+        let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+        for url in [plain.as_str(), authorized.expose().as_str()] {
+            let request = Request::get(url).body(Bytes::new()).unwrap();
+            let response =
+                tokio::time::timeout(Duration::from_secs(10), transport.execute_stream(request))
+                    .await
+                    .expect("native URL request timed out")
+                    .unwrap();
+            assert_eq!(response.status(), 200);
+        }
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut targets = Vec::new();
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut data = [0; 4096];
+            let count = socket.read(&mut data).unwrap_or(0);
+            targets.push(
+                String::from_utf8_lossy(&data[..count])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned(),
+            );
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+        targets
+    });
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "native_url_recipe_sends_exact_dot_segments_on_wire",
+            "--nocapture",
+        ])
+        .env("B2_NATIVE_URL_RECIPE_CHILD", address.to_string())
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("https_proxy")
+        .env_remove("ALL_PROXY")
+        .env_remove("all_proxy")
+        .output()
+        .unwrap();
+    if !output.status.success() {
+        for _ in 0..2 {
+            let _ = TcpStream::connect(address);
+        }
+    }
+    let targets = server.join().unwrap();
+    assert!(
+        output.status.success(),
+        "child failed: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        targets,
+        [
+            "GET /file/example-bucket/a/../b HTTP/1.1",
+            "GET /file/example-bucket/a/../b?Authorization=test-token HTTP/1.1"
+        ]
+    );
+}
