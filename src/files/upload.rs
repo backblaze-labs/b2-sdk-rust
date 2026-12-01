@@ -1,0 +1,599 @@
+//! Single-request file uploads.
+use crate::error::Error;
+use crate::files::FilesClient;
+use crate::transport::{BoxFuture, RequestBody};
+use crate::types::{BucketId, file::FileVersion, upload::UploadUrlResponse};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use http::{HeaderValue, Request, header};
+use sha1::{Digest, Sha1};
+use std::sync::{Arc, Mutex};
+
+/// Whole-file integrity status for a successful upload.
+///
+/// Per-part checksums do not by themselves establish a whole-file SHA-1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UploadVerification {
+    /// The complete file was validated against its SHA-1.
+    Verified,
+    /// No whole-file SHA-1 was available for verification.
+    Unavailable,
+}
+
+/// A created file version together with its upload integrity status.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UploadResult {
+    version: FileVersion,
+    verification: UploadVerification,
+}
+
+impl UploadResult {
+    pub(super) fn new(version: FileVersion, verification: UploadVerification) -> Self {
+        Self {
+            version,
+            verification,
+        }
+    }
+    /// The version returned by B2.
+    pub fn version(&self) -> &FileVersion {
+        &self.version
+    }
+    /// Consume the result and return the version without local verification status.
+    pub fn into_version(self) -> FileVersion {
+        self.version
+    }
+    /// Whether the whole file was verified; multipart parts are always checked separately.
+    ///
+    /// ```
+    /// # fn check(result: &b2_sdk::files::upload::UploadResult) {
+    /// use b2_sdk::files::upload::UploadVerification;
+    /// match result.whole_file_verification() {
+    ///     UploadVerification::Verified => println!("whole file verified"),
+    ///     UploadVerification::Unavailable => println!("whole-file verification unavailable"),
+    ///     _ => println!("unrecognized verification status"),
+    /// }
+    /// # }
+    /// ```
+    pub fn whole_file_verification(&self) -> UploadVerification {
+        self.verification
+    }
+}
+
+impl std::ops::Deref for UploadResult {
+    type Target = FileVersion;
+    fn deref(&self) -> &Self::Target {
+        &self.version
+    }
+}
+
+/// A source that can open a bounded stream for each upload attempt.
+///
+/// A replayable source must return the same bytes on every open until the upload completes.
+/// A supplied checksum must match the source bytes. Unknown-length sources are buffered in
+/// bounded slabs; source read errors remain available through the returned error's source.
+pub trait UploadBody: Send + Sync {
+    /// Exact byte length, or `None` for an unknown-length source.
+    fn len(&self) -> Option<u64>;
+    /// Whether the source is empty when its length is known.
+    fn is_empty(&self) -> Option<bool> {
+        self.len().map(|length| length == 0)
+    }
+    /// Whether a new stream can replay the same bytes after a failure.
+    fn replayable(&self) -> bool;
+    /// Open a stream; open and read failures are returned to the caller.
+    fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>>;
+    /// A precomputed content SHA-1, if available without consuming the stream.
+    fn checksum(&self) -> Option<crate::types::Sha1Digest> {
+        None
+    }
+}
+
+impl UploadBody for Bytes {
+    fn len(&self) -> Option<u64> {
+        Some(Bytes::len(self) as u64)
+    }
+    fn replayable(&self) -> bool {
+        true
+    }
+    fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+        let bytes = self.clone();
+        Box::pin(async move {
+            Ok(Box::pin(futures_util::stream::once(async move { Ok(bytes) })) as RequestBody)
+        })
+    }
+    fn checksum(&self) -> Option<crate::types::Sha1Digest> {
+        Some(crate::types::Sha1Digest(Sha1::digest(self).into()))
+    }
+}
+
+/// A replayable file-backed upload source. The caller must keep the file unchanged until the
+/// upload completes; every retry reopens the path and reads it from the beginning.
+#[derive(Debug, Clone)]
+pub struct UploadFile {
+    path: std::path::PathBuf,
+    length: u64,
+}
+impl UploadFile {
+    /// Read the current file length without buffering its contents.
+    pub async fn open(path: impl AsRef<std::path::Path>) -> Result<Self, std::io::Error> {
+        let path = path.as_ref().to_owned();
+        let metadata = tokio::fs::metadata(&path).await?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "upload source is not a file",
+            ));
+        }
+        Ok(Self {
+            path,
+            length: metadata.len(),
+        })
+    }
+}
+impl UploadBody for UploadFile {
+    fn len(&self) -> Option<u64> {
+        Some(self.length)
+    }
+    fn replayable(&self) -> bool {
+        true
+    }
+    fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+        Box::pin(async move {
+            use tokio::io::AsyncReadExt;
+            let file = tokio::fs::File::open(&self.path).await?;
+            let stream = futures_util::stream::try_unfold(file, |mut file| async move {
+                let mut buffer = vec![0u8; 64 * 1024];
+                let count = file.read(&mut buffer).await?;
+                if count == 0 {
+                    return Ok(None);
+                }
+                buffer.truncate(count);
+                Ok(Some((Bytes::from(buffer), file)))
+            });
+            Ok(Box::pin(stream) as RequestBody)
+        })
+    }
+}
+
+// Validate the source length and, when needed, append the SHA-1 of the source bytes.
+fn checked_stream(
+    stream: RequestBody,
+    length: u64,
+    append_hash: bool,
+    read_error: Arc<Mutex<Option<std::io::Error>>>,
+    completed: Arc<std::sync::atomic::AtomicBool>,
+    checksum_mismatch: Arc<std::sync::atomic::AtomicBool>,
+    expected_checksum: Option<crate::types::Sha1Digest>,
+) -> RequestBody {
+    let state = (stream, Sha1::new(), 0u64, false);
+    Box::pin(futures_util::stream::unfold(
+        state,
+        move |(mut stream, mut hash, count, done)| {
+            let read_error = read_error.clone();
+            let completed = completed.clone();
+            let checksum_mismatch = checksum_mismatch.clone();
+            async move {
+                if done {
+                    return None;
+                }
+                match stream.next().await {
+                    Some(Ok(chunk)) => {
+                        let next = count.checked_add(chunk.len() as u64);
+                        if next.is_none_or(|value| value > length) {
+                            let error = std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "upload body exceeds declared length",
+                            );
+                            let forwarded = std::io::Error::new(error.kind(), error.to_string());
+                            *read_error
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+                            return Some((Err(forwarded), (stream, hash, count, true)));
+                        }
+                        hash.update(&chunk);
+                        let next = next.unwrap();
+                        if !append_hash && next == length {
+                            // Do not deliver the final bytes until EOF is observed: transports
+                            // may stop polling as soon as Content-Length bytes are sent.
+                            while let Some(extra) = stream.next().await {
+                                let error = match extra {
+                                    Ok(bytes) if bytes.is_empty() => continue,
+                                    Ok(_) => std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        "upload body exceeds declared length",
+                                    ),
+                                    Err(error) => error,
+                                };
+                                let forwarded =
+                                    std::io::Error::new(error.kind(), error.to_string());
+                                *read_error
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+                                return Some((Err(forwarded), (stream, hash, next, true)));
+                            }
+                            completed.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        Some((Ok(chunk), (stream, hash, next, false)))
+                    }
+                    Some(Err(error)) => {
+                        let forwarded = std::io::Error::new(error.kind(), error.to_string());
+                        *read_error
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+                        Some((Err(forwarded), (stream, hash, count, true)))
+                    }
+                    None if count != length => {
+                        let error = std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "upload body shorter than declared length",
+                        );
+                        let forwarded = std::io::Error::new(error.kind(), error.to_string());
+                        *read_error
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+                        Some((Err(forwarded), (stream, hash, count, true)))
+                    }
+                    None if append_hash => {
+                        let digest = crate::types::Sha1Digest(hash.clone().finalize().into());
+                        if expected_checksum.is_some_and(|expected| expected != digest) {
+                            checksum_mismatch.store(true, std::sync::atomic::Ordering::Release);
+                            return Some((
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "upload checksum mismatch",
+                                )),
+                                (stream, hash, count, true),
+                            ));
+                        }
+                        let digest = digest.to_string();
+                        completed.store(true, std::sync::atomic::Ordering::Release);
+                        Some((Ok(Bytes::from(digest)), (stream, hash, count, true)))
+                    }
+                    None => None,
+                }
+            }
+        },
+    ))
+}
+
+/// Options for a file upload.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct UploadOptions {
+    pub(super) content_type: String,
+    pub(super) file_info: Vec<(String, String)>,
+    pub(super) customer_key: Option<crate::encryption::SseCustomerKey>,
+    pub(super) file_retention: Option<crate::files::retention::FileRetention>,
+    pub(super) legal_hold: Option<crate::types::LegalHold>,
+    pub(super) whole_file_sha1: Option<crate::types::Sha1Digest>,
+}
+impl Default for UploadOptions {
+    fn default() -> Self {
+        Self {
+            content_type: "b2/x-auto".into(),
+            file_info: Vec::new(),
+            customer_key: None,
+            file_retention: None,
+            legal_hold: None,
+            whole_file_sha1: None,
+        }
+    }
+}
+impl UploadOptions {
+    /// Add one custom file-information entry.
+    ///
+    /// At most ten entries are accepted. Names must be nonempty and distinct ignoring ASCII case;
+    /// names and values are percent-encoded for the upload headers. `large_file_sha1` is
+    /// reserved for the SDK and cannot be set through this method. A multipart upload with a
+    /// whole-file SHA-1 accepts at most nine custom entries because the checksum occupies one slot.
+    /// Encoded name and metadata
+    /// headers together must fit the B2 wire limit: 7,000 bytes normally, or 2,048 bytes with
+    /// customer-key encryption or Object Lock settings. Invalid options fail before any request.
+    pub fn file_info(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.file_info.push((name.into(), value.into()));
+        self
+    }
+    /// Encrypt this version with a customer-managed SSE-C key.
+    pub fn customer_key(mut self, key: crate::encryption::SseCustomerKey) -> Self {
+        self.customer_key = Some(key);
+        self
+    }
+    /// Supply a whole-file SHA-1 to verify and record for multipart uploads.
+    pub fn whole_file_sha1(mut self, checksum: crate::types::Sha1Digest) -> Self {
+        self.whole_file_sha1 = Some(checksum);
+        self
+    }
+    /// Set retention on the created file version. B2 validates that the timestamp is in the future.
+    pub fn retention(mut self, retention: crate::files::retention::FileRetention) -> Self {
+        self.file_retention = Some(retention);
+        self
+    }
+    /// Set the created version's legal hold state.
+    pub fn legal_hold(mut self, hold: crate::types::LegalHold) -> Self {
+        self.legal_hold = Some(hold);
+        self
+    }
+    /// Set the content type stored with the object.
+    pub fn content_type(mut self, value: impl Into<String>) -> Self {
+        self.content_type = value.into();
+        self
+    }
+}
+
+impl UploadOptions {
+    pub(super) fn retention_wire(&self) -> Result<Option<(&str, i64)>, Error> {
+        let Some(retention) = &self.file_retention else {
+            return Ok(None);
+        };
+        if matches!(retention.mode, crate::types::RetentionMode::Unknown(_)) {
+            return Err(Error::invalid_config("unknown retention mode"));
+        }
+        let duration = retention
+            .retain_until
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Error::invalid_config("retention precedes Unix epoch"))?;
+        let millis = i64::try_from(duration.as_millis())
+            .map_err(|_| Error::invalid_config("retention timestamp overflows"))?;
+        Ok(Some((retention.mode.as_str(), millis)))
+    }
+    pub(super) fn headers(&self, encoded_name: &str) -> Result<http::HeaderMap, Error> {
+        if self.file_info.len() > 10 {
+            return Err(Error::invalid_config("too many file information entries"));
+        }
+        HeaderValue::from_str(&self.content_type)
+            .map_err(|_| Error::invalid_config("invalid upload content type"))?;
+        let secure = self.customer_key.is_some()
+            || self.file_retention.is_some()
+            || self.legal_hold.is_some();
+        let mut size = "X-Bz-File-Name".len() + encoded_name.len();
+        if !secure {
+            size += 4;
+        }
+        let mut headers = http::HeaderMap::new();
+        for (name, value) in &self.file_info {
+            if name.is_empty() {
+                return Err(Error::invalid_config("empty file information name"));
+            }
+            let header_name = format!("x-bz-info-{}", crate::codec::encode_info(name));
+            let header_name = http::header::HeaderName::from_bytes(header_name.as_bytes())
+                .map_err(|_| Error::invalid_config("invalid file information name"))?;
+            if headers.contains_key(&header_name) {
+                return Err(Error::invalid_config("duplicate file information name"));
+            }
+            let value = crate::codec::encode_info(value);
+            size = size
+                .checked_add(header_name.as_str().len() + value.len() + if secure { 0 } else { 4 })
+                .ok_or_else(|| Error::invalid_config("file information too large"))?;
+            headers.insert(
+                header_name,
+                HeaderValue::from_str(&value)
+                    .map_err(|_| Error::invalid_config("invalid file information value"))?,
+            );
+        }
+        if size > if secure { 2048 } else { 7000 } {
+            return Err(Error::invalid_config("file information too large"));
+        }
+        if let Some(key) = &self.customer_key {
+            headers.extend(key.headers()?);
+        }
+        if let Some((mode, millis)) = self.retention_wire()? {
+            headers.insert(
+                "x-bz-file-retention-mode",
+                HeaderValue::from_str(mode)
+                    .map_err(|_| Error::invalid_config("invalid retention mode"))?,
+            );
+            headers.insert(
+                "x-bz-file-retention-retain-until-timestamp",
+                HeaderValue::from_str(&millis.to_string())
+                    .map_err(|_| Error::invalid_config("invalid retention timestamp"))?,
+            );
+        }
+        if let Some(hold) = &self.legal_hold {
+            if matches!(hold, crate::types::LegalHold::Unknown(_)) {
+                return Err(Error::invalid_config("unknown legal hold"));
+            }
+            headers.insert(
+                "x-bz-file-legal-hold",
+                HeaderValue::from_str(hold.as_str())
+                    .map_err(|_| Error::invalid_config("invalid legal hold"))?,
+            );
+        }
+        Ok(headers)
+    }
+}
+
+impl FilesClient {
+    /// Upload a body as one file version, using multipart for sources above the session's
+    /// recommended part size and bounded buffering for sources with unknown length. Multipart
+    /// and unknown-length uploads reject part sizes larger than the platform can address.
+    /// Successful single-request uploads are verified by B2. Multipart uploads compare the
+    /// complete source to a supplied or precomputed digest; without one, verification is
+    /// unavailable even though every part is checked. A mismatch returns an error.
+    pub async fn upload<B: UploadBody>(
+        &self,
+        bucket: &BucketId,
+        name: &str,
+        body: B,
+        options: UploadOptions,
+    ) -> Result<UploadResult, Error> {
+        if options
+            .file_info
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("large_file_sha1"))
+        {
+            return Err(Error::invalid_config(
+                "large_file_sha1 is managed by the SDK",
+            ));
+        }
+        if let Some(expected) = options.whole_file_sha1
+            && let Some(actual) = body.checksum()
+            && expected != actual
+        {
+            return Err(Error::checksum_mismatch(
+                "upload source checksum did not match",
+            ));
+        }
+        let encoded = crate::codec::encode_file_name(name)
+            .map_err(|_| Error::invalid_config("invalid file name"))?;
+        let headers = options.headers(&encoded)?;
+        let Some(length) = body.len() else {
+            return self.upload_unknown(bucket, name, &body, options).await;
+        };
+        if length > self.client.recommended_part_size() {
+            return self
+                .upload_large(bucket, name, &body, options, length)
+                .await;
+        }
+        let (policy, sleeper, seed) = self.client.upload_retry_settings();
+        let mut policy = *policy;
+        if !body.replayable() {
+            policy.transfer_tries = 1;
+        }
+        let mut first_url = true;
+        crate::retry::run_upload(
+            &policy,
+            sleeper,
+            seed,
+            || {
+                let cached = if first_url {
+                    self.client.take_upload_url(bucket)
+                } else {
+                    None
+                };
+                first_url = false;
+                async move {
+                    match cached {
+                        Some(endpoint) => Ok(endpoint),
+                        None => self.fetch_upload_endpoint(bucket).await,
+                    }
+                }
+            },
+            |endpoint, _| {
+                let encoded = &encoded;
+                let body = &body;
+                let options = &options;
+                let headers = &headers;
+                async move {
+                    let result = self
+                        .upload_attempt(endpoint.clone(), encoded, body, options, headers, length)
+                        .await;
+                    if result.is_ok() {
+                        self.client.return_upload_url(bucket, endpoint);
+                    }
+                    result
+                }
+            },
+        )
+        .await
+        .map(|version| UploadResult::new(version, UploadVerification::Verified))
+    }
+
+    async fn fetch_upload_endpoint(&self, bucket: &BucketId) -> Result<UploadUrlResponse, Error> {
+        let json = serde_json::json!({"bucketId": bucket}).to_string();
+        let response = self
+            .client
+            .send_api("b2_get_upload_url", Bytes::from(json))
+            .await
+            .map_err(|error| self.client.upload_operation_error(error, None))?;
+        if !response.status().is_success() {
+            return Err(self
+                .client
+                .upload_response_error(&response, &[], None, false));
+        }
+        let endpoint: UploadUrlResponse = serde_json::from_slice(response.body())
+            .map_err(|_| Error::serialization("invalid upload endpoint response"))?;
+        self.client.validate_upload_url(&endpoint.upload_url)?;
+        Ok(endpoint)
+    }
+
+    async fn upload_attempt<B: UploadBody>(
+        &self,
+        endpoint: UploadUrlResponse,
+        encoded: &str,
+        body: &B,
+        options: &UploadOptions,
+        headers: &http::HeaderMap,
+        length: u64,
+    ) -> Result<FileVersion, Error> {
+        let mut token = HeaderValue::from_str(endpoint.authorization_token.expose())
+            .map_err(|_| Error::invalid_config("invalid upload authorization token"))?;
+        token.set_sensitive(true);
+        let checksum = body.checksum();
+        let append_hash = checksum.is_none();
+        let content_length = length
+            .checked_add(if append_hash { 40 } else { 0 })
+            .ok_or_else(|| Error::invalid_config("upload length overflow"))?;
+        let checksum_header =
+            checksum.map_or_else(|| "hex_digits_at_end".to_owned(), |value| value.to_string());
+        let mut source = body.open().await.map_err(|error| {
+            Error::stream_io("opening upload body failed").with_source(Box::new(error))
+        })?;
+        // A zero-length HTTP body might never be polled, so validate EOF before sending.
+        if length == 0 && !append_hash {
+            while let Some(chunk) = source.next().await {
+                let chunk = chunk.map_err(|error| {
+                    Error::stream_io("reading upload body failed").with_source(Box::new(error))
+                })?;
+                if !chunk.is_empty() {
+                    return Err(Error::stream_io("upload body exceeds declared length"));
+                }
+            }
+        }
+        let read_error = Arc::new(Mutex::new(None));
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(
+            length == 0 && !append_hash,
+        ));
+        let checksum_mismatch = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stream = checked_stream(
+            source,
+            length,
+            append_hash,
+            read_error.clone(),
+            completed.clone(),
+            checksum_mismatch.clone(),
+            options.whole_file_sha1,
+        );
+        let mut builder = Request::post(&endpoint.upload_url)
+            .header(header::AUTHORIZATION, token)
+            .header(header::CONTENT_TYPE, &options.content_type)
+            .header(header::CONTENT_LENGTH, content_length)
+            .header("x-bz-file-name", encoded)
+            .header("x-bz-content-sha1", checksum_header);
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let request = builder
+            .body(stream)
+            .map_err(|_| Error::invalid_config("invalid upload request"))?;
+        let response = self.client.execute_upload(request).await;
+        let source_error = read_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if checksum_mismatch.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::checksum_mismatch(
+                "upload source checksum did not match",
+            ));
+        }
+        if let Some(error) = source_error {
+            return Err(Error::stream_io("reading upload body failed").with_source(Box::new(error)));
+        }
+        let response = response?;
+        if !response.status().is_success() {
+            return Err(self.client.upload_response_error(
+                &response,
+                &[endpoint.authorization_token.expose(), &endpoint.upload_url],
+                Some(headers),
+                true,
+            ));
+        }
+        if !completed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::stream_io(
+                "upload response arrived before the body was consumed",
+            ));
+        }
+        serde_json::from_slice(response.body())
+            .map_err(|_| Error::serialization("invalid upload response"))
+    }
+}

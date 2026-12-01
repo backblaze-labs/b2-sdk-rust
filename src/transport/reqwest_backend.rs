@@ -8,7 +8,7 @@
 //! with its own deadline (R9).
 
 use super::host::{self, HostPolicy};
-use super::{BoxFuture, HttpTransport, ResponseBody, TransportError};
+use super::{BoxFuture, HttpTransport, RequestBody, ResponseBody, TransportError};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{Request, Response};
@@ -141,6 +141,8 @@ pub struct ReqwestTransport {
 impl ReqwestTransport {
     /// Builds a backend that enforces `policy` on every request host.
     pub fn new(policy: HostPolicy) -> Result<Self, TransportError> {
+        // Reqwest 0.13 defaults to no overall request deadline; only connect is bounded here.
+        // `streaming_upload_has_no_whole_request_deadline` protects this setting.
         let client = reqwest::Client::builder()
             .no_gzip()
             .no_brotli()
@@ -292,6 +294,40 @@ impl ReqwestTransport {
         Ok(out)
     }
 
+    async fn send_upload(
+        &self,
+        request: Request<RequestBody>,
+    ) -> Result<Response<Bytes>, TransportError> {
+        let url = request.uri().to_string();
+        host::validate(&url, self.policy)
+            .map_err(|_| TransportError::new("invalid upload host"))?;
+        let (parts, body) = request.into_parts();
+        let response = self
+            .client
+            .request(parts.method, url)
+            .headers(parts.headers)
+            .body(reqwest::Body::wrap_stream(body))
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_connect() {
+                    TransportError::new("connecting upload failed")
+                } else {
+                    TransportError::outcome_unknown("sending upload failed")
+                }
+            })?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|_| TransportError::outcome_unknown("reading upload response failed"))?;
+        let mut result = Response::new(body);
+        *result.status_mut() = status;
+        *result.headers_mut() = headers;
+        Ok(result)
+    }
+
     async fn send(&self, request: Request<Bytes>) -> Result<Response<Bytes>, TransportError> {
         let url = request.uri().to_string();
         host::validate(&url, self.policy).map_err(|e| TransportError::new(e.to_string()))?;
@@ -342,6 +378,13 @@ impl HttpTransport for ReqwestTransport {
         request: Request<Bytes>,
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         Box::pin(self.send(request))
+    }
+
+    fn execute_upload(
+        &self,
+        request: Request<RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        Box::pin(self.send_upload(request))
     }
 
     fn execute_stream(

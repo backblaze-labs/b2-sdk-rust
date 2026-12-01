@@ -1,0 +1,3 @@
+kind: Added
+body: Upload replayable and single-pass files and streams with validated upload endpoints, per-part SHA-1 checksums, URL renewal, and sequential multipart transfers. Single-pass multipart uploads without a supplied whole-file SHA-1 omit it and report whole-file verification unavailable.
+time: 2026-12-01T12:00:00Z

@@ -18,7 +18,16 @@ fn roundtrip(name: &str, v: &Value) -> Value {
     }
     match name {
         n if n.starts_with("authorize_account") => go::<AuthorizeAccountResponse>(v),
-        "upload_url" => go::<UploadUrlResponse>(v),
+        "upload_url" => {
+            // This response contains a credential and intentionally cannot be serialized.
+            // Reconstruct only the synthetic fixture after checking the decoded fields.
+            let response: UploadUrlResponse = serde_json::from_value(v.clone()).unwrap();
+            json!({
+                "bucketId": response.bucket_id,
+                "uploadUrl": response.upload_url,
+                "authorizationToken": response.authorization_token.expose(),
+            })
+        }
         "upload_file" => go::<FileVersion>(v),
         "list_file_names" => go::<ListFileNamesResponse>(v),
         "list_buckets" => go::<ListBucketsResponse>(v),

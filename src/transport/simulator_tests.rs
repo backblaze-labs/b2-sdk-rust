@@ -1,5 +1,6 @@
 use super::*;
 use crate::types::file::ListFileNamesResponse;
+use crate::types::upload::UploadUrlResponse;
 
 async fn raw(
     sim: &Simulator,

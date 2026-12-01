@@ -25,7 +25,7 @@ Wave: 2. Depends on: foundation (Wave 0), files-upload.
 4. Part upload via `b2_get_upload_part_url` + `b2_upload_part` with part number, exact length, per-part SHA-1; SHA-1 mismatch is an error, not retried (R5).
 5. Part retry: new part URL (max 5), up to 20 tries, no `b2_authorize_account` (R6).
 6. Finish with `partSha1Array` in part order, length equal to part count (R7).
-7. Whole-file SHA-1 as `large_file_sha1` in start info, counted in the 10-entry limit; expose `none` contentSha1 as absent (R8).
+7. Apply D7: send a supplied or bounded-prehash SHA-1, omit it for single-pass sources without one, and report verification unavailable; expose `none` contentSha1 as absent (R8).
 8. Finish timeout then 400: reconcile through `b2_get_file_info` (R9).
 9. On unrecoverable error or cancellation: best-effort `b2_cancel_large_file`, original error preserved (R10).
 10. Replace the `files-upload` delegate stub with the real path; fill the demo stub, changie fragment, `make verify`.

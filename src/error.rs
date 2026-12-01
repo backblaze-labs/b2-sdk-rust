@@ -198,6 +198,103 @@ impl Error {
         self
     }
 
+    /// Preserve only the known upload-token conflict message required by retry classification.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn from_upload_response(
+        response: &Response<Bytes>,
+        secrets: &[&str],
+        headers: Option<&http::HeaderMap>,
+        is_data_request: bool,
+    ) -> Self {
+        let mut error = Self::from_api_response(response);
+        let conflict = is_data_request
+            && error.status() == Some(400)
+            && error
+                .message()
+                .starts_with("more than one upload using auth token");
+        let message = error.message().to_ascii_lowercase();
+        // An observed B2 upload response uses "Sha1 did not match data received":
+        // https://github.com/rclone/rclone/issues/400
+        let checksum = is_data_request
+            && error.status() == Some(400)
+            && error.b2_code() == Some("bad_request")
+            && (message.contains("sha1") || message.contains("sha-1"))
+            && (message.contains("did not match") || message.contains("mismatch"));
+        error = error.without_response_message();
+        if conflict {
+            error.0.message = "more than one upload using auth token".to_owned();
+        } else if checksum {
+            error.0.kind = ErrorKind::ChecksumMismatch;
+            error.0.message = "upload SHA-1 mismatch".to_owned();
+        }
+        error.redact_upload_fields(secrets, headers)
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn sanitize_upload_operation(
+        mut self,
+        secrets: &[&str],
+        headers: Option<&http::HeaderMap>,
+    ) -> Self {
+        self.0.message = self.0.status.map_or_else(
+            || "upload request failed".to_owned(),
+            |status| format!("B2 returned HTTP {status}"),
+        );
+        self.0.source = None;
+        self.redact_upload_fields(secrets, headers)
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    fn redact_upload_fields(mut self, secrets: &[&str], headers: Option<&http::HeaderMap>) -> Self {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use zeroize::Zeroizing;
+        let mut patterns: Vec<Zeroizing<String>> = secrets
+            .iter()
+            .filter(|s| !s.is_empty())
+            .flat_map(|s| {
+                [
+                    Zeroizing::new((*s).to_owned()),
+                    Zeroizing::new(crate::codec::encode_info(s)),
+                ]
+            })
+            .collect();
+        if let Some(headers) = headers {
+            for name in [
+                "x-bz-server-side-encryption-customer-key",
+                "x-bz-server-side-encryption-customer-key-md5",
+            ] {
+                if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
+                    patterns.push(Zeroizing::new(value.to_owned()));
+                    patterns.push(Zeroizing::new(crate::codec::encode_info(value)));
+                    if let Ok(bytes) = STANDARD.decode(value) {
+                        let bytes = Zeroizing::new(bytes);
+                        patterns.push(Zeroizing::new(
+                            bytes.iter().map(|b| format!("{b:02x}")).collect(),
+                        ));
+                        patterns.push(Zeroizing::new(
+                            bytes.iter().map(|b| format!("{b:02X}")).collect(),
+                        ));
+                        if let Ok(text) = std::str::from_utf8(&bytes) {
+                            patterns.push(Zeroizing::new(text.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        let unsafe_field = |field: &str| {
+            patterns
+                .iter()
+                .any(|pattern| !pattern.is_empty() && field.contains(pattern.as_str()))
+        };
+        if self.0.code.as_deref().is_some_and(unsafe_field) {
+            self.0.code = None;
+        }
+        if self.0.request_id.as_deref().is_some_and(unsafe_field) {
+            self.0.request_id = None;
+        }
+        self
+    }
+
     #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn without_sensitive_details(mut self) -> Self {
         self.0.message = "notification request failed".to_owned();
@@ -267,6 +364,16 @@ impl Error {
             error.0.request_id = None;
         }
         error
+    }
+
+    /// Omit untrusted upload transport details, which can include URLs or bearer tokens.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn without_upload_transport_details(mut self) -> Self {
+        self.0.message = "upload transport failed".to_owned();
+        self.0.code = None;
+        self.0.request_id = None;
+        self.0.source = None;
+        self
     }
 
     /// Classify a download failure without exposing its body, URL, ID, or SSE-C values.

@@ -69,3 +69,8 @@ fn bucket_ref_cannot_be_constructed_or_mutated_externally() {
 fn governance_bypass_has_no_client_level_switch() {
     trybuild::TestCases::new().compile_fail("tests/ui/client_level_bypass.rs");
 }
+
+#[test]
+fn upload_url_response_is_not_serializable() {
+    trybuild::TestCases::new().compile_fail("tests/ui/upload_url_serialize.rs");
+}

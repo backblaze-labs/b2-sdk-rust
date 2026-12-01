@@ -23,7 +23,7 @@ Wave: 2. Depends on: foundation (Wave 0), files-upload, large-multipart (and lar
 3. Exactly one full slab then EOF is a single upload, not a one-part large file (R3).
 4. A second byte after a full slab starts a large file; slab 1 is part 1, then 2..N (R4).
 5. Per-slab SHA-1 and exact `Content-Length`; short final slab allowed (R5).
-6. Ordered `partSha1Array` at finish; `large_file_sha1` written only when the caller supplied it; whole-file checksum reported unavailable otherwise (R6).
+6. Ordered `partSha1Array` at finish; apply D7 to supplied, replayable-prehashed, and single-pass sources, reporting verification unavailable when omitted (R6).
 7. Backpressure from the concurrency bound: at most `concurrency` slabs plus the one being filled buffered (R7).
 8. Part retry from the buffered slab with a new part URL; read error cancels best-effort, returns the read error, not retried (R8).
 9. Fail with `InvalidConfig` beyond 10,000 parts, cancel, never upload part 10,001 (R9).

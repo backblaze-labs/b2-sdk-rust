@@ -9,6 +9,10 @@ pub mod delete;
 /// Streaming file downloads.
 pub mod download;
 
+mod large_upload;
+/// Single-request file uploads.
+pub mod upload;
+
 /// Hide markers and safe reveal operations.
 pub mod hide;
 

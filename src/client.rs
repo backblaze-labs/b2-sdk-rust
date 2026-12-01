@@ -175,6 +175,10 @@ struct ClientInner {
     sleeper: Arc<dyn Sleeper>,
     /// Seeds each operation's own jitter stream, so concurrent retries never share state (R10).
     seed: AtomicU64,
+    #[cfg(feature = "unstable-data-plane")]
+    upload_urls: std::sync::Mutex<
+        std::collections::HashMap<String, crate::types::upload::UploadUrlResponse>,
+    >,
 }
 
 impl ClientInner {
@@ -272,6 +276,8 @@ impl Client {
                 policy: RetryPolicy::default(),
                 sleeper: Arc::new(TokioSleeper),
                 seed: AtomicU64::new(0),
+                #[cfg(feature = "unstable-data-plane")]
+                upload_urls: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
         })
     }
@@ -363,6 +369,112 @@ impl Client {
     /// The key's scope from the current session (which buckets it is limited to).
     pub(crate) fn allowed(&self) -> crate::types::auth::Allowed {
         self.inner.current().0.allowed.clone()
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn recommended_part_size(&self) -> u64 {
+        let size = self.inner.current().0.recommended_part_size;
+        if size == 0 {
+            100_000_000
+        } else {
+            size.clamp(5_000_000, 5_000_000_000)
+        }
+    }
+
+    /// Validate an adopted upload endpoint before building a request carrying its token.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn validate_upload_url(&self, url: &str) -> Result<(), Error> {
+        host::validate(url, self.inner.host_policy)
+            .map(|_| ())
+            .map_err(|_| Error::invalid_url_host("invalid upload host"))
+    }
+
+    /// Take an idle upload endpoint exclusively; a dropped request cannot return it.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn take_upload_url(
+        &self,
+        bucket: &crate::types::BucketId,
+    ) -> Option<crate::types::upload::UploadUrlResponse> {
+        self.inner
+            .upload_urls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(bucket.as_str())
+    }
+
+    /// Cache only a successful endpoint, with a bounded number of buckets.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn return_upload_url(
+        &self,
+        bucket: &crate::types::BucketId,
+        endpoint: crate::types::upload::UploadUrlResponse,
+    ) {
+        let mut pool = self
+            .inner
+            .upload_urls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if pool.len() < 64 || pool.contains_key(bucket.as_str()) {
+            pool.insert(bucket.as_str().to_owned(), endpoint);
+        }
+    }
+
+    /// Borrow the per-client retry configuration for a streaming upload.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn upload_retry_settings(&self) -> (&RetryPolicy, &dyn Sleeper, u64) {
+        (
+            &self.inner.policy,
+            self.inner.sleeper.as_ref(),
+            self.inner.next_seed(),
+        )
+    }
+
+    /// Classify an upload API response without exposing account, upload, or SSE-C secrets.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn upload_response_error(
+        &self,
+        response: &Response<Bytes>,
+        additional: &[&str],
+        headers: Option<&http::HeaderMap>,
+        is_data_request: bool,
+    ) -> Error {
+        let session = self.inner.current().0;
+        let mut secrets = vec![session.token()];
+        secrets.extend_from_slice(additional);
+        Error::from_upload_response(response, &secrets, headers, is_data_request)
+    }
+
+    /// Sanitize errors from account-authenticated upload operations without losing safe B2 codes.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn upload_operation_error(
+        &self,
+        error: Error,
+        headers: Option<&http::HeaderMap>,
+    ) -> Error {
+        let session = self.inner.current().0;
+        error.sanitize_upload_operation(&[session.token()], headers)
+    }
+
+    /// Send one validated streaming upload request without using account-token refresh.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) async fn execute_upload(
+        &self,
+        mut request: Request<crate::transport::RequestBody>,
+    ) -> Result<Response<Bytes>, Error> {
+        let user_agent = http::HeaderValue::from_str(&self.inner.user_agent)
+            .map_err(|_| Error::invalid_config("invalid user agent"))?;
+        request.headers_mut().insert(header::USER_AGENT, user_agent);
+        self.inner
+            .transport
+            .execute_upload(request)
+            .await
+            .map_err(|error| {
+                if error.is_upload_unsupported() {
+                    Error::invalid_config("transport does not support streaming uploads")
+                } else {
+                    Error::from(error).without_upload_transport_details()
+                }
+            })
     }
 
     /// Send a streaming download request through the shared authorization-refresh gate.

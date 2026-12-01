@@ -15,8 +15,8 @@ Covers capability: `large.multipart`.
 ## What it does
 Starts a large file with `b2_start_large_file`, splits the source into parts, uploads each part with
 `b2_get_upload_part_url` and `b2_upload_part` (SHA-1 per part), finishes with `b2_finish_large_file` and
-the ordered `partSha1Array`, and cancels an unfinished upload with `b2_cancel_large_file`. It records the
-whole-file SHA-1 as `large_file_sha1` in file info.
+the ordered `partSha1Array`, and cancels an unfinished upload with `b2_cancel_large_file`. It records a supplied or precomputed whole-file SHA-1 as `large_file_sha1` when available;
+a single-pass source without one omits it and reports whole-file verification unavailable.
 
 ## What it does not do
 No parallel uploads (`large-concurrent-parts`, which wraps this protocol); no resume of an unfinished
@@ -25,8 +25,8 @@ parts (`large-compose-mixed`); no single-request upload (`files-upload`); no pro
 
 ## Limits & caveats
 Large file size is 5 MB to 10 TB, with 2 to 10,000 parts and no gaps. Every part except the last is at
-least 5 MB and at most 5 GB. B2 returns `contentSha1: none` for a large file, so downloads verify with
-`large_file_sha1` from file info. Part size defaults to the recommended part size from authorize (100 MB
+least 5 MB and at most 5 GB. B2 returns `contentSha1: none` for a large file, so downloads can verify with
+`large_file_sha1` from file info when available. Part size defaults to the recommended part size from authorize (100 MB
 if unknown). Peak memory for this sequential capability is one part. A file of exactly the part size is a
 single upload, not a one-part large file. File info is limited to 10 entries, and `large_file_sha1` counts toward them. Uncancelled unfinished large files keep billable parts.
 
@@ -48,8 +48,10 @@ blazer is silent or differs: default part size from authorize (blazer fixes 1e8)
 ## Requirements
 
 - **R1.** `large().upload(...)` MUST call `b2_start_large_file` with bucket id, name, content type and
-  file info (percent-encoded name and info per `files-upload` R4) and use the returned `fileId` for all
-  later calls. — Verify: `large_start_sends_name_info_and_type` on the mock transport.
+  file info (raw JSON strings; percent-encoding applies to upload headers and URLs, not JSON bodies)
+  and use the returned `fileId` for all
+  later calls. — Verify: `large_start_sends_name_info_and_type` on the mock transport. See the
+  [native API string encoding rules](https://www.backblaze.com/docs/cloud-storage-native-api-string-encoding).
 - **R2.** Part boundaries MUST be fixed by the configured part size (default: recommended part size from
   authorize, 100 MB if unknown; minimum 5 MB); configuration below 5 MB MUST fail with `InvalidConfig`
   before any request. — Verify: `large_rejects_part_size_below_5mb` and `large_default_part_size_from_session`.
@@ -68,11 +70,13 @@ blazer is silent or differs: default part size from authorize (blazer fixes 1e8)
   `large_part_503_gets_new_part_url_no_reauthorize`.
 - **R7.** `b2_finish_large_file` MUST receive `partSha1Array` in part-number order, equal in length to the
   part count. — Verify: `large_finish_orders_part_sha1s` with parts completed out of order in the mock.
-- **R8.** The whole-file SHA-1 (computed in one pass over a seekable source, or supplied by the caller) MUST be
-  sent as `large_file_sha1` in the file info at start, counted toward the 10-entry limit and rejected with
-  `InvalidConfig` if it would exceed it (blazer silently drops it, `b2/writer.go:896-908`, recommendation), and the
-  result's `contentSha1` of `none` MUST be exposed as absent, not as a valid digest. — Verify:
-  `large_file_sha1_in_info` and `large_none_content_sha1_is_absent` against a v4 fixture.
+- **R8.** Include a caller-supplied whole-file SHA-1, or compute one in a bounded-memory pass over a
+  replayable source, as `large_file_sha1` at start. For a single-pass source without a supplied SHA-1,
+  omit that field, upload normally with per-part checksums, and report whole-file verification as
+  unavailable. A digest, when included, counts toward the 10-entry limit; `contentSha1: none` is not a
+  valid digest. Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D7. — Verify:
+  `known_nonreplayable_large_source_uploads_without_inventing_checksum`,
+  `upload_above_threshold_finishes_two_parts_in_order`, and caller-supplied checksum tests.
 - **R9.** If `b2_finish_large_file` times out and the retry returns 400, the SDK MUST call
   MUST call `b2_get_file_info` and return success if the file is finalized (rule owned by errors-retries;
   blazer silent). — Verify:
@@ -107,9 +111,10 @@ guard that spawns a best-effort cancel if the future is dropped before finish. C
 
 ## Open questions from the intent
 
-- Whole-file SHA-1 timing: resolved, a seekable source is hashed in one pass before start; unknown-length
-  sources are in `large-unbound-incremental`. Source: blazer takes the digest from the caller (`b2/writer.go:906`),
-  so the one-pass hash is a Rust recommendation. (R8)
+- Upload and part-upload endpoint host policy: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D1.
+
+- Whole-file SHA-1 timing and single-pass sources: Resolved: see
+  `docs/exec-plans/active/rust-sdk-build/decisions.md` §D7. (R8)
 - Finish reconciliation: resolved, the rule is in errors-retries and this spec requires the behavior (R9).
   Blazer silent; source is the Core SDKs page.
 

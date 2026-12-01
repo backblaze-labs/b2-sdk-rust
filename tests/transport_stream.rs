@@ -588,3 +588,91 @@ fn proxy_fixture_waits_for_delayed_child_start() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn streaming_upload_has_no_whole_request_deadline() {
+    use b2_sdk::transport::RequestBody;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (ready_send, ready_receive) = tokio::sync::oneshot::channel();
+    let (finish_send, finish_receive) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buffer = [0; 4096];
+        let _ = socket.read(&mut buffer).unwrap();
+        ready_send.send(()).unwrap();
+        finish_receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    let body = Box::pin(futures_util::stream::empty()) as RequestBody;
+    let request = Request::post(format!("http://{address}/upload"))
+        .header("content-length", "0")
+        .body(body)
+        .unwrap();
+    let task = tokio::spawn(async move { transport.execute_upload(request).await });
+    ready_receive.await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !task.is_finished(),
+        "the upload must not time out merely because 31 seconds elapsed"
+    );
+    finish_send.send(()).unwrap();
+    tokio::time::resume();
+    assert_eq!(task.await.unwrap().unwrap().status(), 200);
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn reqwest_upload_sends_exact_length_without_chunked_encoding() {
+    use b2_sdk::transport::RequestBody;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 1024];
+        let header_end = loop {
+            let n = socket.read(&mut buffer).unwrap();
+            assert!(n > 0);
+            data.extend_from_slice(&buffer[..n]);
+            if let Some(pos) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        while data.len() - header_end < 3 {
+            let n = socket.read(&mut buffer).unwrap();
+            assert!(n > 0);
+            data.extend_from_slice(&buffer[..n]);
+        }
+        let headers = String::from_utf8_lossy(&data[..header_end]).to_ascii_lowercase();
+        assert!(headers.contains("content-length: 3\r\n"));
+        assert!(!headers.contains("transfer-encoding: chunked"));
+        assert_eq!(&data[header_end..], b"abc");
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    let chunks = vec![Ok(Bytes::from_static(b"ab")), Ok(Bytes::from_static(b"c"))];
+    let body = Box::pin(futures_util::stream::iter(chunks)) as RequestBody;
+    let request = Request::post(format!("http://{address}/upload"))
+        .header("content-length", "3")
+        .body(body)
+        .unwrap();
+    assert_eq!(
+        transport.execute_upload(request).await.unwrap().status(),
+        200
+    );
+    server.join().unwrap();
+}

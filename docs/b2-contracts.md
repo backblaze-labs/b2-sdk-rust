@@ -106,7 +106,8 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 - `large_file_sha1` is SDK-managed file info that must match the uploaded content. B2 returns
   `contentSha1: none` for a large file, so the whole-file checksum is `large_file_sha1` when present, and
   the SDK exposes that distinction rather than a fake SHA-1. It counts toward the 10-entry file-info limit.
-  An unknown-length stream cannot write it. reference: [b2sdk `emerger.py`][PySHA]; spec: `files-metadata`,
+  For a single-pass source with no supplied checksum it is omitted; a replayable source can be
+  prehashed, including when its length is unknown (decisions.md §D7). reference: [b2sdk `emerger.py`][PySHA]; spec: `files-metadata`,
   `large-multipart`, `large-unbound-incremental`; tests: `large_file_sha1_distinct_from_content_sha1`,
   `large_file_sha1_verified_when_present`.
 - `src_last_modified_millis` is the source file's modification time in milliseconds, set by uploads and

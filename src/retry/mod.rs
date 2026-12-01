@@ -85,12 +85,12 @@ where
 
 /// Whether an upload failure warrants a fresh upload URL rather than a sleep-and-reuse (R7).
 ///
-/// A 401 on the upload token, 408, any 5xx, a pre-transmission transport failure, or a 400 whose
+/// A 401 on the upload token, 408, any 5xx, a transport failure or timeout with unknown outcome, or a 400 whose
 /// message starts with `more than one upload using auth token` renews the URL. A 429 or a positive
 /// `Retry-After` is handled before this (sleep and reuse the same URL).
 fn renew_upload_url(err: &Error) -> bool {
     match err.kind() {
-        ErrorKind::Transport => true,
+        ErrorKind::Transport | ErrorKind::Timeout => true,
         ErrorKind::Api => match err.status() {
             Some(401 | 408) => true,
             Some(s) if (500..=599).contains(&s) => true,
@@ -109,7 +109,7 @@ fn renew_upload_url(err: &Error) -> bool {
 /// once up front and again on each renewal, up to `upload_url_attempts`, and **never**
 /// `b2_authorize_account`. `upload(&url, n)` performs the `n`-th upload try against the current URL.
 /// A 429 or positive `Retry-After` sleeps and reuses the same URL; a renew-worthy failure fetches a
-/// fresh URL; anything else returns.
+/// fresh URL after backoff; anything else returns.
 pub async fn run_upload<U, T, GF, UF, G, Up>(
     policy: &RetryPolicy,
     sleeper: &dyn Sleeper,
@@ -149,6 +149,8 @@ where
                     if url_fetches >= policy.upload_url_attempts {
                         return Err(err);
                     }
+                    let sleep = next_sleep(policy, &mut jitter, n, &err);
+                    sleeper.sleep(sleep).await;
                     url = fetch_url().await?;
                     url_fetches += 1;
                     n += 1;

@@ -29,6 +29,10 @@ pub use simulator::{ScriptedFailure, Simulator};
 /// A boxed, sendable future; keeps [`HttpTransport`] usable as `Arc<dyn HttpTransport>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// A sendable upload-body stream. Read errors are preserved for the caller.
+pub type RequestBody =
+    Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static>>;
+
 /// A sendable response-body stream. Each item is a bounded transport chunk.
 pub type ResponseBody =
     Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, TransportError>> + Send + 'static>>;
@@ -39,6 +43,7 @@ pub type ResponseBody =
 pub struct TransportError {
     message: String,
     outcome_unknown: bool,
+    upload_unsupported: bool,
 }
 
 impl TransportError {
@@ -47,6 +52,7 @@ impl TransportError {
         Self {
             message: message.into(),
             outcome_unknown: false,
+            upload_unsupported: false,
         }
     }
     /// Creates an error when a request may have reached the service.
@@ -54,7 +60,18 @@ impl TransportError {
         Self {
             message: message.into(),
             outcome_unknown: true,
+            upload_unsupported: false,
         }
+    }
+    fn unsupported_upload() -> Self {
+        Self {
+            message: "streaming upload not supported by transport".into(),
+            outcome_unknown: false,
+            upload_unsupported: true,
+        }
+    }
+    pub(crate) fn is_upload_unsupported(&self) -> bool {
+        self.upload_unsupported
     }
     pub(crate) fn is_outcome_unknown(&self) -> bool {
         self.outcome_unknown
@@ -69,16 +86,25 @@ impl std::fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
-/// The single test seam: sends one buffered request and returns the buffered response.
+/// The HTTP transport seam shared by control requests, streaming uploads, and downloads.
 ///
-/// Implementations must be cheap to share across tasks; the request body is fully read before the
-/// call so a backend never needs to hold shared state across an await.
+/// Implementations must be cheap to share across tasks. Control requests use buffered bodies;
+/// upload and download methods transfer streams without collecting the entire payload.
 pub trait HttpTransport: Send + Sync + std::fmt::Debug + 'static {
     /// Executes `request` and returns the response, whatever its status.
     fn execute(
         &self,
         request: Request<Bytes>,
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>>;
+
+    /// Sends a streaming request body without buffering it. Backends without upload streaming
+    /// support fail explicitly rather than collecting an unbounded body.
+    fn execute_upload(
+        &self,
+        _request: Request<RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        Box::pin(async { Err(TransportError::unsupported_upload()) })
+    }
 
     /// Opens a streaming response without collecting its body. Backends without streaming support
     /// fail explicitly rather than silently buffering an arbitrary-size response.

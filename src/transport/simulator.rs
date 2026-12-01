@@ -19,7 +19,6 @@ use crate::types::auth::AuthorizeAccountResponse;
 use crate::types::bucket::{Bucket, ListBucketsResponse};
 use crate::types::error_body::ErrorBody;
 use crate::types::file::FileVersion;
-use crate::types::upload::UploadUrlResponse;
 use crate::types::{
     AccountId, B2TimestampMillis, BucketId, BucketType, ContentSha1, FileAction, FileId, Sha1Digest,
 };
@@ -209,6 +208,28 @@ impl Simulator {
 }
 
 impl HttpTransport for Simulator {
+    fn execute_upload(
+        &self,
+        request: Request<crate::transport::RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        use futures_util::StreamExt;
+        Box::pin(async move {
+            // This offline backend stores file contents in memory; cap its fixture data.
+            const MAX_SIMULATED_UPLOAD: usize = 256 * 1024 * 1024;
+            let (parts, mut stream) = request.into_parts();
+            let mut body = bytes::BytesMut::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk =
+                    chunk.map_err(|_| TransportError::new("simulator upload body failed"))?;
+                if chunk.len() > MAX_SIMULATED_UPLOAD.saturating_sub(body.len()) {
+                    return Err(TransportError::new("simulator upload exceeds memory limit"));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(self.handle(&Request::from_parts(parts, body.freeze())))
+        })
+    }
+
     fn execute_stream(
         &self,
         request: Request<Bytes>,
@@ -477,11 +498,11 @@ fn get_upload_url(st: &mut State, req: &Request<Bytes>) -> Handled {
     let v = body_json(req)?;
     let i = bucket_index(st, &v)?;
     let id = st.buckets[i].bucket_id.clone();
-    ok_json(&UploadUrlResponse {
-        upload_url: format!("{ORIGIN}/upload/file/{id}"),
-        bucket_id: id,
-        authorization_token: TOKEN.into(),
-    })
+    ok_json(&json!({
+        "uploadUrl": format!("{ORIGIN}/upload/file/{id}"),
+        "bucketId": id,
+        "authorizationToken": TOKEN,
+    }))
 }
 
 /// Splits an upload body into data and the expected hex SHA-1, honoring `hex_digits_at_end`.
@@ -681,10 +702,7 @@ fn finish_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         data.extend_from_slice(bytes);
     }
     let large = st.large.remove(&file_id).unwrap();
-    let mut file_info = large.file_info;
-    file_info
-        .entry("large_file_sha1".into())
-        .or_insert_with(|| hex_sha1(&data));
+    let file_info = large.file_info;
     let seq = st.bump();
     let version = FileVersion {
         account_id: AccountId::new(ACCOUNT_ID).unwrap(),
