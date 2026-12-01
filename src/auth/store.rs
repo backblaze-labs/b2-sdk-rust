@@ -406,7 +406,6 @@ mod persistence_tests {
     use super::persist_file;
     use std::io::Write;
 
-    #[cfg(unix)]
     fn synthetic_session(key: &str, token: &str) -> super::StoredSession {
         serde_json::from_value(serde_json::json!({
             "applicationKeyId": key, "accountId": "synthetic-account", "authorizationToken": token,
@@ -416,7 +415,6 @@ mod persistence_tests {
         })).unwrap()
     }
 
-    #[cfg(unix)]
     #[test]
     fn subprocess_replaces_cache_helper() {
         use super::SessionStore;
@@ -428,13 +426,15 @@ mod persistence_tests {
             .unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn separate_process_replacement_interleaves_with_keyed_clear() {
         use super::SessionStore;
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let path = dir.path().join("session.json");
         let store = super::FileStore::new(&path);
         store.save(&synthetic_session("key-a", "token-a")).unwrap();
@@ -480,14 +480,39 @@ mod persistence_tests {
         store.clear("key-b").unwrap();
         store.clear("key-b").unwrap();
         assert!(store.load("key-b").unwrap().is_none());
-        replace_in_process();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(
-            store.clear("key-b"),
-            Err(super::SessionStoreError::Io(_))
-        ));
-        assert!(path.exists());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            replace_in_process();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(matches!(
+                store.clear("key-b"),
+                Err(super::SessionStoreError::Io(_))
+            ));
+            assert!(path.exists());
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[test]
+    fn keyed_clear_reports_remove_failure() {
+        use super::SessionStore;
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = dir.path().join("session.json");
+        let store = super::FileStore::new(&path);
+        store.save(&synthetic_session("key-a", "token-a")).unwrap();
+        // Replace the checked file with a directory before remove_file; this fails on Unix and Windows.
+        let result = store.clear_locked("key-a", || {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        });
+        assert!(matches!(result, Err(super::SessionStoreError::Io(_))));
+        assert!(path.is_dir());
     }
 
     #[test]

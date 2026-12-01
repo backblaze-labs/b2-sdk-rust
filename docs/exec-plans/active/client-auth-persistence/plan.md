@@ -35,6 +35,12 @@ source error; invalid cache data is a miss. On refresh, install the newly author
 6. Wire the 401 refresh path: attempt keyed clear, re-authorize, install the session in memory, save; record clear/save failures in a bounded shared warning channel even if the awaiting future is cancelled (R6, D5, D6).
 7. Fill the demo stub and add the changie fragment. Add a compile-tested example describing cache misses, errors, permissions, no at-rest encryption, and Windows limitations. Pin the versioned camelCase format with an independent fixture; exercise concurrent separate store instances.
 
+## D5/D6 verification
+
+- `auth::store::persistence_tests::separate_process_replacement_interleaves_with_keyed_clear` synchronizes a separate process between the keyed read and removal; `keyed_clear_reports_remove_failure` covers a portable remove failure. Unix mode checks remain platform-specific.
+- `client::tests::coalesced_refresh_failures_produce_one_warning_per_step` checks 16 simultaneous 401s against a failing store. On Unix, `concurrent_refresh_store_failures_coalesce_and_stale_cache_recovers` additionally uses a real FileStore with unsafe mode to force both failures and verifies a restart from the stale cache. `repeated_refresh_failures_are_reported_after_each_drain` checks repeated failures.
+- `persistence_warning_queue_bounds_memory_and_reports_overflow` pins the earliest 64 records, ordering, overflow count and reset.
+
 ## Risks
 - Area 1 (token on disk is a bearer secret): no encryption at rest; mitigated by 0600/0700 and never writing the key (R5, R9, R1). Review the temp-file cleanup paths.
 - Area 2 (cached endpoints are a trust boundary): R8 must run before the first request using the cached token; the test asserts no token reaches the tampered host.

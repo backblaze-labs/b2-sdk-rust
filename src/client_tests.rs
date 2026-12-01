@@ -1062,3 +1062,68 @@ async fn concurrent_refresh_store_failures_coalesce_and_stale_cache_recovers() {
     );
     assert!(restarted.take_persistence_warnings().warnings.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn coalesced_refresh_failures_produce_one_warning_per_step() {
+    #[derive(Debug, Default)]
+    struct FailingRefreshStore {
+        saves: AtomicUsize,
+    }
+    impl SessionStore for FailingRefreshStore {
+        fn load(&self, _: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+            Ok(None)
+        }
+        fn save(&self, _: &StoredSession) -> Result<(), SessionStoreError> {
+            if self.saves.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err(SessionStoreError::Io(std::io::Error::other("save failure")))
+            }
+        }
+        fn clear(&self, _: &str) -> Result<(), SessionStoreError> {
+            Err(SessionStoreError::Io(std::io::Error::other(
+                "clear failure",
+            )))
+        }
+    }
+    const N: usize = 16;
+    let sim = Simulator::new();
+    let transport: Arc<dyn HttpTransport> = Arc::new(BarrierTransport {
+        inner: sim.clone(),
+        barrier: tokio::sync::Barrier::new(N),
+        seen: AtomicUsize::new(0),
+        gate_n: N,
+    });
+    let client = Client::new(
+        "synthetic-id",
+        "app-key",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(Arc::new(FailingRefreshStore::default())),
+    )
+    .await
+    .unwrap();
+    let mut tasks = Vec::new();
+    for _ in 0..N {
+        let client = client.clone();
+        tasks.push(tokio::spawn(async move {
+            client.post_json("b2_list_buckets", empty_body()).await
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap().unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(sim.calls().get("b2_authorize_account"), Some(&2));
+    let report = client.take_persistence_warnings();
+    assert_eq!(
+        report
+            .warnings
+            .iter()
+            .map(|w| w.operation)
+            .collect::<Vec<_>>(),
+        [PersistenceOperation::Clear, PersistenceOperation::Save]
+    );
+    assert_eq!(report.dropped, 0);
+}
