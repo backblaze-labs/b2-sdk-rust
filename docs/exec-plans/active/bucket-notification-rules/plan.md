@@ -28,7 +28,7 @@ Also depends on: bucket-crud (Wave 1) for bucket IDs and the executor path.
 4. `set_notification_rules(bucket_id, rules)`: POST `b2_set_bucket_notification_rules`, return stored rules; empty `Vec` sends `[]`, never `null`; docs state it is destructive (R2, R3).
 5. Local validation: empty or duplicate names give `InvalidConfig` with zero calls (R5).
 6. `update_rules(bucket_id, f)`: serialize per bucket ID within one process (second read sees first write); distinct buckets do not block each other (R7, R8).
-7. Fill the demo stub (simulator lacks these endpoints, so the stub must use the mock transport or scripted responses; confirm how `client-simulator` handles this and note it), add the changie fragment, run `make verify`.
+7. Fill the demo with simulator-backed endpoint checks, add the changie fragment, and run `make verify`.
 
 - **Simulator endpoint work:** Implement GET `b2_get_bucket_notification_rules` and POST `b2_set_bucket_notification_rules`, keyed by bucket. Return the stored rule list in the documented response shape; set replaces the whole set, and an empty array clears it. Validate bucket, rule structure and duplicates before mutation; preserve supported target fields and readable suspension state without logging secrets.
 - Add failing tests for empty/read/set/replace/clear, bucket isolation, malformed and duplicate rules, no partial mutation, and concurrent updates; enable simulator demo checks with synthetic HTTPS target data. Sources: [get rules](https://www.backblaze.com/apidocs/b2-get-bucket-notification-rules), [set rules](https://www.backblaze.com/apidocs/b2-set-bucket-notification-rules), and R1–R9.
@@ -37,7 +37,7 @@ Also depends on: bucket-crud (Wave 1) for bucket IDs and the executor path.
 - Spec concern 1: replace-all with a stale read deletes other rules; the in-process lock only partly mitigates, documented.
 - Spec concern 2: holding an async mutex across network awaits can stall callers; the caller's deadline bounds it. Hold no lock beyond the per-bucket one.
 - Spec concern 3: secret exposure; redaction must hold for every formatter (R6 canary).
-- The simulator does not implement these endpoints, so the PASS flip in the demo depends on a mock-backed path; if that is unavailable after 3 attempts, follow the skip rule.
+- Simulator rule validation must not silently accept malformed or overlapping rules; exercise rejected updates and verify stored state remains unchanged.
 
 ## Done — green condition (ALL hold before the next feature)
 - `make verify` is green; paste output.
