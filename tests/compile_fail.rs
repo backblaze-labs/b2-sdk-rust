@@ -12,3 +12,8 @@ fn list_has_no_secret_field() {
 fn key_scope_requires_bucket_id_type() {
     trybuild::TestCases::new().compile_fail("tests/ui/key_scope_string.rs");
 }
+
+#[test]
+fn customer_key_fingerprint_is_private() {
+    trybuild::TestCases::new().compile_fail("tests/ui/customer_key_fingerprint.rs");
+}

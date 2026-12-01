@@ -73,8 +73,34 @@ pub struct EncryptionMetadata {
     pub mode: Option<String>,
     /// Encryption algorithm, when reported.
     pub algorithm: Option<String>,
-    /// MD5 of the customer key, never the customer key itself.
-    pub customer_key_md5: Option<String>,
+    /// Key fingerprint retained privately for future resume checks, and redacted in diagnostics.
+    #[allow(dead_code)]
+    #[serde(default, deserialize_with = "deserialize_key_fingerprint")]
+    pub(crate) customer_key_md5: Option<crate::Secret<String>>,
+}
+
+fn deserialize_key_fingerprint<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::Secret<String>>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.map(crate::Secret::new))
+}
+
+#[cfg(test)]
+mod encryption_metadata_tests {
+    use super::EncryptionMetadata;
+
+    #[test]
+    fn fingerprint_is_retained_privately_and_redacted() {
+        let metadata: EncryptionMetadata = serde_json::from_str(
+            r#"{"mode":"SSE-C","algorithm":"AES256","customerKeyMd5":"md5-value"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            metadata.customer_key_md5.as_ref().unwrap().expose(),
+            "md5-value"
+        );
+        assert!(!format!("{metadata:?}").contains("md5-value"));
+    }
 }
 
 /// Listing options, with omitted filters sent as absent fields.

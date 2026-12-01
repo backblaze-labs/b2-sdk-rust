@@ -170,7 +170,6 @@ fn sse_c_key_canary_and_authorization_envelopes() {
     let enc = info.server_side_encryption.as_ref().unwrap();
     assert_eq!(enc.mode.as_deref(), Some("SSE-C"));
     assert_eq!(enc.algorithm.as_deref(), Some("AES256"));
-    assert_eq!(enc.customer_key_md5.as_deref(), Some("md5-value"));
     assert!(
         !info
             .file_retention
@@ -183,6 +182,7 @@ fn sse_c_key_canary_and_authorization_envelopes() {
         "on"
     );
     assert!(!format!("{info:?}").contains("secret-canary"));
+    assert!(!format!("{info:?}").contains("md5-value"));
 }
 
 #[test]
