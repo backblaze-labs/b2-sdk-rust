@@ -718,4 +718,7 @@ fn file_store_mode_migration_is_explicit() {
     let docs = include_str!("../src/auth/store.rs");
     assert!(docs.contains("dedicated private directory"));
     assert!(docs.contains("does not change existing permissions"));
+    assert!(docs.contains("FileStore::new is infallible and does not access the filesystem"));
+    assert!(docs.contains("Client::new or the first direct store operation"));
+    assert!(docs.contains("cc4052204b1728ced3f93c9e512083383f984058"));
 }

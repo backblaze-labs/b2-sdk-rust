@@ -156,8 +156,10 @@ impl SessionStore for InMemoryStore {
 /// cached key before removing it, but that check is not atomic with a concurrent process's write;
 /// avoid sharing one cache path between different application keys.
 /// When migrating from a store that accepted loose modes, use a dedicated private directory
-/// (0700 on Unix) and a 0600 session file. The store does not change existing permissions; an
-/// unsafe parent or file causes construction to return a session-store I/O error.
+/// (0700 on Unix) and a 0600 session file. The store does not change existing permissions.
+/// FileStore::new is infallible and does not access the filesystem. Validation occurs during
+/// Client::new or the first direct store operation; unsafe modes return a session-store I/O error.
+/// This follows [blazer's cache mode checks](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/accountinfo.go#L263-L295).
 ///
 /// ```no_run
 /// use std::sync::Arc;
