@@ -35,12 +35,22 @@ requirement); anything blazer does not define is labeled "recommendation (blazer
 - **R4.** A configuration with no source (empty `sourceApplicationKeyId` and no rules) and no destination MUST be rejected with `InvalidConfig` before sending, on both create and update (blazer `b2/baseline.go:326-334`, called at `:266` and `:430`) — Verify: test asserts `InvalidConfig` and zero transport calls.
 - **R5.** A rule MUST carry a non-empty `replicationRuleName` and a `destinationBucketId`, and more than two source rules MUST be rejected locally. Recommendation (blazer silent: the direct path does no per-rule validation; only the helper caps at two rules, `b2/replication.go:208-210`); the service enforces the same limits — Verify: table test over missing name, missing destination and three rules.
 - **R6.** A partial update (only one side supplied) MUST merge the unsupplied side from the bucket's current configuration and send both sides; supplying both sides replaces both with no merge (blazer `b2/baseline.go:336-368`, `b2/b2.go:371-388`). The current configuration is obtained by re-reading the bucket through `b2_list_buckets` (recommendation, blazer silent: blazer uses the handle's cached state), and the merged update SHOULD pass the read `revision` as `ifRevisionIs` — Verify: mock returns an existing configuration and the test asserts the sent body contains the preserved side byte-for-byte.
-- **R7.** If the current configuration is hidden (the list response carries `isClientAuthorizedToRead: false` and no value) or cannot be read, a partial update MUST fail with a typed `ReplicationUnreadable` error and MUST NOT send `b2_update_bucket`; a hidden configuration is never replaced from a partial input (blazer `b2/baseline.go:433-436`, `docs/b2-contracts.md:61-63`). An update with `replication_configuration` of `None` MUST still succeed against an unreadable configuration and leave it untouched (`b2/b2.go:345-348`) — Verify: mock returns the hidden envelope and the test asserts zero update calls; a second test with `None` asserts the update proceeds.
-- **R8.** `list`/`get` MUST parse `replicationConfiguration` (including the envelope), disabled rules and rules whose `priority` is absent (decoded as 0, as in blazer `b2types.go:611`), and MUST expose a hidden configuration as distinct from an absent one (blazer `base/base.go:975-985`) — Verify: parse test with a disabled rule, a missing priority, a hidden envelope and a `null`-sides envelope.
+- **R7.** If the current configuration is hidden (`isClientAuthorizedToRead: false`) or the read fails, a partial update MUST fail with a typed `ReplicationUnreadable` error and MUST NOT send `b2_update_bucket`; a hidden configuration is never replaced from a partial input (blazer `b2/baseline.go:433-436`, `docs/b2-contracts.md:61-63`). An update with `replication_configuration` of `None` MUST still succeed against an unreadable configuration and leave it untouched (`b2/b2.go:345-348`) — Verify: mock returns the hidden envelope and the test asserts zero update calls; a second test with `None` asserts the update proceeds.
+- **R8.** `list`/`get` MUST parse `replicationConfiguration` (including the envelope), disabled rules and rules whose `priority` is absent (decoded as 0, as in blazer `b2types.go:611`), and MUST expose a hidden configuration as distinct from an absent one; an authorized `null` value or absent envelope means no configuration and permits first-time setup (blazer `base/base.go:975-985`) — Verify: parse test with a disabled rule, a missing priority, a hidden envelope and a `null`-sides envelope.
 
 ## Design
 
-`src/buckets/replication.rs` defines `ReplicationConfiguration`, `ReplicationSource`, `ReplicationRule`, `ReplicationDestination` (all `#[non_exhaustive]`, with key IDs as newtypes from `core-types`). `BucketUpdate::replication_configuration` is `Option<ReplicationConfiguration>`. The merge step is an `async fn` that calls `BucketsClient::get`, merges two plain structs in a pure function, and returns the body; the pure merge is what the tests exercise most. There is no clear path.
+`src/buckets/replication.rs` defines constructible, documented non-exhaustive types. A rule
+constructor takes a name and destination ID, defaults to enabled with priority 128, an empty
+prefix and `includeExistingFiles = false`, and exposes setters for the remaining fields. Source,
+destination and configuration types also have constructors. Existing raw response and create
+fields remain usable, with typed accessors and setters layered on top. A typed response distinguishes
+absent, hidden and visible configurations.
+
+Partial updates re-read the bucket with `b2_list_buckets` filtered by bucket ID, merge the omitted
+side, and use the observed revision when the caller has not supplied one. An authorized null or absent
+configuration is an empty starting point; only `isClientAuthorizedToRead: false` or a read error is
+unreadable. A pure merge function and the public operation both have offline tests.
 
 ## How each constraint in the intent is met
 
