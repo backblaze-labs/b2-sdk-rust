@@ -9,6 +9,10 @@
 #[cfg(feature = "unstable-data-plane")]
 pub mod cors;
 
+/// Typed lifecycle rules (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod lifecycle;
+
 use crate::client::Client;
 use crate::error::Error;
 use crate::types::bucket::ListBucketsResponse;
@@ -166,6 +170,8 @@ impl BucketsClient {
     pub async fn create(&self, name: &str, attrs: BucketCreate) -> Result<CreatedBucket, Error> {
         #[cfg(feature = "unstable-data-plane")]
         cors::validate_rules(attrs.cors_rules.as_deref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        lifecycle::validate_rules(attrs.lifecycle_rules.as_deref())?;
         let filter = BucketFilter {
             bucket_name: Some(name.to_string()),
             ..Default::default()
@@ -269,6 +275,8 @@ impl BucketsClient {
     ) -> Result<Bucket, Error> {
         #[cfg(feature = "unstable-data-plane")]
         cors::validate_rules(update.cors_rules.as_deref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        lifecycle::validate_rules(update.lifecycle_rules.as_deref())?;
         let account_id = self.client.account_id();
         self.call(
             "b2_update_bucket",

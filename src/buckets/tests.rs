@@ -236,10 +236,12 @@ fn single_field_updates() -> Vec<(&'static str, BucketUpdate, Value)> {
         (
             "lifecycleRules",
             BucketUpdate {
-                lifecycle_rules: Some(vec![json!({"fileNamePrefix": ""})]),
+                lifecycle_rules: Some(vec![
+                    json!({"fileNamePrefix": "", "daysFromHidingToDeleting": 1}),
+                ]),
                 ..Default::default()
             },
-            json!([{"fileNamePrefix": ""}]),
+            json!([{"fileNamePrefix": "", "daysFromHidingToDeleting": 1}]),
         ),
         (
             "ifRevisionIs",

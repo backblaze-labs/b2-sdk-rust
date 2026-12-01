@@ -43,3 +43,9 @@ fn copy_metadata_and_part_options_cannot_accept_inapplicable_fields() {
 fn cors_max_age_cannot_be_negative() {
     trybuild::TestCases::new().compile_fail("tests/ui/cors_negative_age.rs");
 }
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn lifecycle_day_count_cannot_be_negative() {
+    trybuild::TestCases::new().compile_fail("tests/ui/lifecycle_negative_days.rs");
+}
