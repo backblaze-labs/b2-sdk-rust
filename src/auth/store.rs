@@ -236,6 +236,27 @@ impl FileStore {
             .map_err(|_| SessionStoreError::Invalid("incomplete document".into()))?;
         Ok((session.application_key_id == id).then_some(session))
     }
+    // The test-only callback synchronizes a second process precisely after the key read.
+    fn clear_locked(
+        &self,
+        id: &str,
+        #[cfg(test)] after_match: impl FnOnce(),
+    ) -> Result<(), SessionStoreError> {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        // This read and removal are not an atomic compare-and-delete across processes.
+        match self.read_locked(id) {
+            Ok(None) | Err(SessionStoreError::Invalid(_)) => return Ok(()),
+            Ok(Some(_)) => (),
+            Err(error) => return Err(error),
+        }
+        #[cfg(test)]
+        after_match();
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
     fn save_locked(&self, session: &StoredSession) -> Result<(), SessionStoreError> {
         let mut value = serde_json::to_value(session)
             .map_err(|_| SessionStoreError::Invalid("cannot encode document".into()))?;
@@ -288,18 +309,13 @@ impl SessionStore for FileStore {
         self.save_locked(session)
     }
     fn clear(&self, id: &str) -> Result<(), SessionStoreError> {
-        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-        // Check the stored key first; the file store uses last-writer-wins replacement across
-        // processes, so this check and removal are not an atomic compare-and-delete.
-        match self.read_locked(id) {
-            Ok(None) | Err(SessionStoreError::Invalid(_)) => return Ok(()),
-            Ok(Some(_)) => (),
-            Err(error) => return Err(error),
+        #[cfg(test)]
+        {
+            self.clear_locked(id, || {})
         }
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+        #[cfg(not(test))]
+        {
+            self.clear_locked(id)
         }
     }
 }
@@ -389,6 +405,90 @@ fn persist_file(mut temp: tempfile::NamedTempFile, path: &Path) -> Result<(), Se
 mod persistence_tests {
     use super::persist_file;
     use std::io::Write;
+
+    #[cfg(unix)]
+    fn synthetic_session(key: &str, token: &str) -> super::StoredSession {
+        serde_json::from_value(serde_json::json!({
+            "applicationKeyId": key, "accountId": "synthetic-account", "authorizationToken": token,
+            "apiUrl": "https://api000.backblazeb2.com", "downloadUrl": "https://f000.backblazeb2.com",
+            "s3ApiUrl": "https://s3.us-west-000.backblazeb2.com", "recommendedPartSize": 100000000,
+            "absoluteMinimumPartSize": 5000000, "allowed": {"buckets": null, "capabilities": ["listBuckets"], "namePrefix": null}
+        })).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subprocess_replaces_cache_helper() {
+        use super::SessionStore;
+        let Some(path) = std::env::var_os("B2_SDK_TEST_REPLACE_CACHE") else {
+            return;
+        };
+        super::FileStore::new(path)
+            .save(&synthetic_session("key-b", "token-b"))
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn separate_process_replacement_interleaves_with_keyed_clear() {
+        use super::SessionStore;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("session.json");
+        let store = super::FileStore::new(&path);
+        store.save(&synthetic_session("key-a", "token-a")).unwrap();
+        let replace_in_process = || {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "auth::store::persistence_tests::subprocess_replaces_cache_helper",
+                    "--nocapture",
+                ])
+                .env("B2_SDK_TEST_REPLACE_CACHE", &path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "writer subprocess failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let other = super::FileStore::new(&path);
+            assert_eq!(
+                other.load("key-b").unwrap().unwrap().authorization_token,
+                "token-b"
+            );
+            assert!(
+                other.load("key-a").unwrap().is_none(),
+                "a wrong-key session is never adopted"
+            );
+        };
+        // A has checked key-a, then a distinct process atomically writes key-b before A removes.
+        store.clear_locked("key-a", replace_in_process).unwrap();
+        assert!(store.load("key-a").unwrap().is_none());
+        assert!(
+            store.load("key-b").unwrap().is_none(),
+            "documented race is a cache miss"
+        );
+        // A fresh replacement from another process is retained when clearing the wrong key.
+        replace_in_process();
+        store.clear("key-a").unwrap();
+        assert_eq!(
+            store.load("key-b").unwrap().unwrap().authorization_token,
+            "token-b"
+        );
+        store.clear("key-b").unwrap();
+        store.clear("key-b").unwrap();
+        assert!(store.load("key-b").unwrap().is_none());
+        replace_in_process();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            store.clear("key-b"),
+            Err(super::SessionStoreError::Io(_))
+        ));
+        assert!(path.exists());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     #[test]
     fn failed_replacement_removes_the_temporary_file() {

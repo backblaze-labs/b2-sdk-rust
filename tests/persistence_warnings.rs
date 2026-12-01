@@ -366,3 +366,51 @@ async fn panicking_store_is_a_nonfatal_warning() {
         );
     }
 }
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn repeated_refresh_failures_are_reported_after_each_drain() {
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+    let sim = Simulator::new().with_failures(vec![
+        ScriptedFailure::new("b2_list_buckets", 1, 401, "expired_auth_token", "expired"),
+        ScriptedFailure::new("b2_list_buckets", 3, 401, "expired_auth_token", "expired"),
+    ]);
+    let store = Arc::new(FailingStore {
+        clear_fails: true,
+        save_fails_after_initial: true,
+        saves: AtomicUsize::new(0),
+    });
+    let client = Client::new(
+        "synthetic-id",
+        "synthetic-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(store),
+    )
+    .await
+    .unwrap();
+    for refresh in 1..=2 {
+        let response = client
+            .send_api("b2_list_buckets", Bytes::from_static(b"{}"))
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let report = client.take_persistence_warnings();
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .map(|w| w.operation)
+                .collect::<Vec<_>>(),
+            [PersistenceOperation::Clear, PersistenceOperation::Save]
+        );
+        assert_eq!(report.dropped, 0);
+        assert_eq!(
+            sim.calls().get("b2_authorize_account"),
+            Some(&(refresh + 1))
+        );
+        assert!(client.take_persistence_warnings().warnings.is_empty());
+    }
+}

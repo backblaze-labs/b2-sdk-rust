@@ -936,23 +936,129 @@ async fn keys_create_uses_v3_and_preserves_v4_for_other_calls() {
     assert_eq!(seen[2], "/b2api/v4/b2_list_keys");
 }
 
-#[test]
-fn persistence_warning_queue_bounds_memory_and_reports_overflow() {
-    let queue = Mutex::new(PersistenceWarnings::default());
-    for _ in 0..65 {
+#[tokio::test]
+async fn persistence_warning_queue_bounds_memory_and_reports_overflow() {
+    let client = sim_client(&Simulator::new(), "app-key").await;
+    for number in 0..65 {
         record_persistence_warning(
-            &queue,
-            PersistenceOperation::Clear,
-            Error::new(ErrorKind::SessionStore, "failure"),
+            &client.inner.persistence_warnings,
+            if number % 2 == 0 {
+                PersistenceOperation::Clear
+            } else {
+                PersistenceOperation::Save
+            },
+            Error::new(ErrorKind::SessionStore, format!("warning-{number}")),
         );
     }
-    let state = queue.lock().unwrap();
-    assert_eq!(state.warnings.len(), 64);
-    assert_eq!(state.dropped, 1);
-    assert!(
-        state
+    let report = client.take_persistence_warnings();
+    assert_eq!(report.warnings.len(), 64);
+    assert_eq!(report.dropped, 1);
+    for (number, warning) in report.warnings.iter().enumerate() {
+        assert_eq!(
+            warning.error.to_string(),
+            format!("session store error: warning-{number}")
+        );
+        assert_eq!(
+            warning.operation,
+            if number % 2 == 0 {
+                PersistenceOperation::Clear
+            } else {
+                PersistenceOperation::Save
+            }
+        );
+    }
+    let empty = client.take_persistence_warnings();
+    assert!(empty.warnings.is_empty());
+    assert_eq!(empty.dropped, 0);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_refresh_store_failures_coalesce_and_stale_cache_recovers() {
+    use crate::auth::FileStore;
+    use std::os::unix::fs::PermissionsExt;
+    const N: usize = 16;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("session.json");
+    let store = Arc::new(FileStore::new(&path));
+    let sim = Simulator::new();
+    let transport: Arc<dyn HttpTransport> = Arc::new(BarrierTransport {
+        inner: sim.clone(),
+        barrier: tokio::sync::Barrier::new(N),
+        seen: AtomicUsize::new(0),
+        gate_n: N,
+    });
+    let client = Client::new(
+        "synthetic-id",
+        "app-key",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(store.clone()),
+    )
+    .await
+    .unwrap();
+    let stale = std::fs::read(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut tasks = Vec::new();
+    for _ in 0..N {
+        let client = client.clone();
+        tasks.push(tokio::spawn(async move {
+            client.post_json("b2_list_buckets", empty_body()).await
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap().unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(sim.calls().get("b2_authorize_account"), Some(&2));
+    let report = client.take_persistence_warnings();
+    assert_eq!(
+        report
             .warnings
             .iter()
-            .all(|warning| warning.operation == PersistenceOperation::Clear)
+            .map(|w| w.operation)
+            .collect::<Vec<_>>(),
+        [PersistenceOperation::Clear, PersistenceOperation::Save]
     );
+    assert_eq!(report.dropped, 0);
+    assert_eq!(std::fs::read(&path).unwrap(), stale);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let restarted_sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_list_buckets",
+        1,
+        401,
+        "expired_auth_token",
+        "expired",
+    )]);
+    let restarted = Client::new(
+        "synthetic-id",
+        "app-key",
+        ClientOptions::new()
+            .transport(Arc::new(restarted_sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(store),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !restarted_sim.calls().contains_key("b2_authorize_account"),
+        "restart first adopts the unchanged cache"
+    );
+    assert_eq!(
+        restarted
+            .post_json("b2_list_buckets", empty_body())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        restarted_sim.calls().get("b2_authorize_account"),
+        Some(&1),
+        "expired cache forces a fresh authorization"
+    );
+    assert!(restarted.take_persistence_warnings().warnings.is_empty());
 }
