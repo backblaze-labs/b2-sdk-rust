@@ -44,6 +44,8 @@ pub enum ErrorKind {
     ReplicationUnreadable,
     /// Replication destination was updated, but updating the source failed.
     ReplicationPartial,
+    /// Existing bucket Object Lock settings could not be read safely.
+    ObjectLockUnreadable,
     /// A response body could not be parsed into its expected shape.
     Serialization,
     /// A caller-supplied stream could not be read. Never retried (R8).
@@ -388,6 +390,7 @@ impl Error {
             | ErrorKind::InvalidConfig
             | ErrorKind::ReplicationUnreadable
             | ErrorKind::ReplicationPartial
+            | ErrorKind::ObjectLockUnreadable
             | ErrorKind::Serialization
             | ErrorKind::StreamIo => false,
         }
@@ -450,6 +453,9 @@ impl fmt::Display for Error {
             ),
             ErrorKind::ReplicationPartial => {
                 write!(f, "partial replication setup: {}", self.0.message)
+            }
+            ErrorKind::ObjectLockUnreadable => {
+                write!(f, "Object Lock settings unreadable: {}", self.0.message)
             }
             ErrorKind::Serialization => write!(f, "serialization error: {}", self.0.message),
             ErrorKind::StreamIo => write!(f, "stream I/O error: {}", self.0.message),

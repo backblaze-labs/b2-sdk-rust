@@ -5,6 +5,10 @@
 //! `accountId` comes from the session. Update serialization is the data-loss hot spot: `None`
 //! omits a key (keep), `Some(empty)` sends `{}` / `[]` (clear) (R5, R6).
 
+/// Default Object Lock retention settings (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod default_lock;
+
 /// Typed CORS rules (preview).
 #[cfg(feature = "unstable-data-plane")]
 pub mod cors;
@@ -33,6 +37,10 @@ use std::collections::BTreeMap;
 
 pub use crate::types::bucket::Bucket;
 
+fn file_lock_not_enabled(value: &Option<bool>) -> bool {
+    *value != Some(true)
+}
+
 /// Parameters for [`BucketsClient::create`]. Unset optional fields are omitted from the request.
 /// Build with `..Default::default()` so new fields do not break callers.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -49,8 +57,8 @@ pub struct BucketCreate {
     /// CORS rules (untyped until the CORS feature owns them).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cors_rules: Option<Vec<Value>>,
-    /// Whether to enable Object Lock on the new bucket.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Whether to enable Object Lock on the new bucket. False is omitted, not a disable request.
+    #[serde(skip_serializing_if = "file_lock_not_enabled")]
     pub file_lock_enabled: Option<bool>,
     /// Default server-side encryption (untyped).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,6 +89,14 @@ pub struct BucketUpdate {
     #[cfg(feature = "unstable-data-plane")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replication_configuration: Option<Value>,
+    /// Request Object Lock enablement; false is omitted and cannot disable Object Lock.
+    #[cfg(feature = "unstable-data-plane")]
+    #[serde(skip_serializing_if = "file_lock_not_enabled")]
+    pub file_lock_enabled: Option<bool>,
+    /// Keep, set or clear the bucket's default retention.
+    #[cfg(feature = "unstable-data-plane")]
+    #[serde(skip_serializing_if = "default_lock::RetentionUpdate::is_keep")]
+    pub default_retention: default_lock::RetentionUpdate,
     /// Optimistic lock: the update fails with a conflict unless the bucket is at this revision.
     /// Pass `bucket.revision` to mirror blazer's always-send behavior.
     #[serde(rename = "ifRevisionIs", skip_serializing_if = "Option::is_none")]
@@ -294,7 +310,11 @@ impl BucketsClient {
         #[cfg(feature = "unstable-data-plane")]
         replication::validate_configuration(update.replication_configuration.as_ref())?;
         #[cfg(feature = "unstable-data-plane")]
+        default_lock::validate_update(&update.default_retention)?;
+        #[cfg(feature = "unstable-data-plane")]
         self.merge_replication(bucket_id, &mut update).await?;
+        #[cfg(feature = "unstable-data-plane")]
+        self.prepare_file_lock(bucket_id, &mut update).await?;
         let account_id = self.client.account_id();
         self.call(
             "b2_update_bucket",

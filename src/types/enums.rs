@@ -135,3 +135,13 @@ string_enum! {
         Copy => "copy",
     }
 }
+
+string_enum! {
+    /// An Object Lock retention mode. Unknown response values are preserved.
+    RetentionMode {
+        /// Governance retention.
+        Governance => "governance",
+        /// Compliance retention, which cannot be shortened or removed.
+        Compliance => "compliance",
+    }
+}

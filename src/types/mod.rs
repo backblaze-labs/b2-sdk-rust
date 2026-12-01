@@ -12,7 +12,7 @@ pub mod error_body;
 pub mod file;
 pub mod upload;
 
-pub use enums::{BucketType, Capability, FileAction};
+pub use enums::{BucketType, Capability, FileAction, RetentionMode};
 pub use ids::{
     AccountId, ApplicationKeyId, B2TimestampMillis, BucketId, BucketName, ContentSha1, FileId,
     Sha1Digest,

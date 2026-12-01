@@ -116,7 +116,12 @@ impl State {
             lifecycle_rules: vec![],
             revision: 1,
             default_server_side_encryption: None,
-            file_lock_configuration: None,
+            file_lock_configuration: Some(crate::types::bucket::ReadAuthorized {
+                is_client_authorized_to_read: true,
+                value: Some(
+                    json!({"isFileLockEnabled":false,"defaultRetention":{"mode":null,"period":null}}),
+                ),
+            }),
             replication_configuration: None,
         };
         self.buckets.push(bucket.clone());
@@ -380,6 +385,18 @@ fn apply_bucket_settings(b: &mut Bucket, v: &Value) -> Result<(), Reply> {
         if let Some(rules) = v.get(key) {
             *target = serde_json::from_value(rules.clone())
                 .map_err(|_| bad_request(format!("{key} must be an array")))?;
+        }
+    }
+    if let Some(lock) = b
+        .file_lock_configuration
+        .as_mut()
+        .and_then(|envelope| envelope.value.as_mut())
+    {
+        if v.get("fileLockEnabled").and_then(Value::as_bool) == Some(true) {
+            lock["isFileLockEnabled"] = json!(true);
+        }
+        if let Some(retention) = v.get("defaultRetention") {
+            lock["defaultRetention"] = retention.clone();
         }
     }
     if let Some(config) = v.get("replicationConfiguration") {
