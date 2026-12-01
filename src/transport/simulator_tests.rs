@@ -486,7 +486,6 @@ async fn list_paginates_and_delete_removes() {
 async fn unsupported_endpoint_returns_501_and_is_recorded() {
     let sim = Simulator::new();
     let ops = [
-        "b2_hide_file",
         "b2_list_unfinished_large_files",
         "b2_list_parts",
         "b2_copy_file",
@@ -836,4 +835,132 @@ async fn application_key_listing_defaults_to_one_hundred_results() {
     let page = json_of(&page);
     assert_eq!(page["keys"].as_array().unwrap().len(), 100);
     assert!(page["nextApplicationKeyId"].is_string());
+}
+
+#[tokio::test]
+async fn hide_markers_preserve_versions_and_control_visible_names() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("hide-test");
+    let uploaded = upload(&sim, &bucket, "report", b"original").await;
+    let original = json_of(&uploaded)["fileId"].as_str().unwrap().to_string();
+    assert_eq!(
+        upload(&sim, &bucket, "report-other", b"neighbor")
+            .await
+            .status(),
+        200
+    );
+    let first = api(
+        &sim,
+        "b2_hide_file",
+        json!({"bucketId": bucket, "fileName": "report"}),
+    )
+    .await;
+    assert_eq!(first.status(), 200);
+    let first_id = json_of(&first)["fileId"].as_str().unwrap().to_string();
+    assert_eq!(json_of(&first)["action"], "hide");
+    assert_eq!(
+        json_of(&first)["contentType"],
+        "application/x-bz-hide-marker"
+    );
+    assert_eq!(json_of(&first)["bucketId"], bucket.as_str());
+    assert!(json_of(&first)["contentSha1"].is_null());
+    let second = api(
+        &sim,
+        "b2_hide_file",
+        json!({"bucketId": bucket, "fileName": "report"}),
+    )
+    .await;
+    assert_eq!(second.status(), 200);
+    let second_id = json_of(&second)["fileId"].as_str().unwrap().to_string();
+    assert_ne!(first_id, second_id);
+    assert_eq!(
+        download(&sim, "hide-test", "report", "GET", None)
+            .await
+            .status(),
+        404
+    );
+    let names = api(&sim, "b2_list_file_names", json!({"bucketId": bucket})).await;
+    let names = json_of(&names);
+    assert_eq!(names["files"].as_array().unwrap().len(), 1);
+    assert_eq!(names["files"][0]["fileName"], "report-other");
+    let versions = api(
+        &sim,
+        "b2_list_file_versions",
+        json!({"bucketId": bucket, "prefix": "report"}),
+    )
+    .await;
+    let versions = json_of(&versions);
+    assert_eq!(versions["files"][0]["fileId"], second_id);
+    assert_eq!(versions["files"][0]["action"], "hide");
+    assert!(versions["files"][0]["contentSha1"].is_null());
+    assert_eq!(
+        versions["files"][0]["contentType"],
+        "application/x-bz-hide-marker"
+    );
+    assert_eq!(versions["files"][1]["fileId"], first_id);
+    assert_eq!(versions["files"][2]["fileId"], original);
+    assert_eq!(
+        api(
+            &sim,
+            "b2_delete_file_version",
+            json!({"fileId": second_id, "fileName": "report"})
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(
+        download(&sim, "hide-test", "report", "GET", None)
+            .await
+            .status(),
+        404
+    );
+    assert_eq!(
+        api(
+            &sim,
+            "b2_delete_file_version",
+            json!({"fileId": first_id, "fileName": "report"})
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(
+        download(&sim, "hide-test", "report", "GET", None)
+            .await
+            .body()
+            .as_ref(),
+        b"original"
+    );
+    assert_eq!(
+        download(&sim, "hide-test", "report-other", "GET", None)
+            .await
+            .body()
+            .as_ref(),
+        b"neighbor"
+    );
+}
+
+#[tokio::test]
+async fn hide_missing_file_does_not_create_a_marker() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("hide-missing");
+    let response = api(
+        &sim,
+        "b2_hide_file",
+        json!({"bucketId": bucket, "fileName": "missing"}),
+    )
+    .await;
+    assert_eq!(response.status(), 404);
+    assert_eq!(code(&response), "not_found");
+    let too_long = api(
+        &sim,
+        "b2_hide_file",
+        json!({"bucketId": bucket, "fileName": "x".repeat(1025)}),
+    )
+    .await;
+    assert_eq!(too_long.status(), 400);
+    assert_eq!(code(&too_long), "bad_request");
+    let versions = api(&sim, "b2_list_file_versions", json!({"bucketId": bucket})).await;
+    assert!(json_of(&versions)["files"].as_array().unwrap().is_empty());
 }

@@ -420,6 +420,7 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         "b2_upload_part" => upload_part(st, req),
         "b2_finish_large_file" => finish_large_file(st, req),
         "b2_cancel_large_file" => cancel_large_file(st, req),
+        "b2_hide_file" => hide_file(st, req),
         "b2_download_file_by_name" => download_by_name(st, req),
         "b2_download_file_by_id" => download_by_id(st, req),
         "b2_list_file_names" => list_files(st, req, false),
@@ -1031,6 +1032,56 @@ fn query_param(req: &Request<Bytes>, key: &str) -> Option<String> {
         .and_then(|(_, v)| codec::decode_info(v).ok())
 }
 
+fn hide_marker_value(version: &FileVersion) -> Value {
+    let mut marker = serde_json::to_value(version).unwrap();
+    marker["contentSha1"] = Value::Null;
+    marker
+}
+
+fn hide_file(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    let index = bucket_index(st, &body)?;
+    let bucket_id = st.buckets[index].bucket_id.clone();
+    let name = field(&body, "fileName")?;
+    if name.is_empty() || name.len() > codec::MAX_FILE_NAME_BYTES {
+        return Err(bad_request("invalid fileName"));
+    }
+    if !st
+        .files
+        .get(bucket_id.as_str())
+        .is_some_and(|files| files.iter().any(|file| file.version.file_name == name))
+    {
+        return Err(err(404, "not_found", "file not found"));
+    }
+    let seq = st.bump();
+    let version = FileVersion {
+        account_id: AccountId::new(ACCOUNT_ID).unwrap(),
+        action: FileAction::Hide,
+        bucket_id: bucket_id.clone(),
+        content_length: 0,
+        content_md5: None,
+        content_sha1: ContentSha1::None,
+        content_type: "application/x-bz-hide-marker".into(),
+        file_id: new_file_id(bucket_id.as_str(), seq),
+        file_info: BTreeMap::new(),
+        file_name: name.into(),
+        server_side_encryption: None,
+        file_retention: None,
+        legal_hold: None,
+        upload_timestamp: timestamp(seq),
+    };
+    st.files
+        .entry(bucket_id.to_string())
+        .or_default()
+        .push(StoredFile {
+            customer_key_fingerprint: None,
+            version: version.clone(),
+            data: Bytes::new(),
+            seq,
+        });
+    ok_json(&hide_marker_value(&version))
+}
+
 fn download_by_name(st: &mut State, req: &Request<Bytes>) -> Handled {
     let rest = last_segment(req, "/file/");
     let (bucket, name) = rest
@@ -1052,6 +1103,9 @@ fn download_by_name(st: &mut State, req: &Request<Bytes>) -> Handled {
                 .max_by_key(|f| f.seq)
         })
         .ok_or_else(|| err(404, "not_found", format!("file {name} not found")))?;
+    if file.version.action == FileAction::Hide {
+        return Err(err(404, "not_found", "file is hidden"));
+    }
     serve(file, req)
 }
 
@@ -1060,6 +1114,9 @@ fn download_by_id(st: &mut State, req: &Request<Bytes>) -> Handled {
     let file = st
         .find_file(&id)
         .ok_or_else(|| err(404, "not_found", format!("file {id} not found")))?;
+    if file.version.action == FileAction::Hide {
+        return Err(err(404, "not_found", "file is a hide marker"));
+    }
     serve(file, req)
 }
 
@@ -1187,6 +1244,7 @@ fn list_files(st: &mut State, req: &Request<Bytes>, versions: bool) -> Handled {
     });
     if !versions {
         files.dedup_by(|later, first| later.version.file_name == first.version.file_name);
+        files.retain(|file| file.version.action != FileAction::Hide);
     }
 
     let mut rows: Vec<Row> = Vec::new();
@@ -1224,6 +1282,7 @@ fn list_files(st: &mut State, req: &Request<Bytes>, versions: bool) -> Handled {
     let entries: Vec<Value> = shown
         .iter()
         .map(|r| match r {
+            Row::File(f) if f.version.action == FileAction::Hide => hide_marker_value(&f.version),
             Row::File(f) => serde_json::to_value(&f.version).unwrap(),
             Row::Folder(n) => json!({
                 "accountId": ACCOUNT_ID, "action": "folder", "bucketId": bucket_id,
@@ -1252,6 +1311,9 @@ fn get_file_info(st: &mut State, req: &Request<Bytes>) -> Handled {
     let f = st
         .find_file(id)
         .ok_or_else(|| err(404, "not_found", format!("file {id} not found")))?;
+    if f.version.action == FileAction::Hide {
+        return ok_json(&hide_marker_value(&f.version));
+    }
     ok_json(&f.version)
 }
 
