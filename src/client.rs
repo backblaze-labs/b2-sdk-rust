@@ -445,12 +445,27 @@ impl Client {
         endpoint: &str,
         body: Bytes,
     ) -> Result<Response<Bytes>, Error> {
+        self.api_request_versioned(version, endpoint, body, Method::POST)
+            .await
+    }
+
+    async fn api_request_versioned(
+        &self,
+        version: u8,
+        endpoint: &str,
+        body: Bytes,
+        method: Method,
+    ) -> Result<Response<Bytes>, Error> {
         let mut refreshed = false;
         loop {
             let (session, generation) = self.inner.current();
-            let request =
-                self.inner
-                    .build_api_request(version, endpoint, &session, body.clone())?;
+            let request = self.inner.build_api_request(
+                version,
+                endpoint,
+                &session,
+                body.clone(),
+                method.clone(),
+            )?;
             let response = self.inner.transport.execute(request).await?;
 
             if response.status() == StatusCode::UNAUTHORIZED && should_reauth(&response) {
@@ -478,6 +493,29 @@ impl Client {
     /// classify; a transport/timeout failure or an exhausted retryable status returns `Err`.
     pub async fn send_api(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
         self.send_api_versioned(4, endpoint, body).await
+    }
+
+    /// Execute an authorized GET with the normal API retry and refresh policies.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) async fn get_api(&self, path: &str) -> Result<Response<Bytes>, Error> {
+        retry::run(
+            &self.inner.policy,
+            self.inner.sleeper.as_ref(),
+            CallClass::Api,
+            retry::Idempotency::Idempotent,
+            self.inner.next_seed(),
+            |_| async {
+                let response = self
+                    .api_request_versioned(4, path, Bytes::new(), Method::GET)
+                    .await?;
+                if is_retryable_status(response.status().as_u16()) {
+                    Err(Error::from_api_response(&response))
+                } else {
+                    Ok(response)
+                }
+            },
+        )
+        .await
     }
 
     pub(crate) async fn send_api_versioned(
@@ -565,6 +603,7 @@ impl ClientInner {
         endpoint: &str,
         session: &AuthSession,
         body: Bytes,
+        method: Method,
     ) -> Result<Request<Bytes>, Error> {
         let url = format!(
             "{}/b2api/v{version}/{endpoint}",
@@ -575,7 +614,7 @@ impl ClientInner {
         })?;
         token.set_sensitive(true);
         Request::builder()
-            .method(Method::POST)
+            .method(method)
             .uri(url)
             .header(header::AUTHORIZATION, token)
             .header(header::USER_AGENT, self.user_agent.as_str())

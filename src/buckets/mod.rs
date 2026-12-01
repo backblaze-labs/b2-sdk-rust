@@ -13,6 +13,10 @@ pub mod default_lock;
 #[cfg(feature = "unstable-data-plane")]
 pub mod cors;
 
+/// Bucket notification rules (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod notifications;
+
 /// Typed replication configuration (preview).
 #[cfg(feature = "unstable-data-plane")]
 pub mod replication;

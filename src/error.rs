@@ -194,6 +194,15 @@ impl Error {
     }
 
     #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn without_sensitive_details(mut self) -> Self {
+        self.0.message = "notification request failed".to_owned();
+        self.0.code = None;
+        self.0.request_id = None;
+        self.0.source = None;
+        self
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn redact_sse_response(self, headers: &http::HeaderMap) -> Self {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         use zeroize::Zeroizing;
