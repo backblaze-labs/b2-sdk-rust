@@ -42,8 +42,7 @@ Wave: 2. Depends on: foundation (Wave 0), files-upload, large-multipart (and lar
 - `one_shot_stream_open_is_single_use` checks that the public adapter cannot be reopened, while
   `one_shot_stream_read_failure_is_not_retried` checks a source failure before any upload request.
   These do not establish server behavior.
-- `unknown_stream_threshold_and_checksum_semantics` and
-  `unknown_length_stream_dispatches_single_and_multipart_at_threshold` pin empty, short, exact-size and
+- `unknown_stream_threshold_and_checksum_semantics` pins empty, short, exact-size and
   one-byte-over dispatch. Omission is expected only for single-pass sources; the expected sizes and
   request choices come from the B2 part-size contract, not an SDK-generated oracle.
 - `uneven_stream_chunks_produce_exact_part_headers_and_ordered_finish` checks part numbers, lengths,

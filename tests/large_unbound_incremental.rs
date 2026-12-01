@@ -228,7 +228,8 @@ fn stream_plan_identifies_d7_paths_and_independent_oracles() {
     let plan = include_str!("../docs/exec-plans/active/large-unbound-incremental/plan.md");
     assert!(plan.contains("unknown_length_replayable_multipart_hashes_before_start"));
     assert!(plan.contains("unknown_stream_preserves_caller_supplied_sha1"));
-    assert!(plan.contains("unknown_length_stream_dispatches_single_and_multipart_at_threshold"));
+    assert!(plan.contains("unknown_stream_threshold_and_checksum_semantics"));
+    assert!(!plan.contains("unknown_length_stream_dispatches_single_and_multipart_at_threshold"));
     assert!(plan.contains("uneven_stream_chunks_produce_exact_part_headers_and_ordered_finish"));
     assert!(plan.contains("fixed independent SHA-1 literals"));
     assert!(plan.contains("single-pass sources"));
