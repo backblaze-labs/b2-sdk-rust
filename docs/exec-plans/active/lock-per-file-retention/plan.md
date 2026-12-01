@@ -32,6 +32,9 @@ Wave: 3. Depends on: foundation (Wave 0); `files-metadata` and `files-list` (Wav
 9. Rustdoc: compliance is irreversible, no default mode, millisecond unit.
 10. Add the changie fragment and fill the demo stub (simulator must model retention and refuse compliance shortening).
 
+- **Simulator endpoint work:** Model Object Lock enabled state and per-version retention; implement `b2_update_file_retention` with read-back through file info and listings. Apply the documented governance/compliance transition rules and bypass requirements, reject missing/mismatched file identifiers and lock-disabled buckets, and return 405 `method_not_allowed` for hide markers; rejected requests must not mutate retention.
+- Add failing tests for unset, set, extension, forbidden shortening/clearing, version isolation and read-back; enable existing demo checks with an isolated seeded lock-enabled bucket and synthetic times. Sources: [update retention](https://www.backblaze.com/apidocs/b2-update-file-retention), [Object Lock](https://www.backblaze.com/docs/cloud-storage-object-lock), and R1–R10.
+
 ## Risks
 - Area of concern 1 (compliance retention is irreversible): no default mode, rustdoc warning, `Unknown` rejected on write (R2, R3).
 - Area of concern 2 (seconds vs milliseconds): conversion and pre-epoch tests (R3).
@@ -43,16 +46,10 @@ Wave: 3. Depends on: foundation (Wave 0); `files-metadata` and `files-list` (Wav
 - These tests pass and each FAILS when reverted: `update_retention_request_body`, `retention_mode_wire_strings`, `retention_mode_unknown_roundtrip`, `unknown_mode_rejected_without_request`, `retain_until_millis_conversion`, `retain_until_before_epoch_rejected`, `clear_retention_body_has_null_mode_and_timestamp`, `clear_retention_without_bypass_sends_false`, `update_retention_response_parsing`, `update_retention_response_envelope_shape`, `retention_unauthorized_not_unset`, `retention_unset_from_null_value`, `compliance_shortening_error_classified`, `empty_identifiers_rejected_without_request`, `update_retention_refreshes_expired_token`, `update_retention_future_is_send`.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/lock_per_file_retention.rs` filled; `cargo run` (simulator) reports `lock-per-file-retention` PASS (not PENDING).
+
+## If the green condition fails
+
 If not green after 3 attempts: file issue "lock-per-file-retention: <blocker>", mark the stub Skipped with the link, continue.
-
-## Simulator support (overrides the demo clause above)
-
-The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
-(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
-capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
-verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
-`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
-**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
 
 ## Conformance subchecks (Rust demo), TDD
 
@@ -66,6 +63,4 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `lock-per-file-retention` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing `MockTransport` unit tests remain required alongside this simulator-backed demo.

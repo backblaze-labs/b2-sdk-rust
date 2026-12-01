@@ -28,6 +28,9 @@ Wave: 1. Depends on: foundation (Wave 0), keys-crud.
 6. Confirm `Bucket`-level helpers do not accept a bucket list (a handle implies its own ID); add rustdoc noting multi-bucket keys work only against native API v4.
 7. Add the changie fragment; fill the demo stub.
 
+- **Simulator endpoint work:** Extend the shared key handlers to distinguish omitted scope (account-wide), v3 `bucketId` and v4 `bucketIds`, preserve all IDs through create and list, and reject invalid, empty or duplicate scoped IDs without creating a key. Cover multiple real simulator buckets, one-ID compatibility and no unintended scope widening; keep the fixed-token/no-capability-enforcement limitation explicit.
+- Add failing offline state and wire tests, then enable all existing simulator demo checks, including cleanup of created buckets and keys. Sources: [v4 create key](https://www.backblaze.com/apidocs/b2-create-key), [list keys](https://www.backblaze.com/apidocs/b2-list-keys), and this capability's R1–R8.
+
 ## Risks
 - Spec Area of concern 1: silently widening access. `None` (account-wide) and `Some(vec![])` (rejected) must stay distinct; keep R3 and R5 tests as separate cases and never collapse the type to `Vec`.
 - Spec Area of concern 2: the single-ID downgrade (`bucketId` on v3, not a one-element `bucketIds`) must not drift from the expected wire form; assert the exact body and path in R1 and R2.
@@ -39,16 +42,10 @@ Wave: 1. Depends on: foundation (Wave 0), keys-crud.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/keys_multi_bucket.rs` filled; `cargo run` (simulator) reports `keys-multi-bucket` PASS (not PENDING).
 
+
+## If the green condition fails
+
 If not green after 3 attempts: file issue "keys-multi-bucket: <blocker>", mark the stub Skipped with the issue link, continue.
-
-## Simulator support (overrides the demo clause above)
-
-The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
-(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
-capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
-verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
-`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
-**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
 
 ## Conformance subchecks (Rust demo), TDD
 
@@ -62,6 +59,4 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `keys-multi-bucket` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing `MockTransport` unit tests remain required alongside this simulator-backed demo.

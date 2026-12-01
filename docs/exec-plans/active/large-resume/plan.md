@@ -33,6 +33,9 @@ Wave: 2. Depends on: foundation (Wave 0), large-multipart, files-metadata (and l
 10. Ignore `resume` for sources at or below the threshold (R10).
 11. Fill the demo stub, changie fragment, `make verify`.
 
+- **Simulator endpoint work:** Implement `b2_list_unfinished_large_files` from existing unfinished-upload state in start order with bucket/name filtering and `nextFileId` pagination; implement `b2_list_parts` in part-number order with `nextPartNumber`, actual stored part lengths and SHA-1 values. Finishing or cancelling removes the unfinished upload; invalid IDs and malformed cursors return appropriate service errors without changing state.
+- Add failing tests for both pagination boundaries, mismatched/duplicate uploads and parts, finish/cancel removal and no mutation on errors. Replace the unconditional demo skip with independent simulator subchecks for no candidate, verified part reuse, mismatch rejection, pagination, lock/encryption checks and progress credit. Sources: [unfinished uploads](https://www.backblaze.com/apidocs/b2-list-unfinished-large-files), [list parts](https://www.backblaze.com/apidocs/b2-list-parts), and R1–R10.
+
 ## Risks
 - Spec area 1: reusing a part whose content differs from the source finishes a corrupt file; R4 SHA-1 comparison and R5. A changed source stays out of scope and is documented.
 - Spec area 2: SSE-C parts skipped under a wrong key are undetectable by B2; R8.
@@ -41,23 +44,17 @@ Wave: 2. Depends on: foundation (Wave 0), large-multipart, files-metadata (and l
 ## Done — green condition (ALL hold before the next feature)
 
 - `make verify` green; paste output.
-- These tests pass and each FAILS when reverted: `resume_off_starts_new_large_file`, `resume_without_unfinished_starts_new`, `resume_multiple_unfinished_same_name_fails_cancels_none`, `resume_paginates_list_parts`, `resume_mismatched_part_fails_checksum_mismatch`, `resume_extra_part_fails_invalid_config`, `resume_uploads_only_missing_and_finishes_ordered`, `resume_rejects_legal_hold_mismatch`, `resume_rejects_retention_mismatch`, `resume_rejects_encryption_mode_mismatch`, `resume_omitted_locks_preserved`, `resume_sse_c_requires_key_id` (and its canary test), `resume_progress_credits_reused_parts` (skipped only if `client-progress` is absent), `resume_ignored_for_small_files`.
+- These tests pass and each FAILS when reverted: `resume_off_starts_new_large_file`, `resume_without_unfinished_starts_new`, `resume_multiple_unfinished_same_name_fails_cancels_none`, `resume_paginates_list_parts`, `resume_mismatched_part_fails_checksum_mismatch`, `resume_extra_part_fails_invalid_config`, `resume_uploads_only_missing_and_finishes_ordered`, `resume_rejects_legal_hold_mismatch`, `resume_rejects_retention_mismatch`, `resume_rejects_encryption_mode_mismatch`, `resume_omitted_locks_preserved`, `resume_sse_c_requires_key_id` (and its canary test), `resume_progress_credits_reused_parts`, `resume_ignored_for_small_files`.
 - `resume_multiple_unfinished_same_name_fails_cancels_none` follows the second unfinished-file page and rejects duplicate exact names; its scripted page cursor is the oracle, not a live service. `resume_paginates_list_parts` follows 1,001 scripted parts and stops at a controlled source error; it does not verify a live 5 GB upload. `resume_rejects_custom_file_info_mismatch` checks that differing metadata fails before any part; `resume_drop_preserves_new_unfinished_upload` checks cancellation on drop against a stalled transport. The expected metadata and cancellation behavior come from this plan and the R3/R5/R7 spec.
 - Matching and rejection gates include `resume_inherits_bucket_sse_b2`, `resume_accepts_resolved_content_type`, `resume_same_options_with_sdk_info_keys_succeeds`, `key_id_validation_rejects_controls_and_key_material`, `copy_uses_id_from_customer_key`, and `copy_rejects_conflicting_key_ids_before_request`. These check recorded B2-shaped values and local API behavior, not live encryption.
 - Additional focused tests: `resume_nonreplayable_matching_upload_fails_without_effects`, `resume_unknown_short_ignores_resume`, `resume_unknown_large_matching_upload_fails_without_effects`, `sse_c_single_upload_records_key_id`, `resume_sse_c_matching_id`, `resume_sse_c_missing_id_fails`, `resume_sse_c_mismatched_id_fails`, `sse_c_reserved_info_conflict_rejected_before_upload`, `sse_c_key_id_counts_toward_file_info_limit`, and `sse_c_key_id_counts_toward_secure_header_limit`. The rejection tests assert zero part uploads and cancellations. Add `resume_error_preserves_existing_parts`, `resume_drop_preserves_existing_parts`, `resume_new_upload_failure_preserves_parts`, `resume_sse_c_without_key_fails`, and `resume_sse_c_reported_md5_mismatch_fails`.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/large_resume.rs` filled; `cargo run` (simulator) reports `large-resume` PASS (not PENDING).
 
+
+## If the green condition fails
+
 If not green after 3 attempts: file issue "large-resume: <blocker>", mark the stub Skipped with the link, continue.
-
-## Simulator support (overrides the demo clause above)
-
-The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
-(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
-capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
-verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
-`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
-**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
 
 ## Conformance subchecks (Rust demo), TDD
 
@@ -71,6 +68,4 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `large-resume` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing `MockTransport` unit tests remain required alongside this simulator-backed demo.

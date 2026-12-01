@@ -69,6 +69,9 @@ Each test uses the named requirement in the [copy spec](../../../product-specs/f
 | `copy_retry_only_retryable` | Exact file/part HTTP retry matrices, including file 500 and part 500 | Transport failures and live timing | R10, `src/retry/mod.rs` and `docs/b2-contracts.md` |
 | `copy_does_not_retry_unknown_outcome_transport_failure` | Unknown-outcome failure is not replayed for a copy | Live timing | R10 and retry policy |
 
+- **Simulator endpoint work:** Implement `b2_copy_file` and `b2_copy_part` against stored source bytes and unfinished multipart state. Apply inclusive ranges, COPY versus REPLACE metadata, destination bucket, and the existing SSE-C key verification and encryption metadata rules; use normal stored-version and part paths so subsequent list/download/finish sees the copied data. Return documented 404 `not_found`, 416 `range_not_satisfiable`, 400 `source_too_large` or `bad_request` as applicable before changing destination state.
+- Add failing tests for whole/ranged copies, replacement metadata, copy-part ordering, wrong/missing SSE-C key and invalid source/range without mutation; enable simulator demo checks using locally uploaded fixtures. Sources: [copy file](https://www.backblaze.com/apidocs/b2-copy-file), [copy part](https://www.backblaze.com/apidocs/b2-copy-part), and R1–R10.
+
 ## Risks
 
 - Spec area 1: replace-metadata drops omitted info keys instead of merging; docs and R4 tests pin it.
@@ -82,16 +85,10 @@ Each test uses the named requirement in the [copy spec](../../../product-specs/f
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/files_server_side_copy.rs` filled; `cargo run` (simulator) reports `files-server-side-copy` PASS (not PENDING).
 
+
+## If the green condition fails
+
 If not green after 3 attempts: file issue "files-server-side-copy: <blocker>", mark the stub Skipped with the link, continue.
-
-## Simulator support (overrides the demo clause above)
-
-The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
-(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
-capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
-verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
-`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
-**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
 
 ## Conformance subchecks (Rust demo), TDD
 
@@ -105,6 +102,4 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `files-server-side-copy` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing `MockTransport` unit tests remain required alongside this simulator-backed demo.

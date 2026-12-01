@@ -31,6 +31,9 @@ Wave: 3. Depends on: foundation (Wave 0); `files-metadata` and `files-list` (Wav
 8. Rustdoc: a held file cannot be deleted, and a hold is independent of retention and not bypassable.
 9. Add the changie fragment and fill the demo stub (simulator tracks hold state per version).
 
+- **Simulator endpoint work:** Implement `b2_update_file_legal_hold` for an exact version in a lock-enabled bucket; retain and expose on/off state through file info/listing without changing retention. Reject invalid state, wrong file/name and lock-disabled buckets without mutation; return documented 405 `method_not_allowed` for a hide marker.
+- Add failing tests for on/off round-trip, independent retention, exact-version isolation and rejection paths, then enable simulator demo checks on a disposable in-memory version. Sources: [update legal hold](https://www.backblaze.com/apidocs/b2-update-file-legal-hold), [Object Lock](https://www.backblaze.com/docs/cloud-storage-object-lock), and R1–R9.
+
 ## Risks
 - Area of concern 1 (unauthorized conflated with off): `LegalHoldState` three-way split and its tests (R4).
 - Area of concern 2 (held file cannot be deleted): rustdoc on the method; no bypass offered (R5).
@@ -41,16 +44,10 @@ Wave: 3. Depends on: foundation (Wave 0); `files-metadata` and `files-list` (Wav
 - These tests pass and each FAILS when reverted: `update_legal_hold_request_body`, `legal_hold_wire_strings`, `legal_hold_unknown_roundtrip`, `legal_hold_unknown_rejected_without_request`, `update_legal_hold_response_parsing`, `update_legal_hold_response_envelope_shape`, `legal_hold_unauthorized_not_off`, `legal_hold_unset_from_null_value`, `legal_hold_body_has_no_retention_fields`, `legal_hold_object_lock_disabled_error`, `legal_hold_empty_identifiers_rejected`, `update_legal_hold_refreshes_expired_token`, `update_legal_hold_future_is_send`.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/lock_legal_hold.rs` filled; `cargo run` (simulator) reports `lock-legal-hold` PASS (not PENDING).
+
+## If the green condition fails
+
 If not green after 3 attempts: file issue "lock-legal-hold: <blocker>", mark the stub Skipped with the link, continue.
-
-## Simulator support (overrides the demo clause above)
-
-The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
-(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
-capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
-verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
-`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
-**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
 
 ## Conformance subchecks (Rust demo), TDD
 
@@ -64,6 +61,4 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `lock-legal-hold` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing `MockTransport` unit tests remain required alongside this simulator-backed demo.

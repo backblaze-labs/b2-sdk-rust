@@ -35,6 +35,9 @@ Wave: 1. Depends on: foundation (Wave 0).
 9. Rustdoc stating prefix scope and bearer-credential nature, plus the CI doc-grep check (R7).
 10. Add the changie fragment; fill the demo stub; run the green condition below.
 
+- **Simulator endpoint work:** Implement `b2_get_download_authorization` with synthetic, non-secret tokens scoped to the requested bucket, prefix, duration and optional disposition; reject invalid bucket/duration without issuing a token. Validate those tokens on simulated name downloads, including prefix/bucket mismatch and expiry, without treating the account token as a download token. Preserve the existing simulator's documented account-key capability limitation and make clock behavior controllable in tests.
+- Add failing offline tests for valid scoped access, incorrect prefix/bucket, expiration and malformed requests, then run the existing simulator demo checks with a seeded bucket. Sources: [download authorization](https://www.backblaze.com/apidocs/b2-get-download-authorization), [download by name](https://www.backblaze.com/apidocs/b2-download-file-by-name), and R1–R9.
+
 ## Risks
 
 - Spec area 1: `auth_url` for one object authorizes its siblings (prefix scope); covered by the R5/R7 docs and tests.
@@ -48,16 +51,10 @@ Wave: 1. Depends on: foundation (Wave 0).
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/urls_native_download.rs` filled; `cargo run` (simulator) reports `urls-native-download` PASS (not PENDING).
 
+
+## If the green condition fails
+
 If not green after 3 attempts: file issue "urls-native-download: <blocker>", mark the stub Skipped with the link, continue.
-
-## Simulator support (overrides the demo clause above)
-
-The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
-(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
-capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
-verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
-`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
-**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
 
 ## Conformance subchecks (Rust demo), TDD
 
@@ -71,6 +68,4 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `urls-native-download` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing `MockTransport` unit tests remain required alongside this simulator-backed demo.

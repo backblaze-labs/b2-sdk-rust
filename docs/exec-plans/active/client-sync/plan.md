@@ -1,7 +1,7 @@
 ---
 type: Plan
 title: "Sync a local directory to a bucket prefix"
-description: "Files, order of work and green condition for the one-way local-directory push to a bucket prefix (deferred)."
+description: "Files, order of work and green condition for the one-way local-directory push to a bucket prefix."
 status: draft
 stale_after: 2027-05-30T00:00:00Z
 owner: team:applied-ai
@@ -9,14 +9,14 @@ implements: docs/product-specs/features/client-sync/spec.md
 ---
 
 # Plan: Sync a local directory to a bucket prefix (from intent.md and spec.md)
-Deferred — not built in this run. Wave: deferred (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `files-list` (and `large-multipart` above the part-size threshold).
+Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `files-list` (and `large-multipart` above the part-size threshold).
 
 ## Files that change
 - `src/sync/mod.rs` (new; not in the ARCHITECTURE module map, add it there): `sync`, `SyncOptions`, `SyncResult`, `SyncError`, `Comparator` (mod-time, size, SHA-1, none).
 - `src/sync/walk.rs`, `src/sync/platform.rs` (new): `walkdir` traversal without symlink follow below the root; `cfg`-selected `Unsupported` stub for other targets.
 - `src/lib.rs`: re-export the sync surface. `Cargo.toml`: add `walkdir`.
 - `tests/client_sync.rs` (new): the spec's tests on the simulator.
-- `../rust-sdk-demo/src/capabilities/client_sync.rs`: fill the stub (when built).
+- `../rust-sdk-demo/src/capabilities/client_sync.rs`: fill the stub.
 - `.changes/unreleased/<fragment>.yaml`.
 
 ## Order of work
@@ -37,11 +37,13 @@ Deferred — not built in this run. Wave: deferred (after Wave 3). Depends on: f
 - R11's unsupported-target compile check may be not verifiable locally if no such target is installed.
 
 ## Done — green condition (ALL hold before the next feature)
-Skipped in the autonomous run (deferred). Applies when this feature is built:
 - `make verify` green; paste output.
 - These tests pass and each FAILS when reverted: `sync_uploads_new_and_changed_files`, `compare_modes_table_test`, `identical_files_are_skipped_with_no_upload_calls`, `cloud_only_objects_untouched`, `dry_run_makes_no_write_calls`, `failure_is_reported_in_failed_and_aggregate_error`, `file_changed_after_walk_is_failed_not_uploaded`, `remote_newer_is_still_overwritten_when_compare_says_differs`, `symlink_root_followed_inner_symlinks_ignored`, `file_root_is_rejected`, `windows_style_paths_map_to_slash_keys`, `prefix_gets_trailing_slash`, `overlong_name_is_failed_not_truncated`, `concurrency_bounded_and_conflicting_options_rejected`, `listing_error_aborts_without_uploads`, `no_per_object_info_calls`.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/client_sync.rs` filled; `cargo run` (simulator) reports `client-sync` PASS (not PENDING).
+
+## If the green condition fails
+
 If not green after 3 attempts: file issue "client-sync: <blocker>", mark the stub Skipped with the link, continue.
 
 ## Conformance subchecks (Rust demo), TDD
@@ -56,6 +58,4 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `client-sync` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing offline unit tests remain required alongside this simulator-backed demo.

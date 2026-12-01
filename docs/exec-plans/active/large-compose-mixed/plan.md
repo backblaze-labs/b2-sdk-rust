@@ -1,7 +1,7 @@
 ---
 type: Plan
 title: "Compose a large file from uploaded and copied parts"
-description: "Files, order of work and green condition for composing a large file from ordered copy and upload parts (deferred)."
+description: "Files, order of work and green condition for composing a large file from ordered copy and upload parts."
 status: draft
 stale_after: 2027-05-30T00:00:00Z
 owner: team:applied-ai
@@ -10,9 +10,7 @@ implements: docs/product-specs/features/large-compose-mixed/spec.md
 
 # Plan: Compose a large file from uploaded and copied parts (from intent.md and spec.md)
 
-**Deferred — not built in this run.** The autonomous run skips this plan: the build agent must not implement it and must leave its demo stub PENDING (excluded from the "every non-deferred capability PASS" goal).
-
-Wave: Deferred (after Wave 2). Depends on: foundation (Wave 0), files-server-side-copy (`copy_part` primitive), large-multipart (part-upload path and `b2_start_large_file`/`b2_finish_large_file`/`b2_cancel_large_file`).
+Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), files-server-side-copy (`copy_part` primitive), large-multipart (part-upload path and `b2_start_large_file`/`b2_finish_large_file`/`b2_cancel_large_file`).
 
 ## Files that change
 
@@ -21,7 +19,7 @@ Wave: Deferred (after Wave 2). Depends on: foundation (Wave 0), files-server-sid
 - `tests/large_compose_mixed.rs` (new): offline tests against `MockTransport`, including a compile-fail doc test for R8.
 - `tests/fixtures/v4/`: start/copy-part/upload-part/finish/cancel bodies and responses.
 - `.changes/unreleased/`: changie fragment.
-- `../rust-sdk-demo/src/capabilities/large_compose_mixed.rs`: stub for capability `large.compose_mixed`; remains PENDING while deferred.
+- `../rust-sdk-demo/src/capabilities/large_compose_mixed.rs`: fill the capability with simulator conformance checks.
 
 ## Order of work
 
@@ -33,21 +31,22 @@ Wave: Deferred (after Wave 2). Depends on: foundation (Wave 0), files-server-sid
 6. No SSE-C parameter anywhere on the `compose` surface, with a compile-fail doc test (R8).
 7. Cancellation: on error, caller cancel, drop or panic call `b2_cancel_large_file` on a fresh 30-second context; return both errors when cleanup also fails (R9).
 8. Sequential processing assertion, one in-flight part at a time (R10).
-9. Add the changie fragment; fill the demo stub; run the green condition below (only when a later run un-defers this plan).
+9. Add the changie fragment; fill the demo stub; run the green condition below.
 
 ## Risks
 
 - Spec area 1: orphaned unfinished large files accrue storage cost; the cancel path must run on cancellation and on panic (R9).
-- Spec area 2: the copy primitive and upload-part path must keep stable interfaces because this build is deferred (R5, R6).
+- Spec area 2: the copy primitive and upload-part path must keep stable interfaces across simulator and SDK implementations (R5, R6).
 
 ## Done — green condition (ALL hold before the next feature)
-
-Applies only when a later run un-defers this plan; the autonomous run skips it.
 
 - `make verify` green; paste output.
 - These tests pass and each FAILS when reverted: `compose_part_count_bounds`, `compose_part_size_bounds`, `compose_nonfinal_whole_copy_rejected`, `compose_final_unknown_copy_allowed`, `compose_total_bound_checked_overflow`, `compose_calls_in_expected_order`, `copy_part_request_body_and_overlap`, `copy_part_inconsistent_response_fails`, `upload_part_renews_url_on_failure`, `upload_part_short_source_fails`, `finish_sha1_array_ordered`, `finish_timeout_reconciles`, `compose_has_no_sse_c_option`, `compose_cancels_on_error`, `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure`, `compose_cancels_on_drop`, `compose_parts_processed_sequentially`.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/large_compose_mixed.rs` filled; `cargo run` (simulator) reports `large-compose-mixed` PASS (not PENDING).
+
+
+## If the green condition fails
 
 If not green after 3 attempts: file issue "large-compose-mixed: <blocker>", mark the stub Skipped with the link, continue.
 
@@ -63,6 +62,4 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `large-compose-mixed` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing offline unit tests remain required alongside this simulator-backed demo.

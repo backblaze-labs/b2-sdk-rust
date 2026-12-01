@@ -30,6 +30,9 @@ Also depends on: bucket-crud (Wave 1) for bucket IDs and the executor path.
 6. `update_rules(bucket_id, f)`: serialize per bucket ID within one process (second read sees first write); distinct buckets do not block each other (R7, R8).
 7. Fill the demo stub (simulator lacks these endpoints, so the stub must use the mock transport or scripted responses; confirm how `client-simulator` handles this and note it), add the changie fragment, run `make verify`.
 
+- **Simulator endpoint work:** Implement GET `b2_get_bucket_notification_rules` and POST `b2_set_bucket_notification_rules`, keyed by bucket. Return the stored rule list in the documented response shape; set replaces the whole set, and an empty array clears it. Validate bucket, rule structure and duplicates before mutation; preserve supported target fields and readable suspension state without logging secrets.
+- Add failing tests for empty/read/set/replace/clear, bucket isolation, malformed and duplicate rules, no partial mutation, and concurrent updates; enable simulator demo checks with synthetic HTTPS target data. Sources: [get rules](https://www.backblaze.com/apidocs/b2-get-bucket-notification-rules), [set rules](https://www.backblaze.com/apidocs/b2-set-bucket-notification-rules), and R1–R9.
+
 ## Risks
 - Spec concern 1: replace-all with a stale read deletes other rules; the in-process lock only partly mitigates, documented.
 - Spec concern 2: holding an async mutex across network awaits can stall callers; the caller's deadline bounds it. Hold no lock beyond the per-bucket one.
@@ -41,16 +44,10 @@ Also depends on: bucket-crud (Wave 1) for bucket IDs and the executor path.
 - These tests pass and each FAILS when reverted: `notifications_r1_get_query_and_parse_suspended`, `notifications_r2_set_body_and_returned_rules`, `notifications_r3_empty_clears_with_empty_array`, `notifications_r4_serialization_shape`, `notifications_r5_invalid_names_rejected_no_calls`, `notifications_r6_secret_never_formatted_canary`, `notifications_r7_concurrent_update_rules_serialized`, `notifications_r8_different_buckets_do_not_block`, `notifications_r9_unknown_target_and_event_type`.
 - A `.changes/unreleased` changie fragment is added.
 - The demo stub ../rust-sdk-demo/src/capabilities/bucket_notification_rules.rs is filled and `cargo run` (simulator) reports `bucket-notification-rules` as PASS (not PENDING).
+
+## If the green condition fails
+
 If not green after 3 attempts: file an issue "bucket-notification-rules: <blocker>", mark the demo stub Skipped with the issue link, continue.
-
-## Simulator support (overrides the demo clause above)
-
-The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
-(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
-capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
-verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
-`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
-**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
 
 ## Conformance subchecks (Rust demo), TDD
 
@@ -64,9 +61,7 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `bucket-notification-rules` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing `MockTransport` unit tests remain required alongside this simulator-backed demo.
 
 
 ## Public API, GET execution, and locking
@@ -87,5 +82,4 @@ Add an authorized GET-with-query path to `src/client.rs` that shares the API ret
 401 refresh gate. Tests must cover GET wire method and query, 401 refresh and 503 retry. Use
 `Secret<String>` for webhook secrets and custom header values, explicitly exposing them only in
 wire serialization. Assert a fixed 32-character secret and header values in outgoing JSON, plus
-redaction of canaries in diagnostics and errors. The simulator-unsupported clause overrides the
-earlier demo PASS wording. Fixture names above are planned new files.
+redaction of canaries in diagnostics and errors. Fixture names above are planned new files.
