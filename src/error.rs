@@ -52,6 +52,8 @@ pub enum ErrorKind {
     Serialization,
     /// A caller-supplied stream could not be read. Never retried (R8).
     StreamIo,
+    /// A non-replayable upload failed and its source cannot be retried.
+    NonReplayableUpload,
 }
 
 /// The heap-allocated body of an [`Error`]. Private: the public surface is the accessors.
@@ -129,6 +131,19 @@ impl Error {
     #[allow(dead_code)]
     pub(crate) fn stream_io(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::StreamIo, message)
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn non_replayable_upload(source: Error) -> Self {
+        let mut error = Self::new(
+            ErrorKind::NonReplayableUpload,
+            "non-replayable upload failed; source cannot be retried",
+        );
+        error.0.status = source.0.status;
+        error.0.code = source.0.code.clone();
+        error.0.request_id = source.0.request_id.clone();
+        error.0.retry_after_secs = source.0.retry_after_secs;
+        error.with_source(Box::new(source))
     }
 
     /// An API-level error at `status` with `message`, no parsed body code.
@@ -514,7 +529,8 @@ impl Error {
             | ErrorKind::ReplicationPartial
             | ErrorKind::ObjectLockUnreadable
             | ErrorKind::Serialization
-            | ErrorKind::StreamIo => false,
+            | ErrorKind::StreamIo
+            | ErrorKind::NonReplayableUpload => false,
         }
     }
 
@@ -599,6 +615,9 @@ impl fmt::Display for Error {
             ErrorKind::SessionStore => write!(f, "session store error: {}", self.0.message),
             ErrorKind::Serialization => write!(f, "serialization error: {}", self.0.message),
             ErrorKind::StreamIo => write!(f, "stream I/O error: {}", self.0.message),
+            ErrorKind::NonReplayableUpload => {
+                write!(f, "non-replayable upload error: {}", self.0.message)
+            }
         }
     }
 }

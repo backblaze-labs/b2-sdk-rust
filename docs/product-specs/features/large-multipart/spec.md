@@ -47,7 +47,7 @@ blazer is silent or differs: default part size from authorize (blazer fixes 1e8)
 
 ## Requirements
 
-- **R1.** `large().upload(...)` MUST call `b2_start_large_file` with bucket id, name, content type and
+- **R1.** `files().upload(bucket, name, body, options)` MUST call `b2_start_large_file` with bucket id, name, content type and
   file info (raw JSON strings; percent-encoding applies to upload headers and URLs, not JSON bodies)
   and use the returned `fileId` for all
   later calls. — Verify: `large_start_sends_name_info_and_type` on the mock transport. See the
@@ -82,7 +82,7 @@ blazer is silent or differs: default part size from authorize (blazer fixes 1e8)
   blazer silent). — Verify:
   `large_finish_timeout_reconciles_via_get_file_info`.
 - **R10.** On an unrecoverable error or caller cancellation the SDK MUST call `b2_cancel_large_file`
-  best-effort and report the original error; the cancel failure MUST NOT mask it (default on; blazer makes it opt-in). — Verify:
+  best-effort and report the original error; the cancel failure MUST NOT mask it (default on; blazer makes it opt-in). Drop cancellation uses the runtime captured at start and requires that Tokio runtime to remain running. — Verify:
   `large_failure_cancels_upload` and `large_cancel_failure_does_not_mask_error`.
 
 ## Design
@@ -95,8 +95,7 @@ indexed by part number feeds the ordered finish call.
 
 This capability runs parts sequentially behind the same `upload_part` function that
 `large-concurrent-parts` drives under a semaphore, so correctness is defined once. The job uses a drop
-guard that spawns a best-effort cancel if the future is dropped before finish. Code lives in
-`src/large/`.
+guard that spawns a best-effort cancel if the future is dropped before finish. Code lives in `src/files/large_upload.rs` behind the existing `FilesClient::upload` entry point.
 
 ## How each constraint in the intent is met
 

@@ -104,7 +104,9 @@ impl FilesClient {
         mut options: UploadOptions,
         length: u64,
     ) -> Result<UploadResult, Error> {
-        let part_size = self.client.recommended_part_size();
+        let part_size = options
+            .part_size
+            .unwrap_or_else(|| self.client.recommended_part_size());
         let part_size_bytes = checked_part_size(part_size, usize::MAX as u64)?;
         validate_large_layout(length, part_size)?;
         if options
@@ -348,7 +350,12 @@ impl FilesClient {
             None if body.replayable() => Some(hash_source(body, None).await?),
             None => None,
         };
-        let part_size = checked_part_size(self.client.recommended_part_size(), usize::MAX as u64)?;
+        let part_size = checked_part_size(
+            options
+                .part_size
+                .unwrap_or_else(|| self.client.recommended_part_size()),
+            usize::MAX as u64,
+        )?;
         let mut stream = body
             .open()
             .await
@@ -412,6 +419,7 @@ impl FilesClient {
             let mut whole_hash = Sha1::new();
             let mut total = 0u64;
             let mut current = first;
+            let mut current_ends_stream = false;
             loop {
                 if hashes.len() >= 10_000 {
                     return Err(Error::invalid_config("unknown stream exceeds 10,000 parts"));
@@ -433,11 +441,15 @@ impl FilesClient {
                 )
                 .await?;
                 hashes.push(digest);
+                if current_ends_stream {
+                    break;
+                }
                 let (next, eof) = read_slab(&mut stream, &mut remainder, part_size).await?;
                 if next.is_empty() && eof {
                     break;
                 }
                 current = next;
+                current_ends_stream = eof;
             }
             if expected_digest
                 .is_some_and(|expected| Sha1Digest(whole_hash.finalize().into()) != expected)

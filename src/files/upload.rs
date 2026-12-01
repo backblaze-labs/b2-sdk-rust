@@ -166,7 +166,7 @@ fn checked_stream(
     checksum_mismatch: Arc<std::sync::atomic::AtomicBool>,
     expected_checksum: Option<crate::types::Sha1Digest>,
 ) -> RequestBody {
-    let state = (stream, Sha1::new(), 0u64, false);
+    let state = (stream, Sha1::new(), 0u64, length == 0 && !append_hash);
     Box::pin(futures_util::stream::unfold(
         state,
         move |(mut stream, mut hash, count, done)| {
@@ -214,7 +214,10 @@ fn checked_stream(
                             }
                             completed.store(true, std::sync::atomic::Ordering::Release);
                         }
-                        Some((Ok(chunk), (stream, hash, next, false)))
+                        Some((
+                            Ok(chunk),
+                            (stream, hash, next, !append_hash && next == length),
+                        ))
                     }
                     Some(Err(error)) => {
                         let forwarded = std::io::Error::new(error.kind(), error.to_string());
@@ -267,6 +270,7 @@ pub struct UploadOptions {
     pub(super) file_retention: Option<crate::files::retention::FileRetention>,
     pub(super) legal_hold: Option<crate::types::LegalHold>,
     pub(super) whole_file_sha1: Option<crate::types::Sha1Digest>,
+    pub(super) part_size: Option<u64>,
 }
 impl Default for UploadOptions {
     fn default() -> Self {
@@ -277,6 +281,7 @@ impl Default for UploadOptions {
             file_retention: None,
             legal_hold: None,
             whole_file_sha1: None,
+            part_size: None,
         }
     }
 }
@@ -297,6 +302,15 @@ impl UploadOptions {
     /// Encrypt this version with a customer-managed SSE-C key.
     pub fn customer_key(mut self, key: crate::encryption::SseCustomerKey) -> Self {
         self.customer_key = Some(key);
+        self
+    }
+    /// Set the multipart part size and single-request threshold, in bytes.
+    ///
+    /// The allowed range is 5,000,000 through 5,000,000,000 bytes inclusive.
+    /// Invalid values are rejected before making an upload request. If unset, the
+    /// account's recommended part size is used.
+    pub fn part_size(mut self, bytes: u64) -> Self {
+        self.part_size = Some(bytes);
         self
     }
     /// Supply a whole-file SHA-1 to verify and record for multipart uploads.
@@ -417,6 +431,33 @@ impl FilesClient {
         body: B,
         options: UploadOptions,
     ) -> Result<UploadResult, Error> {
+        let replayable = body.replayable();
+        self.upload_inner(bucket, name, body, options)
+            .await
+            .map_err(|error| {
+                if !replayable && error.is_retryable() {
+                    Error::non_replayable_upload(error)
+                } else {
+                    error
+                }
+            })
+    }
+
+    async fn upload_inner<B: UploadBody>(
+        &self,
+        bucket: &BucketId,
+        name: &str,
+        body: B,
+        options: UploadOptions,
+    ) -> Result<UploadResult, Error> {
+        let part_size = options
+            .part_size
+            .unwrap_or_else(|| self.client.recommended_part_size());
+        if !(5_000_000..=5_000_000_000).contains(&part_size) {
+            return Err(Error::invalid_config(
+                "part size must be between 5 MB and 5 GB",
+            ));
+        }
         if options
             .file_info
             .iter()
@@ -440,7 +481,7 @@ impl FilesClient {
         let Some(length) = body.len() else {
             return self.upload_unknown(bucket, name, &body, options).await;
         };
-        if length > self.client.recommended_part_size() {
+        if length > part_size {
             return self
                 .upload_large(bucket, name, &body, options, length)
                 .await;

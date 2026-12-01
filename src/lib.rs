@@ -35,6 +35,8 @@ pub use client::{
     Client, ClientOptions, PersistenceOperation, PersistenceWarning, PersistenceWarnings,
 };
 pub use error::{Error, ErrorKind};
+#[cfg(feature = "unstable-data-plane")]
+pub use files::upload::{UploadBody, UploadFile, UploadOptions, UploadResult, UploadVerification};
 pub use secret::Secret;
 pub use types::CoreError;
 #[cfg(feature = "unstable-data-plane")]

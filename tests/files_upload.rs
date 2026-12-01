@@ -728,15 +728,19 @@ async fn upload_non_replayable_fails_once_even_on_retryable_status() {
         .await
         .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
-    assert_eq!(
-        client
-            .files()
-            .upload(&bucket, "file", SinglePass, UploadOptions::default())
-            .await
-            .unwrap_err()
-            .status(),
-        Some(503)
-    );
+    let error = client
+        .files()
+        .upload(&bucket, "file", SinglePass, UploadOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::NonReplayableUpload);
+    assert_eq!(error.status(), Some(503));
+    assert!(!error.is_retryable());
+    let source = std::error::Error::source(&error)
+        .and_then(|cause| cause.downcast_ref::<b2_sdk::Error>())
+        .expect("original failure retained");
+    assert_eq!(source.status(), Some(503));
+    assert!(source.is_retryable());
     assert_eq!(*mock.upload_attempts.lock().unwrap(), 1);
     assert_eq!(mock.api.lock().unwrap().len(), 1);
 }
@@ -2547,19 +2551,40 @@ fn dropping_multipart_future_outside_runtime_cancels_started_upload() {
     struct StalledPart {
         inner: SmallPartSimulator,
         started: Arc<tokio::sync::Notify>,
+        parts: std::sync::atomic::AtomicUsize,
+        started_id: Arc<Mutex<Option<String>>>,
+        cancelled: Arc<Mutex<Vec<String>>>,
     }
     impl HttpTransport for StalledPart {
         fn execute(
             &self,
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
-            self.inner.execute(request)
+            let is_start = request.uri().path().ends_with("b2_start_large_file");
+            if request.uri().path().ends_with("b2_cancel_large_file") {
+                let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
+                self.cancelled
+                    .lock()
+                    .unwrap()
+                    .push(body["fileId"].as_str().unwrap().to_owned());
+            }
+            Box::pin(async move {
+                let response = self.inner.execute(request).await?;
+                if is_start {
+                    let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+                    *self.started_id.lock().unwrap() =
+                        Some(body["fileId"].as_str().unwrap().to_owned());
+                }
+                Ok(response)
+            })
         }
         fn execute_upload(
             &self,
             request: Request<RequestBody>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
-            if request.uri().path().starts_with("/upload/part/") {
+            if request.uri().path().starts_with("/upload/part/")
+                && self.parts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+            {
                 self.started.notify_one();
                 Box::pin(std::future::pending())
             } else {
@@ -2575,6 +2600,8 @@ fn dropping_multipart_future_outside_runtime_cancels_started_upload() {
     let sim = b2_sdk::transport::Simulator::new();
     let bucket = sim.seed("outside-runtime-drop");
     let started = Arc::new(tokio::sync::Notify::new());
+    let started_id = Arc::new(Mutex::new(None));
+    let cancelled = Arc::new(Mutex::new(Vec::new()));
     let client = runtime
         .block_on(Client::new(
             "id",
@@ -2583,6 +2610,9 @@ fn dropping_multipart_future_outside_runtime_cancels_started_upload() {
                 .transport(Arc::new(StalledPart {
                     inner: SmallPartSimulator(sim.clone()),
                     started: started.clone(),
+                    parts: std::sync::atomic::AtomicUsize::new(0),
+                    started_id: started_id.clone(),
+                    cancelled: cancelled.clone(),
                 }))
                 .api_base("http://b2sim.invalid")
                 .danger_accept_any_host(),
@@ -2606,6 +2636,7 @@ fn dropping_multipart_future_outside_runtime_cancels_started_upload() {
         }
     });
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&1));
     drop(upload);
     runtime.block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -2616,6 +2647,10 @@ fn dropping_multipart_future_outside_runtime_cancels_started_upload() {
         .await
         .expect("dropping the future outside the runtime must schedule cancellation");
     });
+    assert_eq!(
+        *cancelled.lock().unwrap(),
+        vec![started_id.lock().unwrap().clone().unwrap()]
+    );
 }
 
 #[tokio::test]
@@ -2747,4 +2782,458 @@ async fn missing_upload_streaming_support_fails_without_retry() {
         .unwrap_err();
     assert!(!error.is_retryable());
     assert_eq!(mock.0.api.lock().unwrap().len(), 1);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn multipart_part_size_rejects_out_of_range_before_requests() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("part-size-bounds");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    for size in [0, 4_999_999, 5_000_000_001] {
+        let before = sim.calls();
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "invalid",
+                Bytes::new(),
+                UploadOptions::default().part_size(size),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            b2_sdk::ErrorKind::InvalidConfig,
+            "size {size}"
+        );
+        assert_eq!(sim.calls(), before, "size {size} must fail before requests");
+    }
+    for size in [5_000_000, 5_000_000_000] {
+        client
+            .files()
+            .upload(
+                &bucket,
+                "valid",
+                Bytes::new(),
+                UploadOptions::default().part_size(size),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn configured_part_size_controls_threshold_and_parts() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("configured-part-size");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let options = UploadOptions::default().part_size(5_000_000);
+    client
+        .files()
+        .upload(
+            &bucket,
+            "threshold",
+            Bytes::from(vec![1; 5_000_000]),
+            options.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sim.calls().get("b2_upload_file"), Some(&1));
+    client
+        .files()
+        .upload(&bucket, "larger", Bytes::from(vec![1; 5_000_001]), options)
+        .await
+        .unwrap();
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&2));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn multipart_part_headers_and_finish_hashes_match_ordered_bytes() {
+    #[derive(Debug)]
+    struct Inspect {
+        inner: SmallPartSimulator,
+        parts: Mutex<Vec<(String, String, String)>>,
+        finishes: Mutex<Vec<serde_json::Value>>,
+    }
+    impl HttpTransport for Inspect {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            if request.uri().path().ends_with("b2_finish_large_file") {
+                self.finishes
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_slice(request.body()).unwrap());
+            }
+            self.inner.execute(request)
+        }
+        fn execute_upload(
+            &self,
+            request: Request<RequestBody>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let h = request.headers();
+            self.parts.lock().unwrap().push((
+                h["x-bz-part-number"].to_str().unwrap().to_owned(),
+                h["content-length"].to_str().unwrap().to_owned(),
+                h["x-bz-content-sha1"].to_str().unwrap().to_owned(),
+            ));
+            self.inner.execute_upload(request)
+        }
+    }
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("parts-wire");
+    let capture = Arc::new(Inspect {
+        inner: SmallPartSimulator(sim),
+        parts: Mutex::new(Vec::new()),
+        finishes: Mutex::new(Vec::new()),
+    });
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(capture.clone())
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let mut data = vec![1; 5_000_000];
+    data.push(2);
+    client
+        .files()
+        .upload(
+            &bucket,
+            "parts",
+            Bytes::from(data),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let first = "3156039fd71e182ec1edcddda5c0071339cc4d5e";
+    let second = "c4ea21bb365bbeeaf5f2c654883e56d11e43c44e";
+    assert_eq!(
+        *capture.parts.lock().unwrap(),
+        vec![
+            ("1".into(), "5000000".into(), first.into()),
+            ("2".into(), "1".into(), second.into())
+        ]
+    );
+    assert_eq!(
+        capture.finishes.lock().unwrap()[0]["partSha1Array"],
+        serde_json::json!([first, second])
+    );
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_part_sha1_mismatch_is_not_retried() {
+    let sim = b2_sdk::transport::Simulator::new().with_failures(vec![
+        b2_sdk::transport::ScriptedFailure::new(
+            "b2_upload_part",
+            1,
+            400,
+            "bad_request",
+            "Sha1 did not match data received",
+        ),
+    ]);
+    let bucket = sim.seed("part-sha-failure");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "bad-part",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&1));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_cancel_failure_preserves_original_part_error() {
+    let mut failures = vec![b2_sdk::transport::ScriptedFailure::new(
+        "b2_upload_part",
+        1,
+        403,
+        "access_denied",
+        "part rejected",
+    )];
+    for n in 1..=5 {
+        failures.push(b2_sdk::transport::ScriptedFailure::new(
+            "b2_cancel_large_file",
+            n,
+            503,
+            "service_unavailable",
+            "cancel unavailable",
+        ));
+    }
+    let sim = b2_sdk::transport::Simulator::new().with_failures(failures);
+    let bucket = sim.seed("cancel-error");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "failed",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(403));
+    assert_eq!(error.b2_code(), Some("access_denied"));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+    assert!(
+        sim.calls()
+            .get("b2_cancel_large_file")
+            .copied()
+            .unwrap_or(0)
+            >= 1
+    );
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_lost_response_reconciles_finalized_version() {
+    #[derive(Debug)]
+    struct LostFinish {
+        inner: SmallPartSimulator,
+        finishes: std::sync::atomic::AtomicUsize,
+    }
+    impl HttpTransport for LostFinish {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let lose = request.uri().path().ends_with("b2_finish_large_file")
+                && self
+                    .finishes
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    == 0;
+            Box::pin(async move {
+                let response = self.inner.execute(request).await?;
+                if lose {
+                    Err(TransportError::outcome_unknown(
+                        "response lost after finish",
+                    ))
+                } else {
+                    Ok(response)
+                }
+            })
+        }
+        fn execute_upload(
+            &self,
+            request: Request<RequestBody>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            self.inner.execute_upload(request)
+        }
+    }
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("finish-reconcile");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(LostFinish {
+                inner: SmallPartSimulator(sim.clone()),
+                finishes: std::sync::atomic::AtomicUsize::new(0),
+            }))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.file_name, "finished");
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+struct UnfusedSource {
+    large: bool,
+}
+#[cfg(feature = "simulator")]
+impl b2_sdk::files::upload::UploadBody for UnfusedSource {
+    fn len(&self) -> Option<u64> {
+        if self.large { None } else { Some(3) }
+    }
+    fn replayable(&self) -> bool {
+        false
+    }
+    fn checksum(&self) -> Option<b2_sdk::types::Sha1Digest> {
+        if self.large {
+            None
+        } else {
+            Some(
+                b2_sdk::types::Sha1Digest::from_hex("a9993e364706816aba3e25717850c26c9cd0d89d")
+                    .unwrap(),
+            )
+        }
+    }
+    fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+        let large = self.large;
+        Box::pin(async move {
+            let stream = futures_util::stream::unfold(0, move |state| async move {
+                match (large, state) {
+                    (false, 0) => Some((Ok(Bytes::from_static(b"abc")), 1)),
+                    (true, 0) => Some((Ok(Bytes::from(vec![1; 5_000_000])), 1)),
+                    (true, 1) => Some((Ok(Bytes::from_static(b"x")), 2)),
+                    _ => None,
+                }
+            });
+            Ok(Box::pin(stream) as RequestBody)
+        })
+    }
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn unknown_unfused_stream_is_not_polled_after_eof() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("unfused-large");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "large",
+            UnfusedSource { large: true },
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&2));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn known_checksum_unfused_stream_is_not_polled_after_eof() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("unfused-small");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "small",
+            UnfusedSource { large: false },
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 3);
+    assert_eq!(sim.calls().get("b2_upload_file"), Some(&1));
+}
+
+#[test]
+fn upload_types_are_available_at_the_crate_root() {
+    use b2_sdk::{UploadBody, UploadFile, UploadOptions, UploadResult, UploadVerification};
+    fn accepts_body<T: UploadBody>() {}
+    accepts_body::<Bytes>();
+    let _ = std::any::type_name::<UploadFile>();
+    let _ = std::any::type_name::<UploadOptions>();
+    let _ = std::any::type_name::<UploadResult>();
+    assert_eq!(UploadVerification::Verified, UploadVerification::Verified);
+}
+
+#[tokio::test]
+async fn nonreplayable_error_preserves_retry_after_metadata() {
+    let mock = Arc::new(UploadMock::default());
+    mock.responses
+        .lock()
+        .unwrap()
+        .push_back((429, "slow down".into(), Some("3".into())));
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    let error = client
+        .files()
+        .upload(&bucket, "file", SinglePass, UploadOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::NonReplayableUpload);
+    assert_eq!(error.status(), Some(429));
+    assert_eq!(error.retry_after(), Some(std::time::Duration::from_secs(3)));
+    assert!(!error.is_retryable());
+    assert_eq!(*mock.upload_attempts.lock().unwrap(), 1);
 }
