@@ -8,15 +8,19 @@ owner: team:applied-ai
 implements: docs/product-specs/features/files-download-by-id/spec.md
 ---
 
-# Plan: Download a file version by file ID (from intent.md and spec.md)
+# Plan: Download a file version by file ID
+
+Source: [intent](../../../product-specs/features/files-download-by-id/intent.md) and [spec](../../../product-specs/features/files-download-by-id/spec.md).
 
 Wave: 2. Depends on: foundation (Wave 0), files-download-content (shared `DownloadReader` and `validate_range_reply`), the minimal `SseCustomerKey` foundation introduced by this feature and extended by enc-sse-c in Wave 3.
 
 ## Files that change
 
-- `src/files/download.rs`: add `download_by_id` as a second entry point into the existing `DownloadReader` path; add the SSE-C option and header application. No second validator.
+- `src/files/download.rs`: add `download_by_id` as a second entry point into the existing `DownloadReader` path; expose `DownloadOptions::sse_customer_key(SseCustomerKey)` and apply the key to by-name and by-ID requests. No second validator. Include a compiling encrypted-download rustdoc example and typed error handling guidance.
 - `src/files/mod.rs`: expose `files().download_by_id`.
-- `src/encryption.rs`: introduce `SseCustomerKey` as specified by enc-sse-c, including 32-byte validation, zeroization, redaction and sensitive header derivation; Wave 3 extends this same type.
+- `src/encryption.rs`: introduce publicly accessible `b2_sdk::encryption::SseCustomerKey` as specified by enc-sse-c, including 32-byte validation, zeroization, redaction and sensitive header derivation; Wave 3 extends this same type.
+- `Cargo.toml`: add secrecy 0.10.3 and zeroize 1.9.2 for key ownership/zeroization, md-5 0.11.0 for the protocol checksum, and base64 0.23.1 for wire encoding.
+- `src/error.rs`, `src/transport/host.rs` and a shared redaction helper: sanitize by-ID and resume failures; use a fixed status message for non-JSON bodies and remove the file ID, URL, key and fingerprint from diagnostics while preserving status and B2 code.
 - `src/client.rs`: thread the optional sensitive header set through `download_response` and `download_with_retry` and retain it in the reader for every refresh and resume.
 - `tests/files_download_by_id.rs` (new): offline tests against `MockTransport`.
 - `tests/fixtures/v4/`: by-ID 200/206, 404, 401 `expired_auth_token`, SSE-C 400 missing key and 403 `access_denied` wrong key.
@@ -31,7 +35,7 @@ Wave: 2. Depends on: foundation (Wave 0), files-download-content (shared `Downlo
 4. SSE-C option: add the three customer-key headers on every request of the read, including ranged and resumed requests; the resumed request reuses the same ID and key (R4).
 5. Reject keys that are not 32 bytes at the `SseCustomerKey` constructor (R5).
 6. Missing/wrong customer key: preserve the status and `b2_code`, expose no response bytes, and append the fixed hint only when no key was supplied. Test 400 and documented 403 `access_denied` for a wrong key without retry (R6).
-7. Redaction: key, key MD5, file ID and full URL absent from `Debug`, `Display`, errors and tracing; mark the headers sensitive (R7).
+7. Redaction: key, key MD5, file ID and full URL absent from `Debug`, `Display`, errors and tracing; mark the headers sensitive. Test JSON messages that echo IDs, non-JSON bodies, invalid URLs and resume failures (R7).
 8. 404 as `ErrorKind::Api` with `status() == 404`; single coalesced 401 refresh (R8).
 9. Pinned-version test: two reads of the same ID after the name's visible version changes return the pinned bytes (R9).
 10. Add the changie fragment; fill the demo stub; run the green condition below.
