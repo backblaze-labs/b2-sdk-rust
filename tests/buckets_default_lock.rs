@@ -459,3 +459,41 @@ async fn object_lock_enable_honors_caller_revision() {
     };
     assert!(!lock.is_file_lock_enabled);
 }
+
+#[test]
+fn bucket_update_documents_implicit_reads_and_revision_pinning() {
+    let source = include_str!("../src/buckets/mod.rs");
+    let field_docs = source
+        .split("pub struct BucketUpdate")
+        .nth(1)
+        .unwrap()
+        .split("pub file_lock_enabled")
+        .next()
+        .unwrap();
+    for required in ["listBuckets", "readBucketRetentions", "ifRevisionIs"] {
+        assert!(
+            field_docs.contains(required),
+            "file_lock_enabled docs omit {required}"
+        );
+    }
+    let spec = include_str!("../docs/product-specs/features/bucket-crud/spec.md");
+    assert!(spec.contains("read-modify-write paths can pin the observed revision"));
+    let method_docs = source
+        .split("/// Updates a bucket")
+        .nth(1)
+        .unwrap()
+        .split("pub async fn update")
+        .next()
+        .unwrap();
+    for required in [
+        "listBuckets",
+        "readBucketRetentions",
+        "readBucketReplications",
+        "ifRevisionIs",
+    ] {
+        assert!(
+            method_docs.contains(required),
+            "update docs omit {required}"
+        );
+    }
+}

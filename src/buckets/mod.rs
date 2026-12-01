@@ -94,6 +94,9 @@ pub struct BucketUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replication_configuration: Option<Value>,
     /// Request Object Lock enablement; false is omitted and cannot disable Object Lock.
+    /// Enabling reads the bucket first and requires `listBuckets` and `readBucketRetentions`.
+    /// If `ifRevisionIs` was not supplied, the SDK pins the observed revision, so a concurrent
+    /// update can cause a conflict instead of last-writer-wins.
     #[cfg(feature = "unstable-data-plane")]
     #[serde(skip_serializing_if = "file_lock_not_enabled")]
     pub file_lock_enabled: Option<bool>,
@@ -314,9 +317,14 @@ impl BucketsClient {
             })
     }
 
-    /// Updates a bucket, sending only the fields set in `update`. Last-writer-wins unless
-    /// `update.if_revision_is` is set, in which case a stale revision fails with
-    /// [`Error::is_conflict`] and is not retried.
+    /// Updates a bucket, sending only the fields set in `update`.
+    ///
+    /// Enabling Object Lock reads the bucket first, requiring `listBuckets` and
+    /// `readBucketRetentions`. A partial replication update also reads it first, requiring
+    /// `listBuckets` and `readBucketReplications`. If the caller did not set `ifRevisionIs`,
+    /// these read-modify-write paths pin the observed revision to avoid overwriting concurrent
+    /// changes. A stale revision fails with [`Error::is_conflict`] and is not retried. Other
+    /// updates use last-writer-wins unless the caller supplies a revision.
     pub async fn update(
         &self,
         bucket_id: &BucketId,
