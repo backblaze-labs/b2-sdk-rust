@@ -1,5 +1,7 @@
 //! Bucket replication configuration. Key IDs are supplied by the caller and not validated by
 //! the SDK. A partial update uses an optimistic revision to avoid losing concurrent changes.
+//! [B2 documentation](https://help.backblaze.com/hc/en-us/articles/13721894992155-Cloud-Replication-FAQ)
+//! describes the current limit of two replication rules per bucket.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

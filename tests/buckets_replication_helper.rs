@@ -45,6 +45,7 @@ impl HttpTransport for Capture {
                 return Box::pin(async {
                     Ok(Response::builder()
                         .status(403)
+                        .header("x-bz-request-id", "synthetic-request-id")
                         .body(Bytes::from_static(
                             br#"{"code":"access_denied","message":"denied"}"#,
                         ))
@@ -422,6 +423,20 @@ async fn bucket_replication_helper_r5_source_failure_partial_state_and_retry() {
     .await
     .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::ReplicationPartial);
+    let cause = std::error::Error::source(&error)
+        .expect("source update error preserved")
+        .downcast_ref::<b2_sdk::Error>()
+        .unwrap();
+    assert_eq!(
+        (cause.status(), cause.b2_code(), cause.request_id()),
+        (
+            Some(403),
+            Some("access_denied"),
+            Some("synthetic-request-id")
+        )
+    );
+    assert!(!cause.is_retryable());
+
     assert!(
         error
             .to_string()
@@ -736,5 +751,16 @@ async fn replication_helper_accepts_different_client_contexts() {
             .unwrap()
             .iter()
             .any(|(p, v)| p.ends_with("b2_update_bucket") && v["bucketId"] == destination.as_str())
+    );
+}
+
+#[test]
+fn replication_limits_document_their_sources() {
+    let helper = include_str!("../src/buckets/replication_helper.rs");
+    let config = include_str!("../src/buckets/replication.rs");
+    assert!(helper.contains("github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/replication.go"));
+    assert!(
+        config
+            .contains("help.backblaze.com/hc/en-us/articles/13721894992155-Cloud-Replication-FAQ")
     );
 }

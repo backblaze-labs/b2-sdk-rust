@@ -1,6 +1,6 @@
 //! Replication setup across two buckets. This does not provision keys or verify their permissions.
-//! Writes are non-atomic: the destination is updated first. On partial failure, retry with the same
-//! key IDs and options; never assume the first write was rolled back.
+//! Writes are non-atomic: the destination is updated first. On partial failure, inspect the source
+//! error before retrying with the same key IDs and options; never assume the first write was rolled back.
 //!
 //! Source replication keys need `readFiles`, `readFileLegalHolds`, and `readFileRetentions`;
 //! destination keys need `writeFiles`, `writeFileLegalHolds`, `writeFileRetentions`, and
@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 pub struct ReplicationOptions {
     /// Optional explicit rule name.
     pub name: Option<String>,
-    /// Optional priority, from 1 through 2,147,483,647.
+    /// Optional priority, from 1 through 2,147,483,647, matching the [blazer helper](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/replication.go).
     pub priority: Option<u32>,
     /// File prefix; an empty string matches all files.
     pub file_name_prefix: String,
@@ -217,8 +217,8 @@ pub async fn setup_replication(
             if destination_changed {
                 return Err(Error::new(
                     ErrorKind::ReplicationPartial,
-                    "destination mapping was updated; retry with the same key IDs and options",
-                ));
+                    "destination mapping was updated; inspect the source error before retry with the same key IDs and options",
+                ).with_source(Box::new(error)));
             }
             return Err(error);
         }
