@@ -13,6 +13,10 @@ pub mod cors;
 #[cfg(feature = "unstable-data-plane")]
 pub mod replication;
 
+/// Merge-safe replication setup helpers (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod replication_helper;
+
 /// Typed lifecycle rules (preview).
 #[cfg(feature = "unstable-data-plane")]
 pub mod lifecycle;
