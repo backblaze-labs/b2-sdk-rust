@@ -86,7 +86,10 @@ async fn download_by_id_returns_stream_and_metadata() {
 
 #[test]
 fn file_id_constructor_rejects_empty() {
-    assert!(FileId::new("").is_err());
+    assert!(matches!(
+        FileId::new(""),
+        Err(b2_sdk::types::CoreError::InvalidConfig(_))
+    ));
 }
 
 #[tokio::test]
@@ -123,7 +126,8 @@ async fn sse_c_headers_sent_on_download() {
 fn sse_c_key_wrong_length_rejected() {
     use b2_sdk::encryption::SseCustomerKey;
     for length in [0, 31, 33] {
-        assert!(SseCustomerKey::try_from(vec![0x42; length].as_slice()).is_err());
+        let error = SseCustomerKey::try_from(vec![0x42; length].as_slice()).unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
     }
     assert!(SseCustomerKey::try_from(&[0x42u8; 32][..]).is_ok());
 }
@@ -1078,6 +1082,7 @@ async fn sse_c_wrong_key_403_is_not_retried() {
         (Some(403), Some("access_denied"))
     );
     assert!(!error.is_retryable());
+    assert!(!error.to_string().contains("supply the key"));
     assert_eq!(*mock.0.lock().unwrap(), 1);
 }
 

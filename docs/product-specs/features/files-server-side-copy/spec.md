@@ -70,8 +70,9 @@ identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in
   switch to `REPLACE` with the source content type (an empty source content type is an error) and the source
   info with `sse_c_key_id` swapped or removed (blazer `prepareCopySSECMetadata`, `copyInfoWithSSECKeyID`).
   When a source SSE-C key has an ID but no destination key is supplied, use the same source-info lookup and
-  REPLACE path to remove the stale ID; this follows b2sdk rather than blazer's early return. Match that key
-  case-insensitively; remove all differently cased source entries before inserting the new ID,
+  REPLACE path to remove the stale ID; this follows b2sdk rather than blazer's early return. Match the
+  `sse_c_key_id` metadata field name case-insensitively, but compare its opaque ID values exactly;
+  remove all differently cased source entries before inserting the new ID,
   and reject a conflicting caller-supplied ID on REPLACE, as the upload path does. —
   Verify: `copy_source_only_key_removes_id`, `copy_rekey_key_id_case_insensitive`, `copy_sse_c_source_and_rekey_bodies`, `copy_sse_c_wrong_key_length`,
   `copy_rekey_swaps_key_id_via_replace`, `copy_rekey_same_id_keeps_copy`,

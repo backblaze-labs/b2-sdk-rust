@@ -53,7 +53,9 @@ impl FromStr for CopyRange {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub enum CopyMetadata {
-    /// Retain the source's metadata.
+    /// Retain the source's metadata. With SSE-C re-keying, the SDK reads source metadata and
+    /// switches to replacement when the key ID changes; lookup errors or a missing source content
+    /// type can therefore fail the copy before the copy request.
     #[default]
     Copy,
     /// Replace the content type and the complete info map.

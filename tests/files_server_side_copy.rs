@@ -97,7 +97,10 @@ async fn copy_name_validation() {
             ErrorKind::InvalidConfig
         );
     }
-    assert!(BucketId::new("").is_err());
+    assert!(matches!(
+        BucketId::new(""),
+        Err(b2_sdk::types::CoreError::InvalidConfig(_))
+    ));
     assert!(mock.calls.lock().unwrap().is_empty());
     client
         .files()
@@ -293,7 +296,10 @@ async fn copy_rekey_swaps_key_id_case_insensitively() {
     ));
     let options = CopyOptions::default()
         .source_sse(key(), Some("old".into()))
-        .destination_sse(key(), Some("new".into()));
+        .destination_sse(
+            b2_sdk::encryption::SseCustomerKey::new([43; 32]),
+            Some("new".into()),
+        );
     client
         .files()
         .copy(&source(), &bucket(), "new-name", options)
@@ -307,17 +313,22 @@ async fn copy_rekey_swaps_key_id_case_insensitively() {
         body["fileInfo"],
         json!({"keep":"value","sse_c_key_id":"new"})
     );
-    for field in [
-        "sourceServerSideEncryption",
-        "destinationServerSideEncryption",
+    for (field, expected_key, expected_md5) in [
+        (
+            "sourceServerSideEncryption",
+            "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",
+            "SaaDheEjzuynJH8eW6AEpQ==",
+        ),
+        (
+            "destinationServerSideEncryption",
+            "KysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKys=",
+            "/e9H4wcrcTrQCZ/b8TKDqg==",
+        ),
     ] {
         assert_eq!(body[field]["mode"], "SSE-C");
         assert_eq!(body[field]["algorithm"], "AES256");
-        assert_eq!(
-            body[field]["customerKey"],
-            "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio="
-        );
-        assert_eq!(body[field]["customerKeyMd5"], "SaaDheEjzuynJH8eW6AEpQ==");
+        assert_eq!(body[field]["customerKey"], expected_key);
+        assert_eq!(body[field]["customerKeyMd5"], expected_md5);
     }
 }
 #[tokio::test]
@@ -811,7 +822,9 @@ fn copy_replace_metadata_is_constructible_from_an_external_crate() {
 async fn reqwest_lost_copy_response_is_not_replayed() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::time::{Duration, Instant};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let (done_tx, done_rx) = mpsc::channel::<()>();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
@@ -836,19 +849,22 @@ async fn reqwest_lost_copy_response_is_not_replayed() {
         let _ = copy.read(&mut input).unwrap();
         drop(copy); // Request reached the server; deliberately lose the response.
         listener.set_nonblocking(true).unwrap();
-        let end = Instant::now() + Duration::from_secs(2);
         let mut extra = 0;
-        while Instant::now() < end {
-            match listener.accept() {
-                Ok((socket, _)) => {
-                    extra += 1;
-                    drop(socket);
+        loop {
+            loop {
+                match listener.accept() {
+                    Ok((socket, _)) => {
+                        extra += 1;
+                        drop(socket);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("local listener failed: {error}"),
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(20))
-                }
-                Err(error) => panic!("local listener failed: {error}"),
             }
+            if done_rx.try_recv().is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
         extra
     });
@@ -867,15 +883,12 @@ async fn reqwest_lost_copy_response_is_not_replayed() {
             .files()
             .copy(&source(), &bucket(), "new", CopyOptions::default()),
     )
-    .await
-    .expect("copy must terminate");
-    let error = result.unwrap_err();
+    .await;
+    done_tx.send(()).unwrap();
+    let extra = server.join().unwrap();
+    let error = result.expect("copy must terminate").unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Timeout);
-    assert_eq!(
-        server.join().unwrap(),
-        0,
-        "copy was replayed after its response was lost"
-    );
+    assert_eq!(extra, 0, "copy was replayed after its response was lost");
 }
 
 #[tokio::test]
