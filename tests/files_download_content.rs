@@ -1266,9 +1266,12 @@ async fn resume_rejects_changed_total_before_yielding_bytes() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn resume_requires_partial_response_even_before_first_byte() {
+async fn resume_before_first_byte_accepts_whole_object_but_rejects_changed_total() {
     #[derive(Debug, Default)]
-    struct Broken(Mutex<usize>);
+    struct Broken {
+        calls: Mutex<Vec<(String, Option<String>)>>,
+        changed_total: bool,
+    }
     impl HttpTransport for Broken {
         fn execute(
             &self,
@@ -1282,12 +1285,18 @@ async fn resume_requires_partial_response_even_before_first_byte() {
         }
         fn execute_stream(
             &self,
-            _: Request<Bytes>,
+            req: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
-            let mut count = self.0.lock().unwrap();
-            *count += 1;
-            let body: b2_sdk::transport::ResponseBody = if *count == 1 {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push((
+                req.uri().path_and_query().unwrap().as_str().into(),
+                req.headers()
+                    .get("range")
+                    .map(|h| h.to_str().unwrap().into()),
+            ));
+            let first = calls.len() == 1;
+            let body: b2_sdk::transport::ResponseBody = if first {
                 Box::pin(futures_util::stream::iter(vec![Err(TransportError::new(
                     "dropped",
                 ))]))
@@ -1296,37 +1305,58 @@ async fn resume_requires_partial_response_even_before_first_byte() {
                     b"abc",
                 ))]))
             };
+            let length = if !first && self.changed_total {
+                "4"
+            } else {
+                "3"
+            };
             let response = Response::builder()
                 .status(200)
-                .header("content-length", "3")
+                .header("content-length", length)
                 .header("x-bz-file-id", "id")
                 .body(body)
                 .unwrap();
             Box::pin(async move { Ok(response) })
         }
     }
-    let client = Client::new(
-        "id",
-        "secret",
-        ClientOptions::new().transport(Arc::new(Broken::default())),
-    )
-    .await
-    .unwrap();
-    let mut reader = client
-        .files()
-        .download_content(
-            &BucketName::new("bucket").unwrap(),
-            "name",
-            DownloadOptions::default(),
-        )
-        .await
-        .unwrap();
-    let err = reader.next().await.unwrap().unwrap_err();
-    assert_eq!(err.kind(), b2_sdk::ErrorKind::StreamIo);
-    assert!(
-        std::error::Error::source(&err)
-            .unwrap()
-            .is::<b2_sdk::files::download::InvalidRangeResponse>()
-    );
-    assert!(reader.next().await.is_none());
+    for changed_total in [false, true] {
+        let mock = Arc::new(Broken {
+            calls: Mutex::new(Vec::new()),
+            changed_total,
+        });
+        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+            .await
+            .unwrap();
+        let mut reader = client
+            .files()
+            .download_content(
+                &BucketName::new("bucket").unwrap(),
+                "name",
+                DownloadOptions::default(),
+            )
+            .await
+            .unwrap();
+        if changed_total {
+            let err = reader.next().await.unwrap().unwrap_err();
+            assert_eq!(err.kind(), b2_sdk::ErrorKind::StreamIo);
+            assert!(
+                std::error::Error::source(&err)
+                    .unwrap()
+                    .is::<b2_sdk::files::download::InvalidRangeResponse>()
+            );
+        } else {
+            assert_eq!(
+                reader.next().await.unwrap().unwrap(),
+                Bytes::from_static(b"abc")
+            );
+        }
+        assert!(reader.next().await.is_none());
+        assert_eq!(
+            mock.calls.lock().unwrap()[1],
+            (
+                "/b2api/v4/b2_download_file_by_id?fileId=id".into(),
+                Some("bytes=0-".into())
+            )
+        );
+    }
 }

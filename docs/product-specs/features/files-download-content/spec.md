@@ -93,8 +93,10 @@ disagree, blazer is the parity target and the Core SDKs page wins on retry defau
 - **R8.** A mid-stream network failure or short body MUST be retried within the download try budget of
   `foundation/errors-retries` (20 tries per Core SDKs §9, counted for the whole operation) by re-issuing a
   ranged request from the next unread byte, addressed by the file ID from the first response's `X-Bz-File-Id`
-  (by-ID URL, never by name), with the same SSE-C options, passing the strict validation of R4 (a resumed
-  request is at offset > 0 so only 206 is accepted), without re-delivering bytes already yielded. If the first
+  (by-ID URL, never by name), with the same SSE-C options, passing the strict validation of R4. A resumed
+  request after bytes were delivered requires 206; at offset 0 a validated whole-object 200 is also allowed
+  because B2 may return 200 for `bytes=0-`. The response total must match the first response. No previously
+  yielded bytes may be delivered again. See https://www.backblaze.com/apidocs/b2-download-file-by-id. If the first
   response carried no file ID the failure MUST surface unretried. Blazer's equivalent re-fetches a whole
   buffered chunk (`b2/reader.go` `thread`, `maxShortReadAttempts` = first try plus 20); byte-level resume is a
   recommendation (blazer silent for a streaming reader). — Verify: `midstream_failure_resumes_at_offset`

@@ -214,23 +214,20 @@ impl DownloadReader {
                         "download resume failed",
                     ));
                 }
-                if response.status() != http::StatusCode::PARTIAL_CONTENT {
-                    return Err(range_error(start, "expected 206 for resumed download"));
-                }
-                validate_range_reply(response.status(), response.headers(), start, requested)?;
-                let resumed_total = response
-                    .headers()
-                    .get(http::header::CONTENT_RANGE)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.rsplit_once('/'))
-                    .and_then(|(_, value)| decimal(value));
-                if response.status() == http::StatusCode::PARTIAL_CONTENT
-                    && resumed_total != object_total
-                {
-                    return Err(range_error(
-                        start,
-                        "Content-Range total changed during download",
-                    ));
+                let resumed_length =
+                    validate_range_reply(response.status(), response.headers(), start, requested)?;
+                let resumed_total = if response.status() == http::StatusCode::OK {
+                    Some(resumed_length)
+                } else {
+                    response
+                        .headers()
+                        .get(http::header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.rsplit_once('/'))
+                        .and_then(|(_, value)| decimal(value))
+                };
+                if resumed_total != object_total {
+                    return Err(range_error(start, "object total changed during download"));
                 }
                 Ok(response)
             });
