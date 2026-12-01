@@ -12,17 +12,22 @@ pub mod buckets;
 pub mod client;
 pub mod codec;
 pub mod error;
+#[cfg(feature = "unstable-data-plane")]
 pub mod files;
+#[cfg(feature = "unstable-data-plane")]
 pub mod keys;
+#[cfg(feature = "unstable-data-plane")]
 mod listing;
 pub mod retry;
 pub mod secret;
 pub mod transport;
 pub mod types;
+#[cfg(feature = "unstable-data-plane")]
 pub mod urls;
 
 pub use client::{Client, ClientOptions};
 pub use error::{Error, ErrorKind};
 pub use secret::Secret;
 pub use types::CoreError;
+#[cfg(feature = "unstable-data-plane")]
 pub use urls::{AuthorizedUrl, DownloadToken, UrlClient};

@@ -1,3 +1,4 @@
+#![cfg(feature = "unstable-data-plane")]
 //! Download contracts through the public client and scripted transport.
 use b2_sdk::files::download::DownloadOptions;
 use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
@@ -1665,4 +1666,107 @@ async fn range_longer_than_remaining_is_clamped() {
         reader.verification(),
         b2_sdk::files::download::Verification::Unavailable
     );
+}
+
+#[tokio::test]
+async fn dot_segments_cannot_escape_download_bucket() {
+    let mock = Arc::new(Mock::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    for name in [".", "..", "../private-bucket/secret.txt", "a/./b", "a/../b"] {
+        let error = match client
+            .files()
+            .download_content(
+                &BucketName::new("public-assets").unwrap(),
+                name,
+                DownloadOptions::default(),
+            )
+            .await
+        {
+            Ok(_) => panic!("unsafe dot segment accepted"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+        assert!(error.to_string().contains("normaliz"));
+    }
+    assert!(mock.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn download_401_refresh_is_bounded_and_selective() {
+    #[derive(Debug)]
+    struct Unauthorized {
+        code: &'static str,
+        auth: Mutex<usize>,
+        calls: Mutex<usize>,
+    }
+    impl HttpTransport for Unauthorized {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let auth = request.uri().path().ends_with("b2_authorize_account");
+            let response = if auth {
+                *self.auth.lock().unwrap() += 1;
+                Response::new(Bytes::copy_from_slice(include_bytes!(
+                    "fixtures/v4/authorize_account_master.json"
+                )))
+            } else {
+                *self.calls.lock().unwrap() += 1;
+                Response::builder()
+                    .status(401)
+                    .body(Bytes::from(format!(
+                        r#"{{"status":401,"code":"{}","message":"denied"}}"#,
+                        self.code
+                    )))
+                    .unwrap()
+            };
+            Box::pin(async move { Ok(response) })
+        }
+        fn execute_stream(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        {
+            let future = self.execute(request);
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                let (parts, body) = future.await?.into_parts();
+                let stream: b2_sdk::transport::ResponseBody =
+                    Box::pin(futures_util::stream::once(async move { Ok(body) }));
+                Ok(Response::from_parts(parts, stream))
+            })
+        }
+    }
+    for (code, expected_auth, expected_calls) in
+        [("expired_auth_token", 2, 2), ("unauthorized", 1, 1)]
+    {
+        let mock = Arc::new(Unauthorized {
+            code,
+            auth: Mutex::new(0),
+            calls: Mutex::new(0),
+        });
+        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            client.files().download_content(
+                &BucketName::new("bucket").unwrap(),
+                "name",
+                DownloadOptions::default(),
+            ),
+        )
+        .await
+        .unwrap();
+        let error = match result {
+            Ok(_) => panic!("unauthorized succeeded"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
+        assert_eq!(error.status(), Some(401));
+        assert_eq!(*mock.auth.lock().unwrap(), expected_auth);
+        assert_eq!(*mock.calls.lock().unwrap(), expected_calls);
+    }
 }

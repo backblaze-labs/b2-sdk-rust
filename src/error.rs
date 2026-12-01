@@ -176,6 +176,7 @@ impl Error {
     }
 
     /// Remove server-provided message text from a credential-issuing API error.
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn without_response_message(mut self) -> Self {
         if self.0.kind == ErrorKind::Api {
             self.0.message = self.0.status.map_or_else(

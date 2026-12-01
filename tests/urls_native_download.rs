@@ -1,3 +1,4 @@
+#![cfg(feature = "unstable-data-plane")]
 //! Native download URL and authorization contracts through the public client.
 use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
 use b2_sdk::types::{BucketId, BucketName};
@@ -346,4 +347,30 @@ fn authorized_url_spec_describes_both_bucket_identifiers() {
     let spec = include_str!("../docs/product-specs/features/urls-native-download/spec.md");
     assert!(spec.contains("urls().auth_url(bucket_id, bucket_name, name, ttl, disposition)"));
     assert!(spec.contains("ID and name of the same bucket"));
+}
+
+#[tokio::test]
+async fn dot_segments_are_rejected_before_issuing_credentials() {
+    let (client, mock) = setup().await;
+    for name in [".", "..", "../private-bucket/secret.txt", "a/./b", "a/../b"] {
+        assert_eq!(
+            client
+                .urls()
+                .download_url(&bucket(), name)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidConfig
+        );
+        assert_eq!(
+            client
+                .urls()
+                .auth_url(&bucket_id(), &bucket(), name, Duration::from_secs(1), None)
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidConfig
+        );
+    }
+    assert!(mock.calls.lock().unwrap().is_empty());
+    assert!(client.urls().download_url(&bucket(), "a/.../b.txt").is_ok());
 }

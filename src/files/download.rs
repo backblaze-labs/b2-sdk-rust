@@ -424,8 +424,7 @@ impl FilesClient {
         let path = format!(
             "/file/{}/{}",
             crate::codec::encode_info(bucket.as_str()),
-            crate::codec::encode_file_name(name)
-                .map_err(|_| Error::invalid_config("invalid file name"))?
+            crate::codec::encode_download_name(name)?
         );
         let (response, attempts) = self
             .client

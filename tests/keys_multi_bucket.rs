@@ -1,3 +1,4 @@
+#![cfg(feature = "unstable-data-plane")]
 //! Multi-bucket key scope contracts over a scripted transport.
 use b2_sdk::keys::CreateKeyOptions;
 use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};

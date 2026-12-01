@@ -226,15 +226,18 @@ impl Client {
     }
 
     /// Access file operations.
+    #[cfg(feature = "unstable-data-plane")]
     pub fn files(&self) -> crate::files::FilesClient {
         crate::files::FilesClient::new(self.clone())
     }
 
     /// Access native download URL and authorization operations.
+    #[cfg(feature = "unstable-data-plane")]
     pub fn urls(&self) -> crate::urls::UrlClient {
         crate::urls::UrlClient::new(self.clone())
     }
 
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn download_base(&self) -> String {
         self.inner
             .current()
@@ -245,6 +248,7 @@ impl Client {
     }
 
     /// Access application-key operations.
+    #[cfg(feature = "unstable-data-plane")]
     pub fn keys(&self) -> crate::keys::KeysClient {
         crate::keys::KeysClient::new(self.clone())
     }
@@ -255,6 +259,7 @@ impl Client {
     }
 
     /// Send a streaming download request through the shared authorization-refresh gate.
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) async fn download_response(
         &self,
         path: &str,
@@ -318,6 +323,7 @@ impl Client {
     }
 
     /// Apply the transfer backoff before retrying a broken response body.
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) async fn download_retry_delay(&self, failed_attempt: u32) {
         let mut jitter = retry::policy::Jitter::new(self.inner.next_seed());
         let delay = self.inner.policy.jittered(
@@ -328,6 +334,7 @@ impl Client {
     }
 
     /// Execute a download request with the remaining transfer retry budget.
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) async fn download_with_retry(
         &self,
         path: &str,

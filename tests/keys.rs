@@ -1,3 +1,4 @@
+#![cfg(feature = "unstable-data-plane")]
 //! Key creation contract, driven through the public client and a scripted transport.
 use b2_sdk::Client;
 use b2_sdk::client::ClientOptions;

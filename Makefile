@@ -15,13 +15,14 @@ fmt-check:
 	cargo fmt --all -- --check
 
 clippy:
-	cargo clippy --all-targets -- -D warnings
+	cargo clippy --all-targets --all-features -- -D warnings
 
 test:
 	cargo test --all-targets
+	cargo test --all-targets --all-features
 
 doc:
-	RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+	RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 
 # Review/release tooling tests (Python 3.11+ stdlib, Git and OpenSSH; no installs).
 review-test:

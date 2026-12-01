@@ -56,8 +56,7 @@ impl UrlClient {
 
     /// Build an unauthenticated URL using the current session's validated download host.
     pub fn download_url(&self, bucket: &BucketName, name: &str) -> Result<String, Error> {
-        let name = crate::codec::encode_file_name(name)
-            .map_err(|_| Error::invalid_config("invalid file name"))?;
+        let name = crate::codec::encode_download_name(name)?;
         Ok(format!(
             "{}/file/{}/{}",
             self.client.download_base(),
@@ -141,8 +140,7 @@ impl UrlClient {
             ));
         }
         // Validate before issuing a credential, then use the current host after any auth refresh.
-        crate::codec::encode_file_name(name)
-            .map_err(|_| Error::invalid_config("invalid file name"))?;
+        crate::codec::encode_download_name(name)?;
         let token = self
             .auth_token_with_disposition(bucket_id, name, ttl, disposition)
             .await?;

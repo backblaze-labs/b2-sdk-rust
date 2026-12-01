@@ -1,3 +1,4 @@
+#![cfg(feature = "unstable-data-plane")]
 //! File metadata contracts exercised through the public client and scripted transport.
 use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
 use b2_sdk::types::FileId;

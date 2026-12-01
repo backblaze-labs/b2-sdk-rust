@@ -1,3 +1,4 @@
+#![cfg(feature = "unstable-data-plane")]
 //! File listing contracts using scripted transport responses.
 use b2_sdk::files::{FileEntry, ListOptions};
 use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
