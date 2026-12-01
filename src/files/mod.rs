@@ -150,7 +150,7 @@ pub struct VersionMarker {
 }
 
 /// A listing entry. Folders are virtual and have no file ID.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum FileEntry {
     /// Uploaded or copied file.
@@ -163,6 +163,18 @@ pub enum FileEntry {
     Folder(String),
     /// An action unknown to this SDK; the original fields are preserved.
     Unknown(serde_json::Value),
+}
+
+impl std::fmt::Debug for FileEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(value) => f.debug_tuple("File").field(value).finish(),
+            Self::HideMarker(value) => f.debug_tuple("HideMarker").field(value).finish(),
+            Self::Started(value) => f.debug_tuple("Started").field(value).finish(),
+            Self::Folder(value) => f.debug_tuple("Folder").field(value).finish(),
+            Self::Unknown(_) => f.debug_tuple("Unknown").field(&"[REDACTED]").finish(),
+        }
+    }
 }
 
 /// File operations over a shared client session.
