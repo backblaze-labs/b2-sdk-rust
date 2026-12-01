@@ -1,0 +1,3 @@
+kind: Added
+body: Accept unknown-length byte streams through a one-shot upload source with bounded slabs and explicit whole-file verification status.
+time: 2026-12-01T18:30:00Z

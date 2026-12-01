@@ -43,6 +43,15 @@ fn validate_large_layout(length: u64, part_size: u64) -> Result<u64, Error> {
     Ok(parts)
 }
 
+fn validate_unknown_part_count(completed_parts: usize, max_parts: usize) -> Result<(), Error> {
+    if completed_parts >= max_parts {
+        return Err(Error::invalid_config(format!(
+            "unknown stream exceeds {max_parts} parts"
+        )));
+    }
+    Ok(())
+}
+
 async fn hash_source<B: UploadBody>(body: &B, length: Option<u64>) -> Result<Sha1Digest, Error> {
     let mut stream = body
         .open()
@@ -418,7 +427,19 @@ impl FilesClient {
         bucket: &BucketId,
         name: &str,
         body: &B,
+        options: UploadOptions,
+    ) -> Result<UploadResult, Error> {
+        self.upload_unknown_with_limit(bucket, name, body, options, 10_000)
+            .await
+    }
+
+    async fn upload_unknown_with_limit<B: UploadBody>(
+        &self,
+        bucket: &BucketId,
+        name: &str,
+        body: &B,
         mut options: UploadOptions,
+        max_parts: usize,
     ) -> Result<UploadResult, Error> {
         let expected_digest = match options.whole_file_sha1.or_else(|| body.checksum()) {
             Some(digest) => Some(digest),
@@ -499,9 +520,7 @@ impl FilesClient {
             let mut current = first;
             let mut current_ends_stream = false;
             loop {
-                if hashes.len() >= 10_000 {
-                    return Err(Error::invalid_config("unknown stream exceeds 10,000 parts"));
-                }
+                validate_unknown_part_count(hashes.len(), max_parts)?;
                 total = total
                     .checked_add(current.len() as u64)
                     .ok_or_else(|| Error::invalid_config("unknown stream length overflow"))?;
@@ -729,6 +748,51 @@ async fn read_slab_active(
 #[cfg(test)]
 mod size_tests {
     use super::{checked_part_size, validate_large_layout};
+    #[cfg(feature = "simulator")]
+    #[tokio::test]
+    async fn unknown_stream_limit_cancels_without_uploading_extra_part() {
+        use bytes::Bytes;
+        use std::sync::Arc;
+        let sim = crate::transport::Simulator::new();
+        let bucket = sim.seed("mock-sized-part-limit");
+        let client = crate::Client::new(
+            "id",
+            "simulator-key",
+            crate::ClientOptions::new()
+                .transport(Arc::new(sim.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let source = crate::UploadStream::new(futures_util::stream::once(async {
+            Ok(Bytes::from(vec![1; 10_000_001]))
+        }));
+        let error = client
+            .files()
+            .upload_unknown_with_limit(
+                &bucket,
+                "limited",
+                &source,
+                crate::UploadOptions::default()
+                    .part_size(5_000_000)
+                    .concurrency(1),
+                2,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+        assert_eq!(sim.calls().get("b2_upload_part"), Some(&2));
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+    }
+    #[test]
+    fn unknown_stream_part_limit_rejects_part_10001() {
+        assert!(super::validate_unknown_part_count(9_999, 10_000).is_ok());
+        let error = super::validate_unknown_part_count(10_000, 10_000).unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+        assert!(error.to_string().contains("10000"));
+    }
     #[test]
     fn validates_large_file_size_and_part_count_boundaries() {
         assert_eq!(

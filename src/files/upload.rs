@@ -128,6 +128,65 @@ impl UploadBody for Bytes {
     }
 }
 
+/// A single-use upload source backed by a byte stream of unknown length.
+///
+/// The SDK reads the source once. Large uploads use bounded part buffers and may retain one
+/// additional lookahead slab; stream chunks supplied by the caller remain owned by the caller's
+/// stream and can be larger than a part. Without a supplied whole-file SHA-1, a multipart
+/// result reports whole-file verification as unavailable.
+///
+/// ```no_run
+/// # async fn upload(client: &b2_sdk::Client, bucket: &b2_sdk::types::BucketId) -> Result<(), b2_sdk::Error> {
+/// use b2_sdk::{UploadOptions, UploadStream};
+/// use bytes::Bytes;
+/// let chunks = futures_util::stream::iter(vec![Ok(Bytes::from_static(b"example"))]);
+/// let result = client.files().upload(bucket, "example.txt", UploadStream::new(chunks), UploadOptions::default()).await?;
+/// println!("{}", result.file_name);
+/// # Ok(())
+/// # }
+/// ```
+pub struct UploadStream {
+    stream: Mutex<Option<RequestBody>>,
+}
+impl UploadStream {
+    /// Wrap a stream of byte chunks and I/O errors without collecting it into memory.
+    pub fn new<S>(stream: S) -> Self
+    where
+        S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    {
+        Self {
+            stream: Mutex::new(Some(Box::pin(stream))),
+        }
+    }
+}
+impl std::fmt::Debug for UploadStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UploadStream(<stream>)")
+    }
+}
+impl UploadBody for UploadStream {
+    fn len(&self) -> Option<u64> {
+        None
+    }
+    fn replayable(&self) -> bool {
+        false
+    }
+    fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+        Box::pin(async move {
+            self.stream
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "upload stream was already opened",
+                    )
+                })
+        })
+    }
+}
+
 /// A replayable file-backed upload source. The caller must keep the file unchanged until the
 /// upload completes; every retry reopens the path and reads it from the beginning.
 #[derive(Debug, Clone)]

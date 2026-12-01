@@ -48,8 +48,8 @@ failure (R9; blazer has no client-side check, B2 rejects part 10,001) and cancel
 
 ## Requirements
 
-- **R1.** `upload_stream(bucket_id, name, reader, options)` MUST accept an `AsyncRead + Send + Unpin` (or a
-  byte `Stream`) of unknown length and read it in slabs of the configured part size (default the
+- **R1.** `files().upload(bucket_id, name, UploadStream::new(stream), options)` MUST accept a byte
+  `Stream` of unknown length and read it in slabs of the configured part size (default the
   recommended part size from authorize, 100 MB if unknown; minimum 5 MB). — Verify:
   `stream_slabs_match_part_size` with a reader yielding odd-sized chunks.
 - **R2.** If EOF is reached before the first slab is full, the SDK MUST perform a single `b2_upload_file`
@@ -77,8 +77,9 @@ failure (R9; blazer has no client-side check, B2 rejects part 10,001) and cancel
   read error, non-retryable. — Verify: `stream_part_retry_from_buffer` and
   `stream_source_error_cancels_and_is_not_retried`.
 - **R9.** A stream that would need more than 10,000 parts MUST fail with `InvalidConfig` naming the limit,
-  cancel the large file, and not upload part 10,001. — Verify: `stream_exceeding_10000_parts_fails` using
-  a minimum-size part configuration in a mock-sized test.
+  cancel the large file, and not upload part 10,001. — Verify:
+  `unknown_stream_part_limit_rejects_part_10001` and
+  `unknown_stream_limit_cancels_without_uploading_extra_part` with a mock-sized limit.
 - **R10.** Dropping the future MUST stop reading the source, abort in-flight parts and cancel the large
   file. — Verify: `stream_drop_stops_reading_and_cancels`.
 
@@ -91,7 +92,7 @@ data"); otherwise a `LargeUpload` job starts and each slab is handed, with its p
 the concurrent engine (`large-concurrent-parts`) after a permit is acquired. A fixed pool of
 `concurrency + 1` buffers provides the memory bound. File info carries `large_file_sha1` when supplied or
 precomputed from a replayable source. The slab
-pool and reader live in `src/large/stream.rs`.
+reader and scheduler live in `src/files/large_upload.rs`; the one-shot source is in `src/files/upload.rs`.
 
 ## How each constraint in the intent is met
 
