@@ -12,6 +12,7 @@ pub mod buckets;
 pub mod client;
 pub mod codec;
 pub mod error;
+pub mod keys;
 pub mod retry;
 pub mod secret;
 pub mod transport;

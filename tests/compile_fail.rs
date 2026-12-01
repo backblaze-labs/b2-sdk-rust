@@ -1,4 +1,9 @@
 #[test]
 fn r1_ids_do_not_convert_implicitly() {
-    trybuild::TestCases::new().compile_fail("tests/ui/*.rs");
+    trybuild::TestCases::new().compile_fail("tests/ui/id_mismatch.rs");
+}
+
+#[test]
+fn list_has_no_secret_field() {
+    trybuild::TestCases::new().compile_fail("tests/ui/listed_key_secret.rs");
 }

@@ -225,6 +225,11 @@ impl Client {
         crate::buckets::BucketsClient::new(self.clone())
     }
 
+    /// Access application-key operations.
+    pub fn keys(&self) -> crate::keys::KeysClient {
+        crate::keys::KeysClient::new(self.clone())
+    }
+
     /// The key's scope from the current session (which buckets it is limited to).
     pub(crate) fn allowed(&self) -> crate::types::auth::Allowed {
         self.inner.current().0.allowed.clone()
@@ -237,12 +242,21 @@ impl Client {
     /// Returns an [`crate::ErrorKind::Api`] error only when a refresh-eligible `401` persists after a single
     /// re-authorize, and an [`crate::ErrorKind::Transport`] error when the exchange cannot complete.
     pub async fn post_json(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
+        self.post_json_versioned(4, endpoint, body).await
+    }
+
+    async fn post_json_versioned(
+        &self,
+        version: u8,
+        endpoint: &str,
+        body: Bytes,
+    ) -> Result<Response<Bytes>, Error> {
         let mut refreshed = false;
         loop {
             let (session, generation) = self.inner.current();
-            let request = self
-                .inner
-                .build_api_request(endpoint, &session, body.clone())?;
+            let request =
+                self.inner
+                    .build_api_request(version, endpoint, &session, body.clone())?;
             let response = self.inner.transport.execute(request).await?;
 
             if response.status() == StatusCode::UNAUTHORIZED && should_reauth(&response) {
@@ -269,6 +283,15 @@ impl Client {
     /// A success or a non-retryable HTTP status is returned as `Ok(response)` for the caller to
     /// classify; a transport/timeout failure or an exhausted retryable status returns `Err`.
     pub async fn send_api(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
+        self.send_api_versioned(4, endpoint, body).await
+    }
+
+    pub(crate) async fn send_api_versioned(
+        &self,
+        version: u8,
+        endpoint: &str,
+        body: Bytes,
+    ) -> Result<Response<Bytes>, Error> {
         let idempotency = retry::idempotency_of(endpoint);
         let seed = self.inner.next_seed();
         retry::run(
@@ -281,7 +304,7 @@ impl Client {
                 let this = self;
                 let body = body.clone();
                 async move {
-                    let response = this.post_json(endpoint, body).await?;
+                    let response = this.post_json_versioned(version, endpoint, body).await?;
                     if is_retryable_status(response.status().as_u16()) {
                         // Turn a transient HTTP status into a classified error the executor can act
                         // on; a permanent status (400/403/…) is returned for the caller to classify.
@@ -344,12 +367,13 @@ impl ClientInner {
     /// sensitive (R5).
     fn build_api_request(
         &self,
+        version: u8,
         endpoint: &str,
         session: &AuthSession,
         body: Bytes,
     ) -> Result<Request<Bytes>, Error> {
         let url = format!(
-            "{}/b2api/v4/{endpoint}",
+            "{}/b2api/v{version}/{endpoint}",
             session.api_url.trim_end_matches('/')
         );
         let mut token = HeaderValue::from_str(session.token()).map_err(|_| {
