@@ -102,6 +102,8 @@ goes through the standard authenticated JSON path with the single coalesced 401 
 
 ## Open questions from the intent
 
+- Dot-segment names: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D2.
+
 All resolved (see the intent for sources):
 
 - Content disposition: CR/LF rejected, then sent in the request body and the URL query. (R3, R5)

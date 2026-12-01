@@ -431,9 +431,9 @@ impl tokio::io::AsyncRead for DownloadReader {
 impl FilesClient {
     /// Download the visible version of a file by bucket and name.
     ///
-    /// Names containing a `.` or `..` path segment are rejected because URL parsers normalize
-    /// those segments and can target a different object or bucket. See the
-    /// [WHATWG URL path parser](https://url.spec.whatwg.org/#path-state).
+    /// Names are sent with their path segments intact, including `.` and `..`. Some external
+    /// [URL parsers normalize dot segments](https://url.spec.whatwg.org/#path-state); use a
+    /// raw-path-preserving client when sending native URLs separately.
     pub async fn download_content(
         &self,
         bucket: &BucketName,

@@ -19,8 +19,7 @@ b2-sdk = { version = "0.0.0", features = ["unstable-data-plane"] }
 
 The crate is not yet published; use a local checkout while developing.
 
-Name-based download and download-URL APIs reject names with a `.` or `..` path segment. [B2 uses flat file names](https://www.backblaze.com/docs/cloud-storage-files), but [URL parsers normalize dot segments](https://url.spec.whatwg.org/#path-state),
-which could address a different object or bucket. Use the B2 download-by-ID API for such names.
+Name-based downloads preserve `.` and `..` segments because [B2 uses flat file names](https://www.backblaze.com/docs/cloud-storage-files). Native URL strings also preserve them, but [some URL parsers normalize dot segments](https://url.spec.whatwg.org/#path-state), which can address a different object or bucket. Send native URLs with a client that preserves the raw path; otherwise use download-by-ID.
 
 ## Contributing
 

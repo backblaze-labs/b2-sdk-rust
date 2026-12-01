@@ -55,8 +55,8 @@ impl UrlClient {
     }
 
     /// Build an unauthenticated URL using the current session's validated download host.
-    /// Names containing a `.` or `..` path segment are rejected because URL parsers normalize
-    /// those segments. See the [WHATWG URL path parser](https://url.spec.whatwg.org/#path-state).
+    /// The returned string preserves `.` and `..`; callers must use a client that preserves the
+    /// raw request path, because [URL parsers may normalize those segments](https://url.spec.whatwg.org/#path-state).
     pub fn download_url(&self, bucket: &BucketName, name: &str) -> Result<String, Error> {
         let name = crate::codec::encode_download_name(name)?;
         Ok(format!(
@@ -128,8 +128,8 @@ impl UrlClient {
     /// Obtain a prefix-scoped bearer credential URL; the entire name is the authorized prefix.
     /// `bucket_id` and `bucket` must identify the same bucket.
     /// The URL also authorizes files whose names start with that prefix, not just this file.
-    /// Names containing `.` or `..` path segments are rejected before requesting a token,
-    /// because URL parsers normalize those segments.
+    /// The returned string preserves `.` and `..`; use an HTTP client that does not normalize
+    /// the path when sending it.
     pub async fn auth_url(
         &self,
         bucket_id: &BucketId,

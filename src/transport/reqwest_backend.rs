@@ -1,5 +1,5 @@
-//! The default HTTP backend: `reqwest` on `rustls`, with redirects disabled, a host allowlist and
-//! the §9 timeout defaults (R6, R9).
+//! The default HTTP backend: `reqwest` and a raw-path Hyper client on `rustls`, with redirects
+//! disabled, a host allowlist and the §9 timeout defaults (R6, R9).
 //!
 //! Redirects are disabled so a `3xx` can never carry the authorization token to another host. Every
 //! outgoing request's host is validated against the configured [`HostPolicy`] as defense in depth —
@@ -12,17 +12,129 @@ use super::{BoxFuture, HttpTransport, ResponseBody, TransportError};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{Request, Response};
+use http_body_util::{BodyExt, Full};
+use hyper::rt::{Read as HyperRead, ReadBufCursor, Write as HyperWrite};
+use hyper_rustls::ConfigBuilderExt;
+use hyper_util::client::legacy::{
+    Client as HyperClient,
+    connect::{Connected, Connection, HttpConnector, proxy::Tunnel},
+};
+use hyper_util::client::proxy::matcher::Matcher;
+use hyper_util::rt::{TokioExecutor, TokioTimer};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tower::Service;
 
 /// Default connect timeout (Core SDKs §9).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default idle-pool timeout (Core SDKs §9).
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The `reqwest` + `rustls` [`HttpTransport`].
+type RawConnector = hyper_rustls::HttpsConnector<HttpConnector>;
+type RawPathClient = HyperClient<ConnectTimeout<RawConnector>, Full<Bytes>>;
+type ForwardProxyClient = HyperClient<ConnectTimeout<ForwardProxyConnector>, Full<Bytes>>;
+type TunnelConnector = hyper_rustls::HttpsConnector<Tunnel<RawConnector>>;
+type TunnelProxyClient = HyperClient<ConnectTimeout<TunnelConnector>, Full<Bytes>>;
+type RawConnection = hyper_rustls::MaybeHttpsStream<hyper_util::rt::TokioIo<tokio::net::TcpStream>>;
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+// Apply the connect timeout to TCP, proxy CONNECT and TLS, without timing out a slow response.
+#[derive(Clone, Debug)]
+struct ConnectTimeout<C>(C);
+impl<C> Service<http::Uri> for ConnectTimeout<C>
+where
+    C: Service<http::Uri>,
+    C::Future: Send + 'static,
+    C::Error: Into<BoxError>,
+{
+    type Response = C::Response;
+    type Error = BoxError;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.0.poll_ready(cx).map_err(Into::into)
+    }
+    fn call(&mut self, uri: http::Uri) -> Self::Future {
+        let connection = self.0.call(uri);
+        Box::pin(async move {
+            let result = tokio::time::timeout(CONNECT_TIMEOUT, connection)
+                .await
+                .map_err(|_| -> BoxError {
+                    std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout").into()
+                })?;
+            result.map_err(Into::into)
+        })
+    }
+}
+
+// An HTTP forward proxy must receive the absolute URI, not origin-form. Hyper selects that form
+// when the connection is marked as proxied. HTTPS proxies use CONNECT instead.
+#[derive(Clone)]
+struct ForwardProxyConnector {
+    connector: RawConnector,
+    destination: http::Uri,
+}
+
+struct ForwardProxyConnection(RawConnection);
+
+impl Connection for ForwardProxyConnection {
+    fn connected(&self) -> Connected {
+        self.0.connected().proxy(true)
+    }
+}
+impl HyperRead for ForwardProxyConnection {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: ReadBufCursor<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
+    }
+}
+impl HyperWrite for ForwardProxyConnection {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<Result<usize, std::io::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_write(cx, buf)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_shutdown(cx)
+    }
+}
+impl Service<http::Uri> for ForwardProxyConnector {
+    type Response = ForwardProxyConnection;
+    type Error = BoxError;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.connector.poll_ready(cx)
+    }
+    fn call(&mut self, _destination: http::Uri) -> Self::Future {
+        let connection = self.connector.call(self.destination.clone());
+        Box::pin(async move { connection.await.map(ForwardProxyConnection) })
+    }
+}
+
+/// The `reqwest` + `rustls` [`HttpTransport`], with raw-path name downloads.
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    raw_path_client: RawPathClient,
+    raw_connector: RawConnector,
+    raw_tls: rustls::ClientConfig,
+    proxy_matcher: Arc<Matcher>,
+    forward_clients: Arc<Mutex<HashMap<http::Uri, ForwardProxyClient>>>,
+    tunnel_clients: Arc<Mutex<HashMap<http::Uri, TunnelProxyClient>>>,
     policy: HostPolicy,
 }
 
@@ -39,7 +151,115 @@ impl ReqwestTransport {
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .build()
             .map_err(|e| TransportError::new(format!("building reqwest client: {e}")))?;
-        Ok(Self { client, policy })
+        let mut connector = HttpConnector::new();
+        connector.enforce_http(false);
+        connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
+        let raw_tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .and_then(|builder| builder.try_with_platform_verifier())
+        .map_err(|_| TransportError::new("building TLS verifier failed"))?
+        .with_no_client_auth();
+        let raw_connector = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_tls_config(raw_tls.clone())
+            .https_or_http()
+            .enable_http1()
+            .wrap_connector(connector);
+        let raw_path_client = HyperClient::builder(TokioExecutor::new())
+            .pool_timer(TokioTimer::new())
+            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+            .build(ConnectTimeout(raw_connector.clone()));
+        Ok(Self {
+            client,
+            raw_path_client,
+            raw_connector,
+            raw_tls,
+            proxy_matcher: Arc::new(Matcher::from_system()),
+            forward_clients: Arc::new(Mutex::new(HashMap::new())),
+            tunnel_clients: Arc::new(Mutex::new(HashMap::new())),
+            policy,
+        })
+    }
+
+    // Hyper accepts `http::Uri` directly and keeps dot segments intact. Host validation is
+    // performed before either transport sees the request; Hyper does not follow redirects.
+    async fn send_raw_path(
+        &self,
+        request: Request<Bytes>,
+    ) -> Result<Response<ResponseBody>, TransportError> {
+        let proxy = self.proxy_matcher.intercept(request.uri());
+        let (parts, body) = request.into_parts();
+        let mut request = Request::from_parts(parts, Full::new(body));
+        let response =
+            if let Some(proxy) = proxy {
+                if request.uri().scheme_str() == Some("https") {
+                    let client = {
+                        let mut clients = self.tunnel_clients.lock().map_err(|_| {
+                            TransportError::new("proxy connection pool unavailable")
+                        })?;
+                        clients
+                            .entry(proxy.uri().clone())
+                            .or_insert_with(|| {
+                                let mut tunnel =
+                                    Tunnel::new(proxy.uri().clone(), self.raw_connector.clone());
+                                if let Some(auth) = proxy.basic_auth() {
+                                    tunnel = tunnel.with_auth(auth.clone());
+                                }
+                                let connector = hyper_rustls::HttpsConnectorBuilder::new()
+                                    .with_tls_config(self.raw_tls.clone())
+                                    .https_or_http()
+                                    .enable_http1()
+                                    .wrap_connector(tunnel);
+                                HyperClient::builder(TokioExecutor::new())
+                                    .pool_timer(TokioTimer::new())
+                                    .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+                                    .build(ConnectTimeout(connector))
+                            })
+                            .clone()
+                    };
+                    client.request(request).await
+                } else {
+                    if let Some(auth) = proxy.basic_auth() {
+                        request
+                            .headers_mut()
+                            .insert(http::header::PROXY_AUTHORIZATION, auth.clone());
+                    }
+                    let client = {
+                        let mut clients = self.forward_clients.lock().map_err(|_| {
+                            TransportError::new("proxy connection pool unavailable")
+                        })?;
+                        clients
+                            .entry(proxy.uri().clone())
+                            .or_insert_with(|| {
+                                let connector = ForwardProxyConnector {
+                                    connector: self.raw_connector.clone(),
+                                    destination: proxy.uri().clone(),
+                                };
+                                HyperClient::builder(TokioExecutor::new())
+                                    .pool_timer(TokioTimer::new())
+                                    .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+                                    .build(ConnectTimeout(connector))
+                            })
+                            .clone()
+                    };
+                    client.request(request).await
+                }
+            } else {
+                self.raw_path_client.request(request).await
+            }
+            .map_err(|error| {
+                if error.is_connect() {
+                    TransportError::new("connecting request failed")
+                } else {
+                    TransportError::outcome_unknown("sending request failed")
+                }
+            })?;
+        let (parts, body) = response.into_parts();
+        let stream: ResponseBody = Box::pin(body.into_data_stream().map(|chunk| {
+            chunk.map_err(|_| TransportError::new("reading streaming response failed"))
+        }));
+        Ok(Response::from_parts(parts, stream))
     }
 
     async fn send_stream(
@@ -49,6 +269,9 @@ impl ReqwestTransport {
         let url = request.uri().to_string();
         host::validate(&url, self.policy)
             .map_err(|_| TransportError::new("invalid request host"))?;
+        if request.uri().path().contains("/file/") {
+            return self.send_raw_path(request).await;
+        }
         let (parts, body) = request.into_parts();
         let response = self
             .client
@@ -72,6 +295,16 @@ impl ReqwestTransport {
     async fn send(&self, request: Request<Bytes>) -> Result<Response<Bytes>, TransportError> {
         let url = request.uri().to_string();
         host::validate(&url, self.policy).map_err(|e| TransportError::new(e.to_string()))?;
+        if request.uri().path().contains("/file/") {
+            let (parts, mut body) = self.send_raw_path(request).await?.into_parts();
+            let mut bytes = bytes::BytesMut::new();
+            while let Some(chunk) = body.next().await {
+                bytes.extend_from_slice(&chunk.map_err(|_| {
+                    TransportError::outcome_unknown("reading response body failed")
+                })?);
+            }
+            return Ok(Response::from_parts(parts, bytes.freeze()));
+        }
 
         let (parts, body) = request.into_parts();
         let resp = self
@@ -116,5 +349,42 @@ impl HttpTransport for ReqwestTransport {
         request: Request<Bytes>,
     ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
         Box::pin(self.send_stream(request))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONNECT_TIMEOUT, ConnectTimeout};
+    use std::future::{Pending, pending};
+    use std::task::{Context, Poll};
+    use tower::Service;
+
+    #[derive(Clone)]
+    struct StalledConnector;
+    impl Service<http::Uri> for StalledConnector {
+        type Response = ();
+        type Error = std::io::Error;
+        type Future = Pending<Result<(), std::io::Error>>;
+        fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+        fn call(&mut self, _: http::Uri) -> Self::Future {
+            pending()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn raw_connector_timeout_bounds_a_stalled_handshake() {
+        let start = tokio::time::Instant::now();
+        let mut connector = ConnectTimeout(StalledConnector);
+        let error = connector
+            .call("https://example.com".parse().unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(start.elapsed(), CONNECT_TIMEOUT);
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
     }
 }

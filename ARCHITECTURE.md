@@ -24,7 +24,7 @@ per-feature specs in [`docs/product-specs/`](docs/product-specs/) build against.
 | --- | --- | --- |
 | API | B2 Native API `/b2api/v4/` only | Core SDKs page §1; Go/Python are Native-API SDKs |
 | Async | `tokio` core, async-first; a blocking facade is a later feature | async Rust norm; reqwest is tokio-based |
-| HTTP/TLS | `reqwest` behind an internal `HttpTransport` trait; `rustls` default | testable transport seam, like blazer's |
+| HTTP/TLS | `reqwest` and a raw-path Hyper client behind `HttpTransport`; `rustls` default | testable transport seam, like blazer's |
 | Concurrency | `Client` is `Clone` + `Send` + `Sync`, cheap (`Arc<ClientInner>`), concrete (no type params) | Rust API Guidelines |
 | Errors | one public `Error` (boxed inner) with classification accessors; no third-party error in the public API | — |
 | Secrets | keys and tokens in redacting wrapper types; headers marked sensitive; `#![forbid(unsafe_code)]` | AGENTS.md |

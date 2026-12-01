@@ -363,27 +363,46 @@ fn authorized_url_spec_describes_both_bucket_identifiers() {
 }
 
 #[tokio::test]
-async fn dot_segments_are_rejected_before_issuing_credentials() {
+async fn dot_segments_preserve_bucket_and_authorized_prefix() {
     let (client, mock) = setup().await;
     for name in [".", "..", "../private-bucket/secret.txt", "a/./b", "a/../b"] {
+        let url = client.urls().download_url(&bucket(), name).unwrap();
         assert_eq!(
-            client
-                .urls()
-                .download_url(&bucket(), name)
-                .unwrap_err()
-                .kind(),
-            ErrorKind::InvalidConfig
+            url,
+            format!("https://f000.backblazeb2.com/file/test-bucket/{name}")
+        );
+        let authorized = client
+            .urls()
+            .auth_url(&bucket_id(), &bucket(), name, Duration::from_secs(1), None)
+            .await
+            .unwrap();
+        assert!(
+            authorized
+                .expose()
+                .starts_with(&format!("{url}?Authorization="))
         );
         assert_eq!(
-            client
-                .urls()
-                .auth_url(&bucket_id(), &bucket(), name, Duration::from_secs(1), None)
-                .await
-                .unwrap_err()
-                .kind(),
-            ErrorKind::InvalidConfig
+            mock.calls.lock().unwrap().last().unwrap().2["fileNamePrefix"],
+            name
+        );
+    }
+    assert_eq!(mock.calls.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn native_download_url_preserves_dot_segments_and_encoding() {
+    let (client, mock) = setup().await;
+    for (name, encoded) in [
+        ("a/../b", "a/../b"),
+        ("./x", "./x"),
+        ("a//b", "a//b"),
+        ("a b/é", "a%20b/%C3%A9"),
+    ] {
+        let url = client.urls().download_url(&bucket(), name).unwrap();
+        assert_eq!(
+            url,
+            format!("https://f000.backblazeb2.com/file/test-bucket/{encoded}")
         );
     }
     assert!(mock.calls.lock().unwrap().is_empty());
-    assert!(client.urls().download_url(&bucket(), "a/.../b.txt").is_ok());
 }

@@ -1687,13 +1687,13 @@ async fn range_longer_than_remaining_is_clamped() {
 }
 
 #[tokio::test]
-async fn dot_segments_cannot_escape_download_bucket() {
+async fn dot_segments_preserve_the_requested_bucket_and_name() {
     let mock = Arc::new(Mock::default());
     let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
         .await
         .unwrap();
     for name in [".", "..", "../private-bucket/secret.txt", "a/./b", "a/../b"] {
-        let error = match client
+        let reader = client
             .files()
             .download_content(
                 &BucketName::new("public-assets").unwrap(),
@@ -1701,14 +1701,14 @@ async fn dot_segments_cannot_escape_download_bucket() {
                 DownloadOptions::default(),
             )
             .await
-        {
-            Ok(_) => panic!("unsafe dot segment accepted"),
-            Err(error) => error,
-        };
-        assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
-        assert!(error.to_string().contains("normaliz"));
+            .unwrap();
+        drop(reader);
+        assert_eq!(
+            mock.requests.lock().unwrap().last().unwrap().0,
+            format!("/file/public-assets/{name}")
+        );
     }
-    assert!(mock.requests.lock().unwrap().is_empty());
+    assert_eq!(mock.requests.lock().unwrap().len(), 5);
 }
 
 #[tokio::test]
@@ -1795,4 +1795,30 @@ fn download_checksum_metadata_docs_describe_normalization() {
     assert!(
         docs.contains("The `unverified:` prefix is removed and hexadecimal digits are lowercased")
     );
+}
+
+#[tokio::test]
+async fn download_name_preserves_dot_segments_empty_segments_and_unicode() {
+    let mock = Arc::new(Mock::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let bucket = BucketName::new("public-assets").unwrap();
+    for (name, encoded) in [
+        ("a/../b", "a/../b"),
+        ("./x", "./x"),
+        ("a//b", "a//b"),
+        ("a b/é", "a%20b/%C3%A9"),
+    ] {
+        let reader = client
+            .files()
+            .download_content(&bucket, name, DownloadOptions::default())
+            .await
+            .unwrap();
+        drop(reader);
+        assert_eq!(
+            mock.requests.lock().unwrap().last().unwrap().0,
+            format!("/file/public-assets/{encoded}")
+        );
+    }
 }
