@@ -44,7 +44,7 @@ All resolved:
   chunked reader uses the same by-ID primitive with ranges (`b2/reader.go` `downloadChunk`); the Rust handle is
   one shared type, so range is available and the rest is not duplicated.
 - **What does a missing SSE-C key look like?** Decision: the server error is surfaced as `ErrorKind::Api`
-  (400, server `b2_code` preserved), with a fixed hint appended when no key was supplied. Requirement: spec R6.
+  (server status and `b2_code` preserved, including documented 403 for a wrong key), with a fixed hint appended when no key was supplied. Requirement: spec R6.
   Source: recommendation (blazer silent on the failure shape).
 - **What happens when the pinned version is deleted?** Decision: `ErrorKind::Api` with `status() == 404`.
   Requirement: spec R8. Source: blazer `b2/b2.go` `NewReader` doc ("A deleted pinned version returns a not-found

@@ -38,32 +38,32 @@ sheet.
 
 ## Requirements
 
-- **R1.** `files().download_by_id(file_id, opts)` MUST issue `GET {downloadUrl}/b2api/v4/b2_download_file_by_id`
+- **R1.** `files().download_by_id(&FileId, DownloadOptions) -> Result<DownloadReader, Error>` MUST issue `GET {downloadUrl}/b2api/v4/b2_download_file_by_id`
   with `fileId` as a query parameter (form-encoded as `QueryEscape` does) and the raw session token in
   `Authorization` plus `Accept-Encoding: identity`, returning the stream and metadata as in
   `files-download-content` R1. — Verify: `download_by_id_returns_stream_and_metadata`.
-- **R2.** The file ID MUST be validated as non-empty and URL-encoded in the query; an empty ID MUST return
-  `InvalidConfig` without a request (local check is a recommendation; blazer sends the request and lets B2
-  reject). — Verify: `download_by_id_rejects_empty_id`.
+- **R2.** `FileId::new` MUST reject an empty ID with `InvalidConfig` before any request; the method accepts
+  `&FileId` and URL-encodes its exact value in the query. — Verify: `file_id_constructor_rejects_empty` at
+  the constructor boundary and `download_by_id_sends_exact_id` at the endpoint boundary.
 - **R3.** The same range option (`files-download-content` R3), strict 200/206 validation (R4, R4a), gzip
   passthrough (R7), SHA-1 verification (R5, R6) and mid-stream resume (R8; resume re-requests the same file ID
   and the same SSE-C key) as `files-download-content` MUST apply, through the shared `DownloadReader` code path
   and the single `validate_range_reply` helper. — Verify: `by_id_shares_range_and_sha1_behavior` running the
   by-name range table against the by-ID entry point.
-- **R4.** An `SseCKey` option MUST add `X-Bz-Server-Side-Encryption-Customer-Algorithm: AES256`,
+- **R4.** An `SseCustomerKey` option MUST add `X-Bz-Server-Side-Encryption-Customer-Algorithm: AES256`,
   `X-Bz-Server-Side-Encryption-Customer-Key` (base64 of the 32-byte key) and
   `X-Bz-Server-Side-Encryption-Customer-Key-Md5` (base64 of the MD5 digest of the key) to every request of the
   read, including ranged and resumed requests (blazer `base/base.go` `addServerSideEncryptionHeaders`; header
   names verified there). — Verify: `sse_c_headers_sent_on_download` asserting the three headers, and on a
   resumed request.
 - **R5.** A key whose length is not 32 bytes MUST be rejected locally with `InvalidConfig`; in practice the
-  `SseCKey` constructor of `enc-sse-c` enforces it (blazer `b2/ssec.go` `NewSSECKey`/`validate`: a nil or
+  `SseCustomerKey` constructor of the shared SSE-C foundation enforces it (blazer `b2/ssec.go` `NewSSECKey`/`validate`: a nil or
   zero-value key is an error, not "no option"). — Verify: `sse_c_key_wrong_length_rejected`.
-- **R6.** If B2 rejects a read of an SSE-C version for a missing or wrong customer key (400), the SDK MUST
+- **R6.** If B2 rejects a read of an SSE-C version for a missing or wrong customer key (including documented 403 `access_denied` for a wrong key), the SDK MUST
   return `ErrorKind::Api` preserving the server status and `b2_code`, MUST NOT expose any body bytes, and, when
   no key was supplied on the request, the error message MUST end with the fixed hint
   `(if this version is SSE-C encrypted, supply the key)`. This shape is a recommendation (blazer silent). —
-  Verify: `sse_c_required_but_missing_errors`.
+  Verify: `sse_c_required_but_missing_errors` and `sse_c_wrong_key_403_is_not_retried`.
 - **R7.** The SSE-C key and its MD5 MUST use a redacting wrapper and MUST NOT appear in `Debug`, `Display`,
   errors or tracing; headers carrying them are marked sensitive; error text and logs for a by-ID request MUST
   also redact the file ID, the full request URL, the key and the key MD5 (blazer `base/base.go`
@@ -78,8 +78,8 @@ sheet.
 ## Design
 
 `download_by_id` and `download_content` are two thin request builders feeding one `DownloadReader`
-constructor; the difference is only URL construction. SSE-C is an `Option<SseCKey>` on the shared download
-options; `SseCKey` lives with `enc-sse-c` and owns base64 and MD5 header derivation. Errors flow through
+constructor; the difference is only URL construction. SSE-C is an `Option<SseCustomerKey>` on the shared download
+options; `SseCustomerKey` lives with `enc-sse-c` and owns base64 and MD5 header derivation. Errors flow through
 `foundation/errors-retries`; the redaction helper is shared with the other file-ID-bearing endpoints.
 
 ## How each constraint in the intent is met
@@ -106,4 +106,4 @@ All resolved (see the intent for sources):
 2. SSE-C key handling is a secret boundary, and the file ID is sensitive in logs. Owner: Applied AI / security
    reviewer. Covered by R4-R7.
 3. The missing-key error shape is not confirmed by blazer or a live account. Owner: Applied AI. Covered by R6
-   (decision fixed; only the hint text depends on B2 answering 400).
+   (preserve the actual status; B2 documents 403 for an incorrect key).

@@ -44,7 +44,7 @@ checksum); B2 server-side encryption documentation; blazer `b2/ssec.go`, `base/b
 ## Requirements
 
 - **R1.** `SseCustomerKey::new([u8; 32])` and `try_from(&[u8])` MUST accept exactly 32 bytes and return
-  `InvalidArgument` for any other length without echoing the input. `SseCustomerKey` MUST NOT implement
+  `InvalidConfig` for any other length without echoing the input. `SseCustomerKey` MUST NOT implement
   `Default`, so a zero-value key cannot exist. — Verify: `sse_c_key_length_enforced` with lengths 0, 31, 32,
   33, and `sse_c_has_no_default` (compile-fail).
 - **R2.** The SDK MUST compute the headers itself: algorithm `AES256`, key base64 (standard alphabet,
@@ -71,7 +71,7 @@ checksum); B2 server-side encryption documentation; blazer `b2/ssec.go`, `base/b
   metadata of an SSE-C file is read with a keyed HEAD download. A call with no key sends none of these. —
   Verify: `sse_c_wire_on_each_operation` (table-driven against the mock, asserting headers versus body per
   operation) and `get_file_info_sends_no_ssec`.
-- **R7.** Supplying an SSE-C key together with SSE-B2 in one call MUST fail locally with `InvalidArgument`
+- **R7.** Supplying an SSE-C key together with SSE-B2 in one call MUST fail locally with `InvalidConfig`
   and send no request. — Verify: `sse_c_with_sse_b2_rejected`.
 - **R8.** The optional key ID is a caller-chosen label, MUST NOT be derived from the key, and the SDK MUST NOT
   offer an API that derives it. `KeyId::new` MUST reject an empty string and any control character

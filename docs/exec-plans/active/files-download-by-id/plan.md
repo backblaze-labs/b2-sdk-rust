@@ -10,26 +10,27 @@ implements: docs/product-specs/features/files-download-by-id/spec.md
 
 # Plan: Download a file version by file ID (from intent.md and spec.md)
 
-Wave: 2. Depends on: foundation (Wave 0), files-download-content (shared `DownloadReader` and `validate_range_reply`), enc-sse-c foundation for the `SseCKey` constructor.
+Wave: 2. Depends on: foundation (Wave 0), files-download-content (shared `DownloadReader` and `validate_range_reply`), the minimal `SseCustomerKey` foundation introduced by this feature and extended by enc-sse-c in Wave 3.
 
 ## Files that change
 
 - `src/files/download.rs`: add `download_by_id` as a second entry point into the existing `DownloadReader` path; add the SSE-C option and header application. No second validator.
 - `src/files/mod.rs`: expose `files().download_by_id`.
-- `src/encryption.rs`: use the existing `SseCKey` (32-byte check, redacting wrapper); extend only if the download headers helper is missing.
+- `src/encryption.rs`: introduce `SseCustomerKey` as specified by enc-sse-c, including 32-byte validation, zeroization, redaction and sensitive header derivation; Wave 3 extends this same type.
+- `src/client.rs`: thread the optional sensitive header set through `download_response` and `download_with_retry` and retain it in the reader for every refresh and resume.
 - `tests/files_download_by_id.rs` (new): offline tests against `MockTransport`.
-- `tests/fixtures/v4/`: by-ID 200/206, 404, 401 `expired_auth_token`, SSE-C 400 missing key.
+- `tests/fixtures/v4/`: by-ID 200/206, 404, 401 `expired_auth_token`, SSE-C 400 missing key and 403 `access_denied` wrong key.
 - `.changes/unreleased/`: changie fragment.
 - `../rust-sdk-demo/src/capabilities/files_download_by_id.rs`: fill the stub for capability `files.download_by_id`.
 
 ## Order of work
 
-1. Failing tests first for the by-ID happy path and empty ID (R1, R2).
-2. `GET {downloadUrl}/b2api/v4/b2_download_file_by_id?fileId=<query-escaped>` with raw session token and `Accept-Encoding: identity`; reject an empty ID locally with `InvalidConfig` (R1, R2).
+1. Failing tests first for the by-ID happy path and exact query encoding; `FileId::new` is the non-empty validation boundary (R1, R2).
+2. Expose `async fn download_by_id(&self, file_id: &FileId, opts: DownloadOptions) -> Result<DownloadReader, Error>`; issue the by-ID GET with query-escaped ID, raw session token and `Accept-Encoding: identity`. `FileId::new("")` rejects empty IDs before a request; test that boundary separately and assert the exact ID sent by the endpoint (R1, R2).
 3. Route it through the shared `DownloadReader`; run the by-name range table against this entry point to prove range, 200/206 validation, gzip passthrough, SHA-1 and resume behave identically (R3).
 4. SSE-C option: add the three customer-key headers on every request of the read, including ranged and resumed requests; the resumed request reuses the same ID and key (R4).
-5. Reject keys that are not 32 bytes at the `SseCKey` constructor (R5).
-6. Missing/wrong customer key 400: `ErrorKind::Api` with status and `b2_code`, no body bytes, fixed hint when no key was supplied (R6).
+5. Reject keys that are not 32 bytes at the `SseCustomerKey` constructor (R5).
+6. Missing/wrong customer key: preserve the status and `b2_code`, expose no response bytes, and append the fixed hint only when no key was supplied. Test 400 and documented 403 `access_denied` for a wrong key without retry (R6).
 7. Redaction: key, key MD5, file ID and full URL absent from `Debug`, `Display`, errors and tracing; mark the headers sensitive (R7).
 8. 404 as `ErrorKind::Api` with `status() == 404`; single coalesced 401 refresh (R8).
 9. Pinned-version test: two reads of the same ID after the name's visible version changes return the pinned bytes (R9).
@@ -39,12 +40,12 @@ Wave: 2. Depends on: foundation (Wave 0), files-download-content (shared `Downlo
 
 - Spec area 1: by-name and by-ID must not diverge; a duplicated validator would let one accept a bad 206 (R3).
 - Spec area 2: SSE-C keys are a secret boundary and the file ID is sensitive in logs (R4 to R7).
-- Spec area 3: the missing-key error shape is unconfirmed by blazer or a live account; the decision is fixed, only the hint text depends on B2 answering 400 (R6).
+- Spec area 3: the missing-key error shape is unconfirmed by blazer or a live account; preserve actual service status; B2 documents 403 `access_denied` for a wrong key (R6).
 
 ## Done — green condition (ALL hold before the next feature)
 
 - `make verify` green; paste output.
-- These tests pass and each FAILS when reverted: `download_by_id_returns_stream_and_metadata`, `download_by_id_rejects_empty_id`, `by_id_shares_range_and_sha1_behavior`, `sse_c_headers_sent_on_download`, `sse_c_key_wrong_length_rejected`, `sse_c_required_but_missing_errors`, `sse_c_key_canary_not_leaked`, `by_id_error_redacts_file_id`, `by_id_404_is_not_found`, `by_id_refreshes_once_on_401`, `by_id_pinned_across_name_change`.
+- These tests pass and each FAILS when reverted: `download_by_id_returns_stream_and_metadata`, `file_id_constructor_rejects_empty`, `download_by_id_sends_exact_id`, `by_id_shares_range_and_sha1_behavior`, `sse_c_headers_sent_on_download`, `sse_c_key_wrong_length_rejected`, `sse_c_required_but_missing_errors`, `sse_c_wrong_key_403_is_not_retried`, `sse_c_key_canary_not_leaked`, `by_id_error_redacts_file_id`, `by_id_404_is_not_found`, `by_id_refreshes_once_on_401`, `by_id_pinned_across_name_change`.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/files_download_by_id.rs` filled; `cargo run` (simulator) reports `files-download-by-id` PASS (not PENDING).
 

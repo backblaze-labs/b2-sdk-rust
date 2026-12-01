@@ -9,7 +9,7 @@ implements: docs/product-specs/features/enc-sse-c/spec.md
 ---
 
 # Plan: SSE-C customer-key server-side encryption (from intent.md and spec.md)
-Wave: 3. Depends on: foundation (Wave 0); `enc-sse-b2` (shared `EncryptionRequest` and `Encryption` types, build first); `files-upload`, `files-download-content`, `files-download-by-id`, `large-multipart`, `large-resume`, `files-server-side-copy` (Waves 1-2) whose requests carry the key.
+Wave: 3. Extends the `SseCustomerKey` foundation introduced by `files-download-by-id` in Wave 2. Depends on: foundation (Wave 0); `enc-sse-b2` (shared `EncryptionRequest` and `Encryption` types, build first); `files-upload`, `files-download-content`, `files-download-by-id`, `large-multipart`, `large-resume`, `files-server-side-copy` (Waves 1-2) whose requests carry the key.
 
 Secret handling is the dominant risk. The key, its base64 and hex, and its MD5 (a key fingerprint) must never appear in `Debug`, `Display`, errors, `tracing` or transport logs. Implement redaction (steps 3-5) before any wire placement, so no code path ever holds an unredacted key-bearing diagnostic.
 
@@ -19,13 +19,13 @@ Secret handling is the dominant risk. The key, its base64 and hex, and its MD5 (
 - `src/files/upload.rs`, `download.rs`, `copy.rs` — per-operation key placement, `sse_c_key_id` file info, resume checks, re-key metadata.
 - `src/types/` — response parsing drops an echoed `customerKey`; crate-private key MD5 with redacting `Debug`.
 - `tests/encryption_sse_c.rs` — tests below; `tests/compile_fail/` (trybuild) for the three compile-fail cases.
-- `tests/fixtures/v4/` — SSE-C file info, unfinished SSE-C large file with and without key MD5, wrong-key 400, an error that echoes headers and one that echoes `customerKey` in JSON.
+- `tests/fixtures/v4/` — SSE-C file info, unfinished SSE-C large file with and without key MD5, wrong-key 403 `access_denied`, an error that echoes headers and one that echoes `customerKey` in JSON.
 - `Cargo.toml` — `secrecy`, `zeroize`, MD5 and base64 crates only if not already present.
 - `.changes/unreleased/` — changie fragment.
 - `../rust-sdk-demo/src/capabilities/enc_sse_c.rs` — fill the stub.
 
 ## Order of work
-1. `SseCustomerKey::new([u8; 32])` / `try_from(&[u8])` accepting exactly 32 bytes; `InvalidArgument` otherwise without echoing input; no `Default` (R1).
+1. `SseCustomerKey::new([u8; 32])` / `try_from(&[u8])` accepting exactly 32 bytes; `InvalidConfig` otherwise without echoing input; no `Default` (R1).
 2. Header derivation inside the SDK: algorithm `AES256`, key base64 (standard, padded), key-MD5 as base64 of raw 16-byte MD5; no caller-supplied digest (R2).
 3. Wrap in `SecretBox`, zeroize on drop; no `Serialize`, `Display` or derived `Debug`; manual `Debug` prints `SseCustomerKey([REDACTED])` (R3).
 4. Mark the key and key-MD5 header values `set_sensitive(true)` on every request that carries them (R4).
