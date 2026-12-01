@@ -260,6 +260,7 @@ async fn range_validation_rejects_bad_replies() {
         (2, 3, 206, Some("3"), Some("bytes 2-1/2")),
         (2, 3, 206, Some("3"), Some("bytes +2-4/5")),
         (2, 3, 206, Some("3"), Some("bytes 2-4/4")),
+        (2, 3, 206, Some("3"), Some("bytes 2-4/1")),
         (2, 3, 206, Some("3"), Some("bytes 2-3/5")),
         (2, 3, 206, None, Some("bytes 2-4/5")),
         (2, 3, 206, Some("2"), Some("bytes 2-4/5")),
@@ -287,6 +288,9 @@ async fn range_validation_rejects_bad_replies() {
             Err(e) => e,
         };
         assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+        if content_range == Some("bytes 2-4/1") {
+            assert!(error.to_string().contains("invalid Content-Range bounds"));
+        }
         assert!(
             error
                 .source()

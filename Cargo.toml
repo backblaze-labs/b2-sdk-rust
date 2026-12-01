@@ -30,7 +30,7 @@ simulator = []
 reqwest-backend = ["dep:reqwest"]
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", default-features = false, features = ["gzip"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["gzip", "brotli", "deflate", "zstd"] }
 proptest = "1.12.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "sync", "test-util"] }
 trybuild = "1.0.126"

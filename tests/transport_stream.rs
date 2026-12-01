@@ -56,29 +56,48 @@ async fn reqwest_stream_delivers_before_full_response_is_sent() {
 }
 
 #[tokio::test]
-async fn gzip_content_encoding_is_not_decoded_when_reqwest_feature_is_unified() {
-    const GZIP: &[u8] = &[
-        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 75, 76, 74, 6, 0, 194, 65, 36, 53, 3, 0, 0, 0,
+async fn content_encodings_are_not_decoded_when_reqwest_features_are_unified() {
+    let fixtures: &[(&str, &[u8])] = &[
+        (
+            "gzip",
+            &[
+                31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 75, 76, 74, 6, 0, 194, 65, 36, 53, 3, 0, 0, 0,
+            ],
+        ),
+        ("br", &[15, 1, 128, 97, 98, 99, 3]),
+        ("deflate", &[120, 156, 75, 76, 74, 6, 0, 2, 77, 1, 39]),
+        (
+            "zstd",
+            &[
+                40, 181, 47, 253, 4, 88, 25, 0, 0, 97, 98, 99, 153, 9, 119, 173,
+            ],
+        ),
     ];
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        let mut input = [0; 4096];
-        let _ = socket.read(&mut input).unwrap();
-        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 23\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n").unwrap();
-        socket.write_all(GZIP).unwrap();
-    });
-    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
-    let request = Request::get(format!("http://{address}/gzip"))
-        .body(Bytes::new())
-        .unwrap();
-    let response = transport.execute_stream(request).await.unwrap();
-    let chunks: Vec<_> = response.into_body().collect().await;
-    let actual: Vec<u8> = chunks
-        .into_iter()
-        .flat_map(|v| v.unwrap().to_vec())
-        .collect();
-    assert_eq!(actual, GZIP);
-    server.join().unwrap();
+    for &(encoding, expected) in fixtures {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut input = [0; 4096];
+            let _ = socket.read(&mut input).unwrap();
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Encoding: {encoding}\r\nConnection: close\r\n\r\n",
+                expected.len()
+            );
+            socket.write_all(headers.as_bytes()).unwrap();
+            socket.write_all(expected).unwrap();
+        });
+        let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+        let request = Request::get(format!("http://{address}/encoded"))
+            .body(Bytes::new())
+            .unwrap();
+        let response = transport.execute_stream(request).await.unwrap();
+        let chunks: Vec<_> = response.into_body().collect().await;
+        let actual: Vec<u8> = chunks
+            .into_iter()
+            .flat_map(|v| v.unwrap().to_vec())
+            .collect();
+        assert_eq!(actual, expected, "{encoding} was decoded");
+        server.join().unwrap();
+    }
 }
