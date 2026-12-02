@@ -30,7 +30,7 @@ original key material and the same stable, non-empty caller key ID, because B2 c
 against parts the SDK skips; the ID must not be the secret or a key-derived fingerprint and must not be
 reused for a different key. Explicit retention and legal-hold options must match the unfinished upload;
 omitted lock options preserve its settings. Encryption mode and algorithm must match. The local simulator models unfinished uploads and part listings, and the demo exercises resume against it;
-synthetic v4 fixtures based on the API documentation provide additional wire-shape coverage; they are not recorded B2 responses. Live B2 has not been exercised in this run.
+synthetic v4 fixtures based on the API documentation provide additional wire-shape coverage; they are not recorded B2 responses. Live B2 has not been exercised in this run. The simulator only issues cursors corresponding to started uploads and rejects IDs it never issued; B2 documents that its own continuation cursor may not identify an actual upload, so this simulator rule is not a claim about live B2.
 
 Sources: Go SDK usage guide "Resume a failed multipart upload" (`Writer.Resume`), SSE-C and lock
 sections, wire rules for large files, Gemini §3.7 (resumability). Where the research and the Core SDKs
