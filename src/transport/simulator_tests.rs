@@ -485,11 +485,7 @@ async fn list_paginates_and_delete_removes() {
 #[tokio::test]
 async fn unsupported_endpoint_returns_501_and_is_recorded() {
     let sim = Simulator::new();
-    let ops = [
-        "b2_list_unfinished_large_files",
-        "b2_list_parts",
-        "b2_something_new",
-    ];
+    let ops = ["b2_something_new"];
     for op in ops {
         let r = api(&sim, op, json!({})).await;
         assert_eq!(r.status().as_u16(), 501, "{op}");
@@ -2485,4 +2481,313 @@ async fn simulator_upload_rejects_non_ascii_lock_header() {
     .await;
     assert_eq!(response.status(), 400);
     assert!(!sim.lock().files.contains_key(bucket.as_str()));
+}
+#[tokio::test]
+async fn simulator_unfinished_listing_filters_paginates_and_removes_cancelled() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-list");
+    let other = sim.seed("resume-other");
+    let first = start_large(&sim, &bucket, "docs/one").await;
+    let second = start_large(&sim, &bucket, "docs/two").await;
+    let _other = start_large(&sim, &other, "docs/other").await;
+    let third = start_large(&sim, &bucket, "elsewhere").await;
+    let page = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket,"namePrefix":"docs/","maxFileCount":1}),
+    )
+    .await;
+    assert_eq!(page.status(), 200);
+    let value = json_of(&page);
+    assert_eq!(value["files"].as_array().unwrap().len(), 1);
+    assert_eq!(value["files"][0]["fileId"], first);
+    assert_eq!(value["nextFileId"], second);
+    let page = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket,"namePrefix":"docs/","maxFileCount":1,"startFileId":second}),
+    )
+    .await;
+    assert_eq!(json_of(&page)["files"][0]["fileId"], second);
+    assert!(json_of(&page)["nextFileId"].is_null());
+    assert_eq!(
+        api(&sim, "b2_cancel_large_file", json!({"fileId":second}))
+            .await
+            .status(),
+        200
+    );
+    let all = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket}),
+    )
+    .await;
+    let body = json_of(&all);
+    let ids: Vec<_> = body["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["fileId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![first.as_str(), third.as_str()]);
+}
+
+#[tokio::test]
+async fn simulator_parts_listing_paginates_and_tracks_replacements() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-parts");
+    let id = start_large(&sim, &bucket, "object").await;
+    assert_eq!(put_part(&sim, &id, "3", b"old").await.status(), 200);
+    assert_eq!(put_part(&sim, &id, "1", b"one").await.status(), 200);
+    assert_eq!(put_part(&sim, &id, "3", b"replacement").await.status(), 200);
+    let page = api(&sim, "b2_list_parts", json!({"fileId":id,"maxPartCount":1})).await;
+    assert_eq!(page.status(), 200);
+    let body = json_of(&page);
+    assert_eq!(body["parts"][0]["partNumber"], 1);
+    assert_eq!(body["parts"][0]["contentSha1"], hex_sha1(b"one"));
+    assert_eq!(body["nextPartNumber"], 3);
+    let page = api(
+        &sim,
+        "b2_list_parts",
+        json!({"fileId":id,"startPartNumber":3,"maxPartCount":1}),
+    )
+    .await;
+    let body = json_of(&page);
+    assert_eq!(body["parts"][0]["partNumber"], 3);
+    assert_eq!(body["parts"][0]["contentLength"], 11);
+    assert_eq!(body["parts"][0]["contentSha1"], hex_sha1(b"replacement"));
+    assert!(body["nextPartNumber"].is_null());
+    let invalid = api(
+        &sim,
+        "b2_list_parts",
+        json!({"fileId":id,"startPartNumber":0}),
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
+    let all = api(&sim, "b2_list_parts", json!({"fileId":id})).await;
+    assert_eq!(json_of(&all)["parts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        api(&sim, "b2_cancel_large_file", json!({"fileId":id}))
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        api(&sim, "b2_list_parts", json!({"fileId":id}))
+            .await
+            .status(),
+        400
+    );
+}
+
+#[tokio::test]
+async fn simulator_unfinished_info_preserves_lock_and_encryption_metadata() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("unfinished-info");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let start=api(&sim,"b2_start_large_file",json!({"bucketId":bucket,"fileName":"object","contentType":"text/plain","fileInfo":{"example":"value"},"fileRetention":{"mode":"governance","retainUntilTimestamp":4102444800000_i64},"legalHold":"on"})).await;
+    assert_eq!(start.status(), 200);
+    let id = json_of(&start)["fileId"].as_str().unwrap().to_owned();
+    let info = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
+    assert_eq!(info.status(), 200);
+    let value = json_of(&info);
+    assert_eq!(value["action"], "start");
+    assert_eq!(value["fileInfo"]["example"], "value");
+    assert_eq!(value["serverSideEncryption"]["mode"], "none");
+    assert_eq!(value["fileRetention"]["value"]["mode"], "governance");
+    assert_eq!(value["legalHold"]["value"], "on");
+    assert_eq!(
+        api(&sim, "b2_cancel_large_file", json!({"fileId":id}))
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        api(&sim, "b2_get_file_info", json!({"fileId":id}))
+            .await
+            .status(),
+        404
+    );
+}
+
+#[tokio::test]
+async fn simulator_resume_listing_endpoints_accept_get_queries() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-get");
+    let id = start_large(&sim, &bucket, "file").await;
+    assert_eq!(put_part(&sim, &id, "1", b"one").await.status(), 200);
+    let files = raw(
+        &sim,
+        "GET",
+        &format!("/b2api/v4/b2_list_unfinished_large_files?bucketId={bucket}&maxFileCount=1"),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(files.status(), 200);
+    assert_eq!(json_of(&files)["files"][0]["fileId"], id);
+    let parts = raw(
+        &sim,
+        "GET",
+        &format!("/b2api/v4/b2_list_parts?fileId={id}&startPartNumber=1&maxPartCount=1"),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(parts.status(), 200);
+    assert_eq!(json_of(&parts)["parts"][0]["partNumber"], 1);
+}
+
+#[tokio::test]
+async fn simulator_resume_pagination_caps_and_cancelled_cursor_are_stable() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-boundaries");
+    let mut ids = Vec::new();
+    for index in 0..101 {
+        ids.push(start_large(&sim, &bucket, &format!("same-{index:03}")).await);
+    }
+    let first = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket}),
+    )
+    .await;
+    assert_eq!(first.status(), 200);
+    let value = json_of(&first);
+    assert_eq!(value["files"].as_array().unwrap().len(), 100);
+    assert_eq!(value["nextFileId"], ids[100]);
+    assert_eq!(
+        api(&sim, "b2_cancel_large_file", json!({"fileId":ids[100]}))
+            .await
+            .status(),
+        200
+    );
+    let next = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket,"startFileId":ids[100]}),
+    )
+    .await;
+    assert_eq!(next.status(), 200);
+    assert!(json_of(&next)["files"].as_array().unwrap().is_empty());
+    let invalid = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket,"startFileId":"invalid"}),
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
+    let invalid = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket,"maxFileCount":101}),
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
+    assert_eq!(sim.lock().large.len(), 100);
+}
+
+#[tokio::test]
+async fn simulator_part_listing_paginates_at_one_thousand() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("parts-boundaries");
+    let id = start_large(&sim, &bucket, "many").await;
+    for index in 1..=1001 {
+        assert_eq!(
+            put_part(&sim, &id, &index.to_string(), b"x").await.status(),
+            200
+        );
+    }
+    let first = api(
+        &sim,
+        "b2_list_parts",
+        json!({"fileId":id,"maxPartCount":1000}),
+    )
+    .await;
+    let value = json_of(&first);
+    assert_eq!(value["parts"].as_array().unwrap().len(), 1000);
+    assert_eq!(value["nextPartNumber"], 1001);
+    let last = api(
+        &sim,
+        "b2_list_parts",
+        json!({"fileId":id,"startPartNumber":1001,"maxPartCount":1000}),
+    )
+    .await;
+    assert_eq!(json_of(&last)["parts"][0]["partNumber"], 1001);
+    assert!(json_of(&last)["nextPartNumber"].is_null());
+    let invalid = api(
+        &sim,
+        "b2_list_parts",
+        json!({"fileId":id,"maxPartCount":1001}),
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
+    assert_eq!(sim.lock().large.get(&id).unwrap().parts.len(), 1001);
+}
+
+#[tokio::test]
+async fn simulator_finish_removes_unfinished_listing_and_parts() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("finish-listing");
+    let id = start_large(&sim, &bucket, "complete").await;
+    let first = vec![b'x'; MIN_PART];
+    assert_eq!(put_part(&sim, &id, "1", &first).await.status(), 200);
+    assert_eq!(put_part(&sim, &id, "2", b"tail").await.status(), 200);
+    let done = api(
+        &sim,
+        "b2_finish_large_file",
+        json!({"fileId":id,"partSha1Array":[hex_sha1(&first),hex_sha1(b"tail")]}),
+    )
+    .await;
+    assert_eq!(done.status(), 200);
+    let listing = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket}),
+    )
+    .await;
+    assert!(json_of(&listing)["files"].as_array().unwrap().is_empty());
+    assert_eq!(
+        api(&sim, "b2_list_parts", json!({"fileId":id}))
+            .await
+            .status(),
+        400
+    );
+    let info = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
+    assert_eq!(json_of(&info)["action"], "upload");
+}
+
+#[tokio::test]
+async fn simulator_part_listing_reports_encryption_metadata() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("parts-encryption");
+    let start=api(&sim,"b2_start_large_file",json!({"bucketId":bucket,"fileName":"secure","contentType":"text/plain","serverSideEncryption":{"mode":"SSE-B2","algorithm":"AES256"}})).await;
+    assert_eq!(start.status(), 200);
+    let id = json_of(&start)["fileId"].as_str().unwrap().to_owned();
+    let uploaded = put_part(&sim, &id, "1", b"one").await;
+    assert_eq!(uploaded.status(), 200);
+    let listed = api(&sim, "b2_list_parts", json!({"fileId":id})).await;
+    assert_eq!(listed.status(), 200);
+    assert_eq!(
+        json_of(&listed)["parts"][0]["serverSideEncryption"]["mode"],
+        "SSE-B2"
+    );
+    assert_eq!(
+        json_of(&listed)["parts"][0]["serverSideEncryption"]["algorithm"],
+        "AES256"
+    );
+    assert_eq!(
+        json_of(&listed)["parts"][0]["uploadTimestamp"],
+        json_of(&uploaded)["uploadTimestamp"]
+    );
 }

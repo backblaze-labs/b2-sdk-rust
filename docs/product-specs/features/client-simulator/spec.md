@@ -21,7 +21,7 @@ counterpart.
 Provides `Simulator`, an `HttpTransport` that answers selected `/b2api/v4/` calls and v3 `b2_create_key`
 from in-memory state and the verbatim v4 fixtures. Supported (including these operations from blazer): `b2_authorize_account`, `b2_create_bucket`,
 `b2_list_buckets`, `b2_update_bucket`, `b2_delete_bucket`, `b2_get_upload_url`, `b2_upload_file`,
-`b2_start_large_file`, `b2_get_upload_part_url`, `b2_upload_part`, `b2_finish_large_file`, `b2_cancel_large_file`,
+`b2_start_large_file`, `b2_list_unfinished_large_files`, `b2_list_parts`, `b2_get_upload_part_url`, `b2_upload_part`, `b2_finish_large_file`, `b2_cancel_large_file`,
 download by name (GET and HEAD, ranges) and by ID, `b2_list_file_names`, `b2_list_file_versions`,
 `b2_get_file_info`, `b2_delete_file_version`, `b2_update_file_retention`, and `b2_update_file_legal_hold`.
 It supports `seed`, inspection of buckets and recorded calls, and scripted failures.
@@ -34,10 +34,11 @@ does not replace live verification, and a passing simulator test says nothing ab
 standalone simulator of any integration harness.
 
 ## Limits & caveats
-Subset only. After valid simulator authorization, these return HTTP 501 `unsupported_operation` with a B2-shaped
-error body (`status`, `code`, `message`): `b2_list_unfinished_large_files` and `b2_list_parts` (so
-resume is not exercisable), and every other v4 endpoint
-not in the supported list. The simulator also implements v3 and v4 `b2_create_key`, v4 `b2_list_keys` and
+Subset only. After valid simulator authorization, v4 endpoints not in the supported list return HTTP 501
+`unsupported_operation` with a B2-shaped error body (`status`, `code`, `message`). Unfinished uploads and parts
+support GET and POST, pagination, and unfinished-file information. The simulator caps unfinished listing pages
+at 100, following the API parameter documentation; the API prose also mentions 1,000, so this limit needs live
+confirmation. The simulator also implements v3 and v4 `b2_create_key`, v4 `b2_list_keys` and
 `b2_delete_key`, with synthetic secrets returned once and deterministic pagination, plus `b2_hide_file`
 with version-preserving markers, and `b2_copy_file`/`b2_copy_part` with range, metadata and
 customer-key validation; synthetic download grants also enforce bucket, prefix, expiry and a disposition
@@ -75,7 +76,7 @@ Not for production use; the host allowlist override it needs is the `danger_`-pr
 - **R5.** Unsupported v4 endpoints MUST return 501 `unsupported_operation` with a B2-shaped JSON error naming the
   endpoint and be recorded in `calls()`; they MUST NOT return success. Paths outside `/b2api/v4/` MUST return 404
   `not_found`, except for supported v3 `b2_create_key`. — Verify:
-  `unsupported_endpoint_returns_501_and_is_recorded` (table over the 501 list above, including unknown operations), `non_v4_path_returns_404`.
+  `unsupported_endpoint_returns_501_and_is_recorded` (including unknown operations), `non_v4_path_returns_404`.
 - **R6.** The simulator MUST NOT enforce application-key credentials or capabilities (any key authorizes), MUST
   require its own token on account calls after authorize (or a scoped synthetic grant for a name download), and
   the docs MUST say so. — Verify: `wrong_key_still_authorizes_documented_non_enforcement`,

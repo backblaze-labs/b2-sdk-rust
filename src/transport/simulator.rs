@@ -94,7 +94,8 @@ struct LargeFile {
     file_retention: Option<Box<crate::types::bucket::ReadAuthorized>>,
     legal_hold: Option<Box<crate::types::bucket::ReadAuthorized>>,
     upload_timestamp: B2TimestampMillis,
-    parts: BTreeMap<u32, (Bytes, String)>,
+    started_seq: u64,
+    parts: BTreeMap<u32, (Bytes, String, B2TimestampMillis)>,
 }
 
 // The simulator retains only a redacted, zeroizing fingerprint; it never stores the key itself.
@@ -457,6 +458,8 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         "b2_get_upload_url" => get_upload_url(st, req),
         "b2_upload_file" => upload_file(st, req),
         "b2_start_large_file" => start_large_file(st, req),
+        "b2_list_unfinished_large_files" => list_unfinished_large_files(st, req),
+        "b2_list_parts" => list_parts(st, req),
         "b2_get_upload_part_url" => get_upload_part_url(st, req),
         "b2_upload_part" => upload_part(st, req),
         "b2_finish_large_file" => finish_large_file(st, req),
@@ -1415,10 +1418,131 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
             file_retention,
             legal_hold,
             upload_timestamp,
+            started_seq: seq,
             parts: BTreeMap::new(),
         },
     );
     ok_json(&version)
+}
+
+fn unfinished_value(id: &str, large: &LargeFile) -> Value {
+    let encryption = large.encryption.as_ref().unwrap_or(&Encryption::None);
+    json!({"accountId":ACCOUNT_ID,"action":"start","bucketId":large.bucket_id,
+        "contentLength":0,"contentMd5":null,"contentSha1":"none","contentType":large.content_type,
+        "fileId":id,"fileInfo":large.file_info,"fileName":large.file_name,
+        "serverSideEncryption":encryption,"fileRetention":large.file_retention,
+        "legalHold":large.legal_hold,"uploadTimestamp":large.upload_timestamp})
+}
+
+fn resume_request(req: &Request<Bytes>, numeric: &[&str]) -> Result<Value, Reply> {
+    match *req.method() {
+        Method::POST => body_json(req),
+        Method::GET => {
+            let mut result = serde_json::Map::new();
+            if let Some(query) = req.uri().query() {
+                for pair in query.split('&') {
+                    let (key, value) = pair
+                        .split_once('=')
+                        .ok_or_else(|| bad_request("invalid query"))?;
+                    let key = codec::decode_info(key).map_err(|_| bad_request("invalid query"))?;
+                    let value =
+                        codec::decode_info(value).map_err(|_| bad_request("invalid query"))?;
+                    let value = if numeric.contains(&key.as_str()) {
+                        value
+                            .parse::<u64>()
+                            .map_or_else(|_| json!(value), |number| json!(number))
+                    } else {
+                        json!(value)
+                    };
+                    if result.insert(key, value).is_some() {
+                        return Err(bad_request("duplicate query parameter"));
+                    }
+                }
+            }
+            Ok(Value::Object(result))
+        }
+        _ => Err(err(405, "method_not_allowed", "GET or POST required")),
+    }
+}
+
+fn list_unfinished_large_files(st: &State, req: &Request<Bytes>) -> Handled {
+    let body = resume_request(req, &["maxFileCount"])?;
+    let bucket = bucket_index(st, &body)?;
+    let bucket_id = st.buckets[bucket].bucket_id.as_str();
+    let prefix = match body.get("namePrefix") {
+        None | Some(Value::Null) => "",
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| bad_request("invalid namePrefix"))?,
+    };
+    let limit = match body.get("maxFileCount") {
+        None | Some(Value::Null) => 100,
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=100).contains(n))
+            .ok_or_else(|| bad_request("invalid maxFileCount"))? as usize,
+    };
+    let start = match body.get("startFileId") {
+        None | Some(Value::Null) => 0,
+        Some(value) => {
+            let cursor = value
+                .as_str()
+                .ok_or_else(|| bad_request("invalid startFileId"))?;
+            let expected = format!("4_z{bucket_id}_f");
+            let suffix = cursor
+                .strip_prefix(&expected)
+                .filter(|s| s.len() == 16)
+                .ok_or_else(|| bad_request("invalid startFileId"))?;
+            u64::from_str_radix(suffix, 16).map_err(|_| bad_request("invalid startFileId"))?
+        }
+    };
+    let mut files: Vec<_> = st
+        .large
+        .iter()
+        .filter(|(_, file)| {
+            file.bucket_id == bucket_id
+                && file.file_name.starts_with(prefix)
+                && file.started_seq >= start
+        })
+        .collect();
+    files.sort_by_key(|(_, file)| file.started_seq);
+    let next = files.get(limit).map(|(id, _)| id.as_str());
+    let values: Vec<_> = files
+        .iter()
+        .take(limit)
+        .map(|(id, file)| unfinished_value(id, file))
+        .collect();
+    ok_json(&json!({"files":values,"nextFileId":next}))
+}
+
+fn list_parts(st: &State, req: &Request<Bytes>) -> Handled {
+    let body = resume_request(req, &["startPartNumber", "maxPartCount"])?;
+    let id = field(&body, "fileId")?;
+    let large = st
+        .large
+        .get(id)
+        .ok_or_else(|| bad_request("large file is not in progress"))?;
+    let start = match body.get("startPartNumber") {
+        None | Some(Value::Null) => 1,
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=MAX_PARTS as u64).contains(n))
+            .ok_or_else(|| bad_request("invalid startPartNumber"))? as u32,
+    };
+    let limit = match body.get("maxPartCount") {
+        None | Some(Value::Null) => 100,
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=1000).contains(n))
+            .ok_or_else(|| bad_request("invalid maxPartCount"))? as usize,
+    };
+    let mut entries = large.parts.range(start..);
+    let mut parts = Vec::new();
+    for (number, (data, sha, uploaded)) in entries.by_ref().take(limit) {
+        parts.push(json!({"fileId":id,"partNumber":number,"contentLength":data.len(),"contentSha1":sha,"contentMd5":null,"serverSideEncryption":large.encryption,"uploadTimestamp":uploaded}));
+    }
+    let next = entries.next().map(|(number, _)| *number);
+    ok_json(&json!({"parts":parts,"nextPartNumber":next}))
 }
 
 fn large_mut<'a>(st: &'a mut State, file_id: &str) -> Result<&'a mut LargeFile, Reply> {
@@ -1449,13 +1573,16 @@ fn upload_part(st: &mut State, req: &Request<Bytes>) -> Handled {
     let sha = hex_sha1(&data);
     let len = data.len();
     let seq = st.bump();
-    large_mut(st, file_id)?.parts.insert(n, (data, sha.clone()));
+    let uploaded = timestamp(seq);
+    large_mut(st, file_id)?
+        .parts
+        .insert(n, (data, sha.clone(), uploaded));
     ok_json(&json!({
         "fileId": file_id,
         "partNumber": n,
         "contentLength": len,
         "contentSha1": sha,
-        "uploadTimestamp": timestamp(seq),
+        "uploadTimestamp": uploaded,
     }))
 }
 
@@ -1480,7 +1607,7 @@ fn finish_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     }
     let last = large.parts.len();
     let mut data = Vec::new();
-    for (i, (n, (bytes, sha))) in large.parts.iter().enumerate() {
+    for (i, (n, (bytes, sha, _))) in large.parts.iter().enumerate() {
         if *n as usize != i + 1 {
             return Err(bad_request(format!("Part {} is missing", i + 1)));
         }
@@ -1806,11 +1933,12 @@ fn copy_part(st: &mut State, req: &Request<Bytes>) -> Handled {
     let sha = hex_sha1(&data);
     let length = data.len();
     let seq = st.bump();
+    let uploaded = timestamp(seq);
     large_mut(st, large_id)?
         .parts
-        .insert(part, (data, sha.clone()));
+        .insert(part, (data, sha.clone(), uploaded));
     ok_json(
-        &json!({"fileId": large_id, "partNumber": part, "contentLength": length, "contentSha1": sha, "uploadTimestamp": timestamp(seq)}),
+        &json!({"fileId": large_id, "partNumber": part, "contentLength": length, "contentSha1": sha, "uploadTimestamp": uploaded}),
     )
 }
 
@@ -2095,6 +2223,9 @@ fn list_files(st: &mut State, req: &Request<Bytes>, versions: bool) -> Handled {
 fn get_file_info(st: &mut State, req: &Request<Bytes>) -> Handled {
     let v = body_json(req)?;
     let id = field(&v, "fileId")?;
+    if let Some(large) = st.large.get(id) {
+        return ok_json(&unfinished_value(id, large));
+    }
     let f = st
         .find_file(id)
         .ok_or_else(|| err(404, "not_found", format!("file {id} not found")))?;

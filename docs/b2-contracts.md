@@ -240,8 +240,8 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   `nextPartNumber` until empty or 0. A listed part is skipped only if its SHA-1 equals the local chunk's,
   otherwise the upload fails; listed parts beyond the source's part count fail. Reopen the same input with
   the original part size. Explicit retention and legal-hold options must match the unfinished upload;
-  omitted options preserve its settings. The in-crate simulator does not support unfinished-upload or
-  part-listing paths, so resume is verified against recorded fixtures and live B2. spec: `large-resume`;
+  omitted options preserve its settings. The in-crate simulator models unfinished-upload and part-listing paths;
+  live B2 was not exercised in this run. spec: `large-resume`;
   tests: `resume_off_starts_new_large_file`, `resume_paginates_list_parts`,
   `resume_uploads_only_missing_and_finishes_ordered`, `resume_rejects_lock_mismatch`.
 - Compose (mixed uploaded and ranged-copy parts): known sizes total at most 10 TB; copied ranges may
@@ -362,7 +362,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 | --- | --- | --- |
 | Type and proptest checks (pure functions, headers, redaction, limits) | The logic holds over many inputs | The request on the wire or how B2 answers |
 | MockTransport fixture tests | The exact request built and how a recorded response is decoded | That B2 answers that way |
-| In-crate simulator (`client-simulator`) | Behavior against a B2-shaped server | Behavior it does not model (cryptographic encryption, replication, notification delivery, CORS, lifecycle, unfinished uploads and part listing) |
+| In-crate simulator (`client-simulator`) | Behavior against a B2-shaped server | Behavior it does not model (cryptographic encryption, replication, notification delivery, CORS, lifecycle) |
 | Live B2 | Real behavior on that date and account | Other accounts, regions or later B2 releases |
 
 A check that did not run is **NOT RUN**, never PASS. Say in the PR which surfaces you used. Compile-fail
