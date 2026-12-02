@@ -488,7 +488,6 @@ async fn unsupported_endpoint_returns_501_and_is_recorded() {
     let ops = [
         "b2_list_unfinished_large_files",
         "b2_list_parts",
-        "b2_update_file_retention",
         "b2_update_file_legal_hold",
         "b2_something_new",
     ];
@@ -1655,4 +1654,216 @@ async fn simulator_notification_rejects_invalid_event_types_without_mutation() {
     )
     .await;
     assert_eq!(json_of(&read)["eventNotificationRules"], json!([]));
+}
+#[tokio::test]
+async fn simulator_retention_enforces_transitions_and_exact_versions() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("retention-test");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let first = json_of(&upload(&sim, &bucket, "object", b"first").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let second = json_of(&upload(&sim, &bucket, "object", b"second").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let set = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"object","fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444800000_i64},"bypassGovernance":false})).await;
+    assert_eq!(set.status(), 200);
+    let shorter = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"object","fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444700000_i64},"bypassGovernance":true})).await;
+    assert_eq!(shorter.status(), 400);
+    let wrong = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"wrong","fileRetention":{"mode":null,"retainUntilTimestamp":null},"bypassGovernance":true})).await;
+    assert_ne!(wrong.status(), 200);
+    let first_info = api(&sim, "b2_get_file_info", json!({"fileId":first})).await;
+    assert_eq!(
+        json_of(&first_info)["fileRetention"]["value"]["retainUntilTimestamp"],
+        json!(4102444800000_i64)
+    );
+    let second_info = api(&sim, "b2_get_file_info", json!({"fileId":second})).await;
+    assert!(json_of(&second_info)["fileRetention"]["value"].is_null());
+    let listed = api(&sim, "b2_list_file_versions", json!({"bucketId":bucket})).await;
+    let rows = json_of(&listed);
+    let files = rows["files"].as_array().unwrap();
+    let original = files.iter().find(|f| f["fileId"] == first).unwrap();
+    assert_eq!(
+        original["fileRetention"]["value"]["retainUntilTimestamp"],
+        json!(4102444800000_i64)
+    );
+    let extended = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"object","fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444900000_i64},"bypassGovernance":false})).await;
+    assert_eq!(extended.status(), 200);
+    let clear = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"object","fileRetention":{"mode":null,"retainUntilTimestamp":null},"bypassGovernance":true})).await;
+    assert_eq!(clear.status(), 400);
+    let read = api(&sim, "b2_get_file_info", json!({"fileId":first})).await;
+    assert_eq!(
+        json_of(&read)["fileRetention"]["value"]["retainUntilTimestamp"],
+        json!(4102444900000_i64)
+    );
+}
+
+#[tokio::test]
+async fn simulator_retention_governance_requires_bypass_and_lock_enabled() {
+    let sim = Simulator::new();
+    let locked = sim.seed("retention-locked");
+    let unlocked = sim.seed("retention-unlocked");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(locked.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let id = json_of(&upload(&sim, &locked, "file", b"data").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = json_of(&upload(&sim, &unlocked, "file", b"data").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let retention = json!({"mode":"governance","retainUntilTimestamp":4102444800000_i64});
+    let disabled = api(&sim,"b2_update_file_retention",json!({"fileId":other,"fileName":"file","fileRetention":retention,"bypassGovernance":false})).await;
+    assert_eq!(disabled.status(), 400);
+    let set = api(
+        &sim,
+        "b2_update_file_retention",
+        json!({"fileId":id,"fileName":"file","fileRetention":retention,"bypassGovernance":false}),
+    )
+    .await;
+    assert_eq!(set.status(), 200);
+    let clear = json!({"mode":null,"retainUntilTimestamp":null});
+    let denied = api(
+        &sim,
+        "b2_update_file_retention",
+        json!({"fileId":id,"fileName":"file","fileRetention":clear,"bypassGovernance":false}),
+    )
+    .await;
+    assert_eq!(denied.status(), 400);
+    let read = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
+    assert_eq!(json_of(&read)["fileRetention"]["value"], retention);
+    let allowed = api(
+        &sim,
+        "b2_update_file_retention",
+        json!({"fileId":id,"fileName":"file","fileRetention":clear,"bypassGovernance":true}),
+    )
+    .await;
+    assert_eq!(allowed.status(), 200);
+    let read = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
+    assert!(json_of(&read)["fileRetention"]["value"].is_null());
+    assert_eq!(upload(&sim, &locked, "hidden", b"data").await.status(), 200);
+    let hidden = api(
+        &sim,
+        "b2_hide_file",
+        json!({"bucketId":locked,"fileName":"hidden"}),
+    )
+    .await;
+    let hide_id = json_of(&hidden)["fileId"].as_str().unwrap().to_owned();
+    let denied = api(&sim,"b2_update_file_retention",json!({"fileId":hide_id,"fileName":"hidden","fileRetention":retention,"bypassGovernance":false})).await;
+    assert_eq!(denied.status(), 405);
+    assert_eq!(code(&denied), "method_not_allowed");
+}
+
+#[tokio::test]
+async fn simulator_retention_rejects_past_time_and_requires_bypass_for_mode_conversion() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("retention-boundaries");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let id = json_of(&upload(&sim, &bucket, "file", b"data").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let past = api(&sim,"b2_update_file_retention",json!({"fileId":id,"fileName":"file","fileRetention":{"mode":"governance","retainUntilTimestamp":1},"bypassGovernance":false})).await;
+    assert_eq!(past.status(), 400);
+    let first = api(&sim,"b2_update_file_retention",json!({"fileId":id,"fileName":"file","fileRetention":{"mode":"governance","retainUntilTimestamp":4102444800000_i64},"bypassGovernance":false})).await;
+    assert_eq!(first.status(), 200);
+    let convert = json!({"mode":"compliance","retainUntilTimestamp":4102444900000_i64});
+    let denied = api(
+        &sim,
+        "b2_update_file_retention",
+        json!({"fileId":id,"fileName":"file","fileRetention":convert,"bypassGovernance":false}),
+    )
+    .await;
+    assert_eq!(denied.status(), 400);
+    let info = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
+    assert_eq!(
+        json_of(&info)["fileRetention"]["value"]["mode"],
+        "governance"
+    );
+    let accepted = api(
+        &sim,
+        "b2_update_file_retention",
+        json!({"fileId":id,"fileName":"file","fileRetention":convert,"bypassGovernance":true}),
+    )
+    .await;
+    assert_eq!(accepted.status(), 200);
+}
+
+#[tokio::test]
+async fn simulator_retention_expired_settings_still_enforce_update_transitions() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("retention-expired");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let gov = json_of(&upload(&sim, &bucket, "gov", b"g").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let comp = json_of(&upload(&sim, &bucket, "comp", b"c").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    {
+        let mut st = sim.lock();
+        for file in st.files.get_mut(bucket.as_str()).unwrap() {
+            let mode = if file.version.file_id.as_str() == gov {
+                "governance"
+            } else {
+                "compliance"
+            };
+            file.version.file_retention = Some(Box::new(crate::types::bucket::ReadAuthorized {
+                is_client_authorized_to_read: true,
+                value: Some(json!({"mode":mode,"retainUntilTimestamp":1})),
+            }));
+        }
+    }
+    let clear = api(&sim,"b2_update_file_retention",json!({"fileId":comp,"fileName":"comp","fileRetention":{"mode":null,"retainUntilTimestamp":null},"bypassGovernance":true})).await;
+    assert_eq!(clear.status(), 400);
+    let conversion = api(&sim,"b2_update_file_retention",json!({"fileId":gov,"fileName":"gov","fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444800000_i64},"bypassGovernance":false})).await;
+    assert_eq!(conversion.status(), 400);
+    for (id, mode) in [(&gov, "governance"), (&comp, "compliance")] {
+        let info = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
+        assert_eq!(json_of(&info)["fileRetention"]["value"]["mode"], mode);
+    }
 }

@@ -3,8 +3,8 @@
 //! Answers a subset of `/b2api/v4/` and v3 key creation from in-memory state. Not for production use.
 //!
 //! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
-//! capabilities, cryptographic encryption, Object Lock, replication, CORS and lifecycle are
-//! stored or ignored, never enforced. SSE-B2 mode and algorithm metadata and customer-key
+//! capabilities, cryptographic encryption, Object Lock deletion, replication, CORS and lifecycle are
+//! stored or ignored, never enforced. Retention updates enforce transition rules. SSE-B2 mode and algorithm metadata and customer-key
 //! checksums are validated and bucket defaults are inherited, but data is not encrypted.
 //! Synthetic download grants enforce bucket, prefix and expiry without real cryptographic signatures.
 //! Notification rules are stored and validated; webhooks are never delivered.
@@ -466,6 +466,7 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         "b2_list_file_names" => list_files(st, req, false),
         "b2_list_file_versions" => list_files(st, req, true),
         "b2_get_file_info" => get_file_info(st, req),
+        "b2_update_file_retention" => update_file_retention(st, req),
         "b2_delete_file_version" => delete_file_version(st, req),
         other => Err(err(
             501,
@@ -1150,7 +1151,14 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_info: info,
         file_name: name,
         server_side_encryption: encryption.map(Box::new),
-        file_retention: None,
+        file_retention: if bucket_lock_enabled(&st.buckets[bucket_index]) {
+            Some(Box::new(crate::types::bucket::ReadAuthorized {
+                is_client_authorized_to_read: true,
+                value: None,
+            }))
+        } else {
+            None
+        },
         legal_hold: None,
         upload_timestamp: timestamp(seq),
     };
@@ -1904,6 +1912,118 @@ fn get_file_info(st: &mut State, req: &Request<Bytes>) -> Handled {
         return ok_json(&hide_marker_value(&f.version));
     }
     ok_json(&f.version)
+}
+
+fn bucket_lock_enabled(bucket: &Bucket) -> bool {
+    bucket
+        .file_lock_configuration
+        .as_ref()
+        .and_then(|envelope| envelope.value.as_ref())
+        .and_then(|value| value.get("isFileLockEnabled"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+fn update_file_retention(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    let id = field(&body, "fileId")?;
+    let name = field(&body, "fileName")?;
+    let (bucket_id, index) = st
+        .files
+        .iter()
+        .find_map(|(bucket, files)| {
+            files
+                .iter()
+                .position(|file| file.version.file_id.as_str() == id)
+                .map(|index| (bucket.clone(), index))
+        })
+        .ok_or_else(|| err(404, "not_found", "file not found"))?;
+    let file = &st.files[&bucket_id][index];
+    if file.version.file_name != name {
+        return Err(bad_request("fileName does not match fileId"));
+    }
+    if file.version.action == FileAction::Hide {
+        return Err(err(
+            405,
+            "method_not_allowed",
+            "hide markers cannot be locked",
+        ));
+    }
+    let bucket = st
+        .bucket_by_id(&bucket_id)
+        .ok_or_else(|| bad_request("bucket not found"))?;
+    if !bucket_lock_enabled(&st.buckets[bucket]) {
+        return Err(bad_request("Object Lock is not enabled"));
+    }
+    let setting = body
+        .get("fileRetention")
+        .and_then(Value::as_object)
+        .ok_or_else(|| bad_request("invalid fileRetention"))?;
+    let mode = setting
+        .get("mode")
+        .ok_or_else(|| bad_request("missing retention mode"))?;
+    let until = setting
+        .get("retainUntilTimestamp")
+        .ok_or_else(|| bad_request("missing retention timestamp"))?;
+    let next = if mode.is_null() && until.is_null() {
+        None
+    } else {
+        let mode = mode
+            .as_str()
+            .filter(|m| matches!(*m, "governance" | "compliance"))
+            .ok_or_else(|| bad_request("invalid retention mode"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let until = until
+            .as_i64()
+            .filter(|n| *n >= 0 && (*n as u128) > now)
+            .ok_or_else(|| bad_request("retention timestamp must be in the future"))?;
+        Some(json!({"mode":mode,"retainUntilTimestamp":until}))
+    };
+    let previous = file
+        .version
+        .file_retention
+        .as_deref()
+        .and_then(|e| e.value.as_ref());
+    if let Some(old) = previous {
+        let old_mode = old.get("mode").and_then(Value::as_str).unwrap_or("");
+        let old_until = old
+            .get("retainUntilTimestamp")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let next_mode = next
+            .as_ref()
+            .and_then(|v| v.get("mode"))
+            .and_then(Value::as_str);
+        let next_until = next
+            .as_ref()
+            .and_then(|v| v.get("retainUntilTimestamp"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let reduced = next_until < old_until || next_mode.is_none();
+        if old_mode == "compliance" && (reduced || next_mode != Some("compliance")) {
+            return Err(bad_request(
+                "compliance retention cannot be shortened or removed",
+            ));
+        }
+        if old_mode == "governance"
+            && (reduced || next_mode == Some("compliance"))
+            && body.get("bypassGovernance").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(bad_request("governance bypass required"));
+        }
+    }
+    st.files.get_mut(&bucket_id).unwrap()[index]
+        .version
+        .file_retention = Some(Box::new(crate::types::bucket::ReadAuthorized {
+        is_client_authorized_to_read: true,
+        value: next.clone(),
+    }));
+    ok_json(
+        &json!({"fileId":id,"fileName":name,"fileRetention":{"isClientAuthorizedToRead":true,"value":next}}),
+    )
 }
 
 fn delete_file_version(st: &mut State, req: &Request<Bytes>) -> Handled {

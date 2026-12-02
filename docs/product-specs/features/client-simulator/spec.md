@@ -28,7 +28,7 @@ scripted failures.
 
 ## What it does not do
 No application-key credential or capability enforcement (any credentials authorize; the simulator's own token is
-still required on account operations); no encryption, Object Lock, replication, CORS, lifecycle or real
+still required on account operations); no encryption, upload-time Object Lock or deletion enforcement, replication, CORS, lifecycle or real
 cryptographic download-authorization signature validation; no real network. It
 does not replace live verification, and a passing simulator test says nothing about those behaviors. It is not the
 standalone simulator of any integration harness.
@@ -36,13 +36,13 @@ standalone simulator of any integration harness.
 ## Limits & caveats
 Subset only. After valid simulator authorization, these return HTTP 501 `unsupported_operation` with a B2-shaped
 error body (`status`, `code`, `message`): `b2_list_unfinished_large_files` and `b2_list_parts` (so
-resume is not exercisable), `b2_update_file_retention`, `b2_update_file_legal_hold`, and every other v4 endpoint
+resume is not exercisable), `b2_update_file_legal_hold`, and every other v4 endpoint
 not in the supported list. The simulator also implements v3 and v4 `b2_create_key`, v4 `b2_list_keys` and
 `b2_delete_key`, with synthetic secrets returned once and deterministic pagination, plus `b2_hide_file`
 with version-preserving markers, and `b2_copy_file`/`b2_copy_part` with range, metadata and
 customer-key validation; synthetic download grants also enforce bucket, prefix, expiry and a disposition
 when one was bound at issuance. An unbound grant can use a response disposition override. Notification-rule calls
-store and validate bucket rules without delivering webhooks. This models key management
+store and validate bucket rules without delivering webhooks. Retention updates enforce the documented transition rules even for expired settings, matching the sibling simulator; deletion does not yet enforce them. Live B2 behavior for expired-setting updates remains unverified. This models key management
 but does not enforce key credentials or capabilities. Other paths outside `/b2api/v4/` return 404 `not_found`.
 A call without the simulator token or a valid synthetic download grant returns 401, and
 authorize without HTTP Basic returns 401 `unauthorized`. Every request, including rejected and unsupported ones,
