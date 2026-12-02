@@ -362,7 +362,7 @@ impl std::fmt::Debug for CopyKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CopyKey")
             .field("key", &self.key)
-            .field("id", &"[REDACTED]")
+            .field("id", &self.id.as_ref().map(|_| "[REDACTED]"))
             .finish()
     }
 }
