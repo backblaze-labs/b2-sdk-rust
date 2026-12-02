@@ -1,2 +1,2 @@
 kind: Fixed
-body: Redact caller-supplied SSE-C key labels in Debug diagnostics.
+body: Redact SSE-C key labels and credential-bearing file info in key, upload, copy, and file-version Debug diagnostics without changing wire metadata.
