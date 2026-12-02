@@ -1,0 +1,2 @@
+kind: Fixed
+body: Redact SSE-C key labels and credential-bearing file info in key, upload, copy, and file-version Debug diagnostics without changing wire metadata.

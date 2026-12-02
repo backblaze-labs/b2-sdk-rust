@@ -411,8 +411,8 @@ impl Drop for CleanupCompletion {
     }
 }
 
-/// Options for a file upload.
-#[derive(Debug, Clone)]
+/// Options for a file upload. `Debug` redacts file info, including SSE-C key labels.
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct UploadOptions {
     pub(super) content_type: String,
@@ -941,5 +941,27 @@ impl FilesClient {
         }
         serde_json::from_slice(response.body())
             .map_err(|_| Error::serialization("invalid upload response"))
+    }
+}
+
+impl std::fmt::Debug for UploadOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UploadOptions")
+            .field("content_type", &self.content_type)
+            .field("content_type_explicit", &self.content_type_explicit)
+            .field("file_info", &"[REDACTED]")
+            .field("customer_key", &self.customer_key)
+            .field("sse_b2", &self.sse_b2)
+            .field("file_retention", &self.file_retention)
+            .field("legal_hold", &self.legal_hold)
+            .field("whole_file_sha1", &self.whole_file_sha1)
+            .field("part_size", &self.part_size)
+            .field("concurrency", &self.concurrency)
+            .field("resume", &self.resume)
+            .field("progress_callback", &self.progress_callback)
+            .field("progress_meter", &self.progress_meter)
+            .field("cleanup_tracker", &self.cleanup_tracker)
+            .field("cancel_signal", &self.cancel_signal)
+            .finish()
     }
 }

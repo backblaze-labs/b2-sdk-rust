@@ -36,7 +36,8 @@ impl From<SseCustomerKey> for EncryptionRequest {
 }
 
 /// A caller-chosen, non-secret label for a customer-managed key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` redacts the label; `as_str` and wire metadata retain the explicit value.
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyId(String);
 impl KeyId {
     /// Validate a nonempty label without control characters. Pairing it with a key also rejects
@@ -153,5 +154,102 @@ impl TryFrom<&[u8]> for SseCustomerKey {
 impl fmt::Debug for SseCustomerKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SseCustomerKey([REDACTED])")
+    }
+}
+
+impl fmt::Debug for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeyId([REDACTED])")
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_regression {
+    use super::*;
+    #[test]
+    fn customer_key_and_id_debug_redact() {
+        let id = KeyId::new("key-label-canary").unwrap();
+        let key = SseCustomerKey::new([0x41; 32])
+            .with_key_id(id.clone())
+            .unwrap();
+        for output in [
+            format!("{id:?}"),
+            format!("{id:#?}"),
+            format!("{key:?}"),
+            format!("{key:#?}"),
+        ] {
+            assert!(!output.contains("key-label-canary"), "key label leaked");
+            assert!(!output.contains("QUFBQUFB"), "key bytes leaked");
+            assert!(output.contains("[REDACTED]"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod copy_label_regression {
+    #[test]
+    fn copy_options_debug_redacts_legacy_key_labels() {
+        use super::SseCustomerKey;
+        use crate::files::copy::CopyOptions;
+        for value in [
+            CopyOptions::default().source_sse(
+                SseCustomerKey::new([0x41; 32]),
+                Some("copy-label-canary".into()),
+            ),
+            CopyOptions::default().destination_sse(
+                SseCustomerKey::new([0x41; 32]),
+                Some("copy-label-canary".into()),
+            ),
+        ] {
+            for output in [format!("{value:?}"), format!("{value:#?}")] {
+                assert!(!output.contains("copy-label-canary"));
+                assert!(output.contains("[REDACTED]"));
+            }
+        }
+    }
+
+    #[test]
+    fn copy_options_debug_preserves_legacy_key_id_presence() {
+        use super::SseCustomerKey;
+        use crate::files::copy::CopyOptions;
+        let key = SseCustomerKey::new([0x41; 32]);
+        let absent = format!("{:?}", CopyOptions::default().source_sse(key.clone(), None));
+        let present = format!(
+            "{:?}",
+            CopyOptions::default().source_sse(key, Some("private-label".into()))
+        );
+
+        assert!(absent.contains("id: None"));
+        assert!(present.contains("Some(\"[REDACTED]\")"));
+        assert!(!present.contains("private-label"));
+    }
+}
+
+#[cfg(test)]
+mod metadata_label_regression {
+    #[test]
+    fn metadata_containers_debug_redact_key_labels() {
+        use crate::files::{copy::CopyMetadata, upload::UploadOptions};
+        let options = UploadOptions::default().file_info("sse_c_key_id", "metadata-label-canary");
+        let copy = CopyMetadata::Replace {
+            content_type: "application/octet-stream".into(),
+            info: [("sse_c_key_id".into(), "metadata-label-canary".into())].into(),
+        };
+        let mut version: crate::types::file::FileVersion =
+            serde_json::from_str(include_str!("../tests/fixtures/v4/upload_file.json")).unwrap();
+        version
+            .file_info
+            .insert("sse_c_key_id".into(), "metadata-label-canary".into());
+        for output in [
+            format!("{options:?}"),
+            format!("{options:#?}"),
+            format!("{copy:?}"),
+            format!("{copy:#?}"),
+            format!("{version:?}"),
+            format!("{version:#?}"),
+        ] {
+            assert!(!output.contains("metadata-label-canary"));
+            assert!(output.contains("[REDACTED]"));
+        }
     }
 }

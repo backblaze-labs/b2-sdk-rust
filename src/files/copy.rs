@@ -52,8 +52,8 @@ impl FromStr for CopyRange {
         Self::new(start, end)
     }
 }
-/// Copy source metadata or completely replace it.
-#[derive(Debug, Clone, Default)]
+/// Copy source metadata or completely replace it. `Debug` redacts replacement file info.
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub enum CopyMetadata {
     /// Retain the source's metadata. With SSE-C re-keying, the SDK reads source metadata and
@@ -69,7 +69,7 @@ pub enum CopyMetadata {
         info: BTreeMap<String, String>,
     },
 }
-/// Options for copying a file version.
+/// Options for copying a file version. `Debug` redacts customer keys and key labels.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct CopyOptions {
@@ -79,7 +79,7 @@ pub struct CopyOptions {
     destination_sse: Option<CopyKey>,
     destination_sse_b2: bool,
 }
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CopyKey {
     key: SseCustomerKey,
     id: Option<String>,
@@ -355,5 +355,27 @@ impl FilesClient {
             return Err(Error::serialization("invalid copied part response"));
         }
         Ok(result)
+    }
+}
+
+impl std::fmt::Debug for CopyKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CopyKey")
+            .field("key", &self.key)
+            .field("id", &self.id.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for CopyMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Copy => f.write_str("Copy"),
+            Self::Replace { content_type, .. } => f
+                .debug_struct("Replace")
+                .field("content_type", content_type)
+                .field("info", &"[REDACTED]")
+                .finish(),
+        }
     }
 }
