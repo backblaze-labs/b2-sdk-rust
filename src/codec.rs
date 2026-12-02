@@ -76,6 +76,19 @@ fn check_name(name: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Encode a download path while rejecting segments normalized by URL clients.
+/// The [WHATWG URL path parser](https://url.spec.whatwg.org/#path-state) removes single-dot
+/// segments and shortens paths for double-dot segments, including percent-encoded dots.
+#[cfg(feature = "unstable-data-plane")]
+pub(crate) fn encode_download_name(name: &str) -> Result<String, crate::Error> {
+    if name.split('/').any(|segment| matches!(segment, "." | "..")) {
+        return Err(crate::Error::invalid_config(
+            "dot segments cannot be used in download paths because URL clients normalize them",
+        ));
+    }
+    encode_file_name(name).map_err(|_| crate::Error::invalid_config("invalid file name"))
+}
+
 /// Encodes a file name for `X-Bz-File-Name` or a download URL path. Rejects an empty name or one
 /// over 1,024 UTF-8 bytes.
 pub fn encode_file_name(name: &str) -> Result<String, CoreError> {

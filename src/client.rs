@@ -225,9 +225,156 @@ impl Client {
         crate::buckets::BucketsClient::new(self.clone())
     }
 
+    /// Access file operations.
+    #[cfg(feature = "unstable-data-plane")]
+    pub fn files(&self) -> crate::files::FilesClient {
+        crate::files::FilesClient::new(self.clone())
+    }
+
+    /// Access native download URL and authorization operations.
+    #[cfg(feature = "unstable-data-plane")]
+    pub fn urls(&self) -> crate::urls::UrlClient {
+        crate::urls::UrlClient::new(self.clone())
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn download_base(&self) -> String {
+        self.inner
+            .current()
+            .0
+            .download_url
+            .trim_end_matches('/')
+            .to_owned()
+    }
+
+    /// Access application-key operations.
+    #[cfg(feature = "unstable-data-plane")]
+    pub fn keys(&self) -> crate::keys::KeysClient {
+        crate::keys::KeysClient::new(self.clone())
+    }
+
     /// The key's scope from the current session (which buckets it is limited to).
     pub(crate) fn allowed(&self) -> crate::types::auth::Allowed {
         self.inner.current().0.allowed.clone()
+    }
+
+    /// Send a streaming download request through the shared authorization-refresh gate.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) async fn download_response(
+        &self,
+        path: &str,
+        range: Option<&str>,
+    ) -> Result<Response<crate::transport::ResponseBody>, Error> {
+        use futures_util::StreamExt;
+        let mut refreshed = false;
+        loop {
+            let (session, generation) = self.inner.current();
+            let url = format!("{}{}", session.download_url.trim_end_matches('/'), path);
+            host::validate(&url, self.inner.host_policy)?;
+            let mut token = HeaderValue::from_str(session.token()).map_err(|_| {
+                Error::invalid_config("authorization token is not a valid header value")
+            })?;
+            token.set_sensitive(true);
+            let mut builder = Request::builder()
+                .method(Method::GET)
+                .uri(url)
+                .header(header::AUTHORIZATION, token)
+                .header(header::USER_AGENT, self.inner.user_agent.as_str())
+                .header(header::ACCEPT_ENCODING, "identity");
+            if let Some(range) = range {
+                builder = builder.header(header::RANGE, range);
+            }
+            let request = builder
+                .body(Bytes::new())
+                .map_err(|_| Error::invalid_config("building download request"))?;
+            let response = self.inner.transport.execute_stream(request).await?;
+            if response.status() != StatusCode::UNAUTHORIZED {
+                return Ok(response);
+            }
+            let (parts, mut body) = response.into_parts();
+            let mut data = bytes::BytesMut::new();
+            while let Some(chunk) = body.next().await {
+                let chunk = chunk?;
+                if data.len().saturating_add(chunk.len()) > 65_536 {
+                    return Err(Error::api_status(
+                        401,
+                        "download authorization response is too large",
+                    ));
+                }
+                data.extend_from_slice(&chunk);
+            }
+            let buffered = Response::from_parts(parts, data.freeze());
+            if should_reauth(&buffered) {
+                if refreshed {
+                    return Err(Error::api_status(
+                        401,
+                        "request remained unauthorized after re-authorizing",
+                    ));
+                }
+                self.inner.refresh(generation).await?;
+                refreshed = true;
+                continue;
+            }
+            let (parts, body) = buffered.into_parts();
+            let stream: crate::transport::ResponseBody =
+                Box::pin(futures_util::stream::once(async move { Ok(body) }));
+            return Ok(Response::from_parts(parts, stream));
+        }
+    }
+
+    /// Apply the transfer backoff before retrying a broken response body.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) async fn download_retry_delay(&self, failed_attempt: u32) {
+        let mut jitter = retry::policy::Jitter::new(self.inner.next_seed());
+        let delay = self.inner.policy.jittered(
+            self.inner.policy.backoff(failed_attempt),
+            jitter.next_unit(),
+        );
+        self.inner.sleeper.sleep(delay).await;
+    }
+
+    /// Execute a download request with the remaining transfer retry budget.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) async fn download_with_retry(
+        &self,
+        path: &str,
+        range: Option<&str>,
+        budget: u32,
+    ) -> (Result<Response<crate::transport::ResponseBody>, Error>, u32) {
+        use futures_util::StreamExt;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let attempts = AtomicU32::new(0);
+        let mut policy = self.inner.policy;
+        policy.transfer_tries = budget;
+        let result = retry::run(
+            &policy,
+            self.inner.sleeper.as_ref(),
+            CallClass::Transfer,
+            retry::Idempotency::Idempotent,
+            self.inner.next_seed(),
+            |_| async {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                let response = self.download_response(path, range).await?;
+                if !is_retryable_status(response.status().as_u16()) {
+                    return Ok(response);
+                }
+                let (parts, mut body) = response.into_parts();
+                let mut data = bytes::BytesMut::new();
+                while let Some(chunk) = body.next().await {
+                    let chunk = chunk?;
+                    if data.len().saturating_add(chunk.len()) > 65_536 {
+                        break;
+                    }
+                    data.extend_from_slice(&chunk);
+                }
+                Err(Error::from_api_response(&Response::from_parts(
+                    parts,
+                    data.freeze(),
+                )))
+            },
+        )
+        .await;
+        (result, attempts.load(Ordering::SeqCst))
     }
 
     /// Sends an authorized JSON `POST` to the B2 Native API `endpoint` (for example
@@ -237,12 +384,21 @@ impl Client {
     /// Returns an [`crate::ErrorKind::Api`] error only when a refresh-eligible `401` persists after a single
     /// re-authorize, and an [`crate::ErrorKind::Transport`] error when the exchange cannot complete.
     pub async fn post_json(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
+        self.post_json_versioned(4, endpoint, body).await
+    }
+
+    async fn post_json_versioned(
+        &self,
+        version: u8,
+        endpoint: &str,
+        body: Bytes,
+    ) -> Result<Response<Bytes>, Error> {
         let mut refreshed = false;
         loop {
             let (session, generation) = self.inner.current();
-            let request = self
-                .inner
-                .build_api_request(endpoint, &session, body.clone())?;
+            let request =
+                self.inner
+                    .build_api_request(version, endpoint, &session, body.clone())?;
             let response = self.inner.transport.execute(request).await?;
 
             if response.status() == StatusCode::UNAUTHORIZED && should_reauth(&response) {
@@ -269,6 +425,15 @@ impl Client {
     /// A success or a non-retryable HTTP status is returned as `Ok(response)` for the caller to
     /// classify; a transport/timeout failure or an exhausted retryable status returns `Err`.
     pub async fn send_api(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
+        self.send_api_versioned(4, endpoint, body).await
+    }
+
+    pub(crate) async fn send_api_versioned(
+        &self,
+        version: u8,
+        endpoint: &str,
+        body: Bytes,
+    ) -> Result<Response<Bytes>, Error> {
         let idempotency = retry::idempotency_of(endpoint);
         let seed = self.inner.next_seed();
         retry::run(
@@ -281,7 +446,7 @@ impl Client {
                 let this = self;
                 let body = body.clone();
                 async move {
-                    let response = this.post_json(endpoint, body).await?;
+                    let response = this.post_json_versioned(version, endpoint, body).await?;
                     if is_retryable_status(response.status().as_u16()) {
                         // Turn a transient HTTP status into a classified error the executor can act
                         // on; a permanent status (400/403/…) is returned for the caller to classify.
@@ -344,12 +509,13 @@ impl ClientInner {
     /// sensitive (R5).
     fn build_api_request(
         &self,
+        version: u8,
         endpoint: &str,
         session: &AuthSession,
         body: Bytes,
     ) -> Result<Request<Bytes>, Error> {
         let url = format!(
-            "{}/b2api/v4/{endpoint}",
+            "{}/b2api/v{version}/{endpoint}",
             session.api_url.trim_end_matches('/')
         );
         let mut token = HeaderValue::from_str(session.token()).map_err(|_| {

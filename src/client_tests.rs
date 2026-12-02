@@ -874,3 +874,41 @@ async fn send_api_retries_a_transient_503_then_succeeds() {
         "a transient 503 is retried by the executor, never re-authorized"
     );
 }
+
+// keys-crud R1: account-wide and single-bucket keys require the v3 create endpoint.
+#[tokio::test]
+async fn keys_create_uses_v3_and_preserves_v4_for_other_calls() {
+    #[derive(Debug)]
+    struct Paths(std::sync::Mutex<Vec<String>>);
+    impl HttpTransport for Paths {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let path = request.uri().path().to_owned();
+            self.0.lock().unwrap().push(path.clone());
+            let body = if path.ends_with("b2_authorize_account") {
+                Bytes::copy_from_slice(MASTER.as_bytes())
+            } else {
+                empty_body()
+            };
+            Box::pin(async move { Ok(reply(200, body)) })
+        }
+    }
+    let paths = Arc::new(Paths(std::sync::Mutex::new(Vec::new())));
+    let client = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new().transport(paths.clone()),
+    )
+    .await
+    .unwrap();
+    client
+        .send_api_versioned(3, "b2_create_key", empty_body())
+        .await
+        .unwrap();
+    client.send_api("b2_list_keys", empty_body()).await.unwrap();
+    let seen = paths.0.lock().unwrap();
+    assert_eq!(seen[1], "/b2api/v3/b2_create_key");
+    assert_eq!(seen[2], "/b2api/v4/b2_list_keys");
+}

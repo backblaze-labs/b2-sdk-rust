@@ -1,0 +1,576 @@
+//! Streaming file downloads by name.
+use crate::client::Client;
+use crate::error::Error;
+use crate::files::FilesClient;
+use crate::transport::ResponseBody;
+use crate::types::{BucketName, FileId};
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
+use sha1::{Digest, Sha1};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+/// Options for a file download.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct DownloadOptions {
+    offset: i64,
+    length: i64,
+}
+impl Default for DownloadOptions {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            length: -1,
+        }
+    }
+}
+impl DownloadOptions {
+    /// Select an offset and length; zero returns no bytes and a negative length means the remainder.
+    /// Download operations reject a negative offset with `InvalidConfig`,
+    /// including when the length is zero; this builder does not validate it.
+    pub fn range(mut self, offset: i64, length: i64) -> Self {
+        self.offset = offset;
+        self.length = length;
+        self
+    }
+}
+
+/// A server response did not match the requested byte range.
+#[derive(Debug)]
+pub struct InvalidRangeResponse {
+    message: String,
+}
+impl std::fmt::Display for InvalidRangeResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for InvalidRangeResponse {}
+
+fn decimal(value: &str) -> Option<u64> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+fn range_error(offset: u64, reason: &str) -> Error {
+    let message = format!("GET range at offset {offset}: {reason}");
+    Error::stream_io(message.clone()).with_source(Box::new(InvalidRangeResponse { message }))
+}
+
+/// Validate the status and range headers before allowing response bytes to be read.
+pub(crate) fn validate_range_reply(
+    status: http::StatusCode,
+    headers: &http::HeaderMap,
+    offset: u64,
+    requested: Option<u64>,
+) -> Result<u64, Error> {
+    let length = headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(decimal)
+        .ok_or_else(|| range_error(offset, "missing or invalid Content-Length"))?;
+    if status == http::StatusCode::OK {
+        if offset != 0 || requested.is_some_and(|limit| length > limit) {
+            return Err(range_error(offset, "invalid 200 Content-Length or offset"));
+        }
+        return Ok(length);
+    }
+    if status != http::StatusCode::PARTIAL_CONTENT {
+        return Err(range_error(offset, "expected 206"));
+    }
+    let raw = headers
+        .get(http::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| range_error(offset, "missing Content-Range"))?;
+    let (span, total) = raw
+        .strip_prefix("bytes ")
+        .and_then(|v| v.split_once('/'))
+        .ok_or_else(|| range_error(offset, "invalid Content-Range"))?;
+    let (start, end) = span
+        .split_once('-')
+        .ok_or_else(|| range_error(offset, "invalid Content-Range"))?;
+    let (start, end, total) = (decimal(start), decimal(end), decimal(total));
+    let (start, end, total) = match (start, end, total) {
+        (Some(a), Some(b), Some(c)) => (a, b, c),
+        _ => return Err(range_error(offset, "invalid Content-Range")),
+    };
+    if start != offset || end < start || total <= end {
+        return Err(range_error(offset, "invalid Content-Range bounds"));
+    }
+    let available = total - start;
+    let expected = requested.map_or(available, |value| value.min(available));
+    if end - start + 1 != expected || length != expected {
+        return Err(range_error(
+            offset,
+            "Content-Range and Content-Length do not match requested range",
+        ));
+    }
+    Ok(length)
+}
+
+/// Metadata available before response bytes are read.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct DownloadMetadata {
+    /// Content length in bytes.
+    pub content_length: u64,
+    /// File ID when the service supplied one.
+    pub file_id: Option<FileId>,
+    /// Response content type when supplied.
+    pub content_type: Option<String>,
+    /// Full-file checksum reported by the service, if present. The `unverified:` prefix is removed and hexadecimal digits are lowercased.
+    pub content_sha1: Option<String>,
+    /// Percent-decoded custom file metadata.
+    pub file_info: std::collections::BTreeMap<String, String>,
+}
+
+/// Whether a completed read has a verified checksum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Verification {
+    /// Reading has not completed.
+    Pending,
+    /// A complete object matched its expected SHA-1.
+    Verified,
+    /// A partial read or a missing digest cannot be verified.
+    Unavailable,
+    /// The completed object's checksum did not match.
+    Failed,
+}
+
+type ResumeFuture =
+    Pin<Box<dyn Future<Output = (Result<http::Response<ResponseBody>, Error>, u32)> + Send>>;
+
+/// A streaming response and its metadata.
+pub struct DownloadReader {
+    metadata: DownloadMetadata,
+    body: ResponseBody,
+    remaining: Option<u64>,
+    expected_sha1: Option<String>,
+    full_object: bool,
+    hasher: Sha1,
+    verification: Verification,
+    finished: bool,
+    client: Option<Client>,
+    start_offset: u64,
+    object_total: Option<u64>,
+    transferred: u64,
+    bounded: bool,
+    attempts: u32,
+    resume: Option<ResumeFuture>,
+    read_buffer: Bytes,
+}
+impl DownloadReader {
+    /// Return the response metadata.
+    pub fn metadata(&self) -> &DownloadMetadata {
+        &self.metadata
+    }
+    /// Report whether checksum verification has completed.
+    pub fn verification(&self) -> Verification {
+        self.verification
+    }
+    fn start_resume(&mut self, original: Error) -> Result<(), Error> {
+        let Some(id) = self.metadata.file_id.as_ref() else {
+            return Err(original);
+        };
+        let Some(client) = self.client.clone() else {
+            return Err(original);
+        };
+        if self.attempts >= 20 {
+            return Err(original);
+        }
+        let start = self
+            .start_offset
+            .checked_add(self.transferred)
+            .ok_or_else(|| Error::invalid_config("download offset overflows"))?;
+        let remaining = self.remaining.unwrap_or(0);
+        let range = if self.bounded {
+            let end = start
+                .checked_add(remaining.saturating_sub(1))
+                .ok_or_else(|| Error::invalid_config("download range overflows"))?;
+            format!("bytes={start}-{end}")
+        } else {
+            format!("bytes={start}-")
+        };
+        let path = format!(
+            "/b2api/v4/b2_download_file_by_id?fileId={}",
+            crate::codec::encode_info(id.as_str())
+        );
+        let requested = self.bounded.then_some(remaining);
+        let budget = 20 - self.attempts;
+        let failed_attempt = self.attempts;
+        let object_total = self.object_total;
+        self.resume = Some(Box::pin(async move {
+            client.download_retry_delay(failed_attempt).await;
+            let (result, used) = client
+                .download_with_retry(&path, Some(&range), budget)
+                .await;
+            let result = result.and_then(|response| {
+                if !response.status().is_success() {
+                    return Err(Error::api_status(
+                        response.status().as_u16(),
+                        "download resume failed",
+                    ));
+                }
+                let resumed_length =
+                    validate_range_reply(response.status(), response.headers(), start, requested)?;
+                let resumed_total = if response.status() == http::StatusCode::OK {
+                    Some(resumed_length)
+                } else {
+                    response
+                        .headers()
+                        .get(http::header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.rsplit_once('/'))
+                        .and_then(|(_, value)| decimal(value))
+                };
+                if resumed_total != object_total {
+                    return Err(range_error(start, "object total changed during download"));
+                }
+                Ok(response)
+            });
+            (result, used)
+        }));
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Option<Result<Bytes, Error>> {
+        self.finished = true;
+        if self.remaining != Some(0) {
+            self.verification = Verification::Unavailable;
+            return Some(Err(Error::stream_io(
+                "download ended before Content-Length",
+            )));
+        }
+        if self.full_object
+            && let Some(expected) = &self.expected_sha1
+        {
+            let digest = self.hasher.clone().finalize();
+            let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            if actual != *expected {
+                self.verification = Verification::Failed;
+                return Some(Err(Error::checksum_mismatch("download SHA-1 mismatch")));
+            }
+            self.verification = Verification::Verified;
+            return None;
+        }
+        self.verification = Verification::Unavailable;
+        None
+    }
+}
+impl Stream for DownloadReader {
+    type Item = Result<Bytes, Error>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        loop {
+            if !self.read_buffer.is_empty() {
+                let buffered = std::mem::take(&mut self.read_buffer);
+                return Poll::Ready(Some(Ok(buffered)));
+            }
+            if self.finished {
+                return Poll::Ready(None);
+            }
+            if let Some(resume) = &mut self.resume {
+                match resume.as_mut().poll(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready((Ok(response), used)) => {
+                        self.attempts += used;
+                        self.resume = None;
+                        self.body = response.into_body();
+                        continue;
+                    }
+                    Poll::Ready((Err(error), used)) => {
+                        self.attempts += used;
+                        self.resume = None;
+                        self.finished = true;
+                        self.verification = Verification::Unavailable;
+                        return Poll::Ready(Some(Err(error)));
+                    }
+                }
+            }
+            if self.remaining == Some(0) {
+                return Poll::Ready(self.finish());
+            }
+            match self.body.as_mut().poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    let n = self
+                        .remaining
+                        .map_or(chunk.len(), |left| (left.min(chunk.len() as u64)) as usize);
+                    if let Some(left) = &mut self.remaining {
+                        *left -= n as u64;
+                    }
+                    self.transferred += n as u64;
+                    self.hasher.update(&chunk[..n]);
+                    return Poll::Ready(Some(Ok(chunk.slice(..n))));
+                }
+                Poll::Ready(Some(Err(error))) => match self.start_resume(error.into()) {
+                    Ok(()) => {
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                    Err(error) => {
+                        self.finished = true;
+                        self.verification = Verification::Unavailable;
+                        return Poll::Ready(Some(Err(error)));
+                    }
+                },
+                Poll::Ready(None) => {
+                    if self.remaining != Some(0) {
+                        match self
+                            .start_resume(Error::stream_io("download ended before Content-Length"))
+                        {
+                            Ok(()) => {
+                                cx.waker().wake_by_ref();
+                                return Poll::Pending;
+                            }
+                            Err(error) => {
+                                self.finished = true;
+                                self.verification = Verification::Unavailable;
+                                return Poll::Ready(Some(Err(error)));
+                            }
+                        }
+                    }
+                    return Poll::Ready(self.finish());
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for DownloadReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        loop {
+            match Stream::poll_next(self.as_mut(), cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => return Poll::Ready(Ok(())),
+                Poll::Ready(Some(Err(error))) => {
+                    return Poll::Ready(Err(std::io::Error::other(error)));
+                }
+                Poll::Ready(Some(Ok(bytes))) if bytes.is_empty() => continue,
+                Poll::Ready(Some(Ok(bytes))) => {
+                    let count = bytes.len().min(buf.remaining());
+                    buf.put_slice(&bytes[..count]);
+                    self.read_buffer = bytes.slice(count..);
+                    return Poll::Ready(Ok(()));
+                }
+            }
+        }
+    }
+}
+
+impl FilesClient {
+    /// Download the visible version of a file by bucket and name.
+    ///
+    /// Names containing a `.` or `..` path segment are rejected because URL parsers normalize
+    /// those segments and can target a different object or bucket. See the
+    /// [WHATWG URL path parser](https://url.spec.whatwg.org/#path-state).
+    pub async fn download_content(
+        &self,
+        bucket: &BucketName,
+        name: &str,
+        options: DownloadOptions,
+    ) -> Result<DownloadReader, Error> {
+        if options.offset < 0 {
+            return Err(Error::invalid_config(
+                "download offset must not be negative",
+            ));
+        }
+        if options.length == 0 {
+            return Ok(DownloadReader {
+                metadata: DownloadMetadata {
+                    content_length: 0,
+                    file_id: None,
+                    content_type: None,
+                    content_sha1: None,
+                    file_info: Default::default(),
+                },
+                body: Box::pin(futures_util::stream::empty()),
+                remaining: Some(0),
+                expected_sha1: None,
+                full_object: false,
+                hasher: Sha1::new(),
+                verification: Verification::Unavailable,
+                finished: false,
+                client: None,
+                start_offset: 0,
+                object_total: None,
+                transferred: 0,
+                bounded: false,
+                attempts: 0,
+                resume: None,
+                read_buffer: Bytes::new(),
+            });
+        }
+        let range = if options.length < 0 {
+            if options.offset == 0 {
+                None
+            } else {
+                Some(format!("bytes={}-", options.offset))
+            }
+        } else {
+            let end = options
+                .offset
+                .checked_add(options.length - 1)
+                .ok_or_else(|| Error::invalid_config("download range overflows"))?;
+            Some(format!("bytes={}-{end}", options.offset))
+        };
+        let path = format!(
+            "/file/{}/{}",
+            crate::codec::encode_info(bucket.as_str()),
+            crate::codec::encode_download_name(name)?
+        );
+        let (response, attempts) = self
+            .client
+            .download_with_retry(&path, range.as_deref(), 20)
+            .await;
+        let response = response?;
+        if response.status() == http::StatusCode::RANGE_NOT_SATISFIABLE {
+            return Ok(DownloadReader {
+                metadata: DownloadMetadata {
+                    content_length: 0,
+                    file_id: None,
+                    content_type: None,
+                    content_sha1: None,
+                    file_info: Default::default(),
+                },
+                body: Box::pin(futures_util::stream::empty()),
+                remaining: Some(0),
+                expected_sha1: None,
+                full_object: false,
+                hasher: Sha1::new(),
+                verification: Verification::Unavailable,
+                finished: false,
+                client: None,
+                start_offset: 0,
+                object_total: None,
+                transferred: 0,
+                bounded: false,
+                attempts: 0,
+                resume: None,
+                read_buffer: Bytes::new(),
+            });
+        }
+        if !matches!(
+            response.status(),
+            http::StatusCode::OK | http::StatusCode::PARTIAL_CONTENT
+        ) {
+            let (parts, mut body) = response.into_parts();
+            let mut data = bytes::BytesMut::new();
+            while let Some(chunk) = body.next().await {
+                let chunk = chunk?;
+                if data.len().saturating_add(chunk.len()) > 65_536 {
+                    break;
+                }
+                data.extend_from_slice(&chunk);
+            }
+            return Err(Error::from_api_response(&http::Response::from_parts(
+                parts,
+                data.freeze(),
+            )));
+        }
+        let headers = response.headers();
+        let length = if range.is_some() {
+            validate_range_reply(
+                response.status(),
+                headers,
+                options.offset as u64,
+                (options.length > 0).then_some(options.length as u64),
+            )?
+        } else {
+            headers
+                .get(http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(decimal)
+                .ok_or_else(|| Error::stream_io("missing or invalid Content-Length"))?
+        };
+        let mut file_info = std::collections::BTreeMap::new();
+        for (name, value) in headers {
+            if let Some(encoded_name) = name.as_str().strip_prefix("x-bz-info-") {
+                let key = crate::codec::decode_info(encoded_name)
+                    .map_err(|_| Error::serialization("invalid file-info header name"))?;
+                let raw = value
+                    .to_str()
+                    .map_err(|_| Error::serialization("invalid file-info header value"))?;
+                let decoded = crate::codec::decode_info(raw)
+                    .map_err(|_| Error::serialization("invalid file-info header value"))?;
+                file_info.insert(key, decoded);
+            }
+        }
+        let content_sha1 = headers
+            .get("x-bz-content-sha1")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.strip_prefix("unverified:").unwrap_or(v))
+            .filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|v| v.to_ascii_lowercase());
+        let checksum = headers
+            .get("x-bz-content-sha1")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.strip_prefix("unverified:").unwrap_or(v));
+        let checksum = if checksum == Some("none") {
+            headers
+                .get("x-bz-info-large_file_sha1")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| crate::codec::decode_info(v).ok())
+        } else {
+            checksum.map(str::to_owned)
+        };
+        let expected_sha1 = checksum
+            .filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|v| v.to_ascii_lowercase());
+        let total = if response.status() == http::StatusCode::PARTIAL_CONTENT {
+            headers
+                .get(http::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.rsplit_once('/'))
+                .and_then(|(_, n)| decimal(n))
+        } else {
+            Some(length)
+        };
+        let full_object = options.offset == 0 && total == Some(length);
+        let file_id = headers
+            .get("x-bz-file-id")
+            .and_then(|v| v.to_str().ok())
+            .map(FileId::new)
+            .transpose()
+            .map_err(|_| Error::serialization("invalid file ID"))?;
+        let content_type = headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        Ok(DownloadReader {
+            metadata: DownloadMetadata {
+                content_length: length,
+                file_id,
+                content_type,
+                content_sha1,
+                file_info,
+            },
+            body: response.into_body(),
+            remaining: Some(length),
+            expected_sha1,
+            full_object,
+            hasher: Sha1::new(),
+            verification: Verification::Pending,
+            finished: false,
+            client: Some(self.client.clone()),
+            start_offset: options.offset as u64,
+            object_total: total,
+            transferred: 0,
+            bounded: options.length > 0,
+            attempts,
+            resume: None,
+            read_buffer: Bytes::new(),
+        })
+    }
+}

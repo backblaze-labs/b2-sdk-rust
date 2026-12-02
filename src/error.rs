@@ -175,6 +175,18 @@ impl Error {
         }))
     }
 
+    /// Remove server-provided message text from a credential-issuing API error.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn without_response_message(mut self) -> Self {
+        if self.0.kind == ErrorKind::Api {
+            self.0.message = self.0.status.map_or_else(
+                || "B2 authorization failed".to_owned(),
+                |status| format!("B2 returned HTTP {status}"),
+            );
+        }
+        self
+    }
+
     /// The error category (R1).
     pub fn kind(&self) -> ErrorKind {
         self.0.kind

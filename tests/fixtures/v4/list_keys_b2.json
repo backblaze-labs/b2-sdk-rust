@@ -1,0 +1,1 @@
+{"keys":[{"accountId":"12f634bf3cby","applicationKeyId":"00512f95cf4dcf0000000004y","bucketIds":["BUCKET_ID_1","BUCKET_ID_2"],"capabilities":["listKeys","writeKeys","deleteKeys"],"expirationTimestamp":null,"keyName":"all-bucket-key","namePrefix":null,"options":["s3"]}],"nextApplicationKeyId":null}

@@ -29,6 +29,10 @@ pub use simulator::{ScriptedFailure, Simulator};
 /// A boxed, sendable future; keeps [`HttpTransport`] usable as `Arc<dyn HttpTransport>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// A sendable response-body stream. Each item is a bounded transport chunk.
+pub type ResponseBody =
+    Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, TransportError>> + Send + 'static>>;
+
 /// A failure to complete an HTTP exchange at all (connect, TLS, timeout). An HTTP error status is
 /// a normal [`Response`], not a `TransportError`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,4 +67,17 @@ pub trait HttpTransport: Send + Sync + std::fmt::Debug + 'static {
         &self,
         request: Request<Bytes>,
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>>;
+
+    /// Opens a streaming response without collecting its body. Backends without streaming support
+    /// fail explicitly rather than silently buffering an arbitrary-size response.
+    fn execute_stream(
+        &self,
+        _request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
+        Box::pin(async {
+            Err(TransportError::new(
+                "streaming response not supported by transport",
+            ))
+        })
+    }
 }

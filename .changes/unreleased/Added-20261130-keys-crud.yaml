@@ -1,0 +1,3 @@
+kind: Added
+body: Add application key creation, paginated listing and deletion with redacted secrets and locally validated lifetime and scope options.
+time: 2026-11-30T18:00:00-06:00
