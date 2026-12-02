@@ -70,7 +70,7 @@ SDKs page §9 and the fact-sheet large-file limits.
   later parts, send the exact `Content-Length` and `X-Bz-Content-Sha1`, and on a retryable upload failure
   discard the URL and fetch a new one (up to 5 attempts, per `foundation/errors-retries` R7) without
   re-authorizing; later parts keep the renewed URL (blazer `uploadPartWithReupload`). — Verify:
-  `compose_renews_failed_part_url_and_reuses_it`, `compose_cancels_started_file_if_source_is_short`, and `upload_part_inconsistent_response_cancels`.
+  `compose_reads_only_declared_source_length`, `compose_renews_failed_part_url_and_reuses_it`, `compose_cancels_started_file_if_source_is_short`, and `upload_part_inconsistent_response_cancels`.
 - **R7.** `b2_finish_large_file` MUST receive `fileId` and `partSha1Array` in part order, using the SHA-1
   reported by each copy or upload response. On a timeout followed by 400, `foundation/errors-retries` R9
   reconciles through `b2_get_file_info` and success is returned if the file is finalized. — Verify:

@@ -330,11 +330,12 @@ async fn cancel(client: &crate::Client, id: &FileId) -> Result<(), Error> {
 }
 
 async fn spool(
-    mut reader: Box<dyn AsyncRead + Send + Unpin>,
+    reader: Box<dyn AsyncRead + Send + Unpin>,
     len: u64,
 ) -> Result<(std::fs::File, String), Error> {
     use sha1::{Digest, Sha1};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut reader = reader.take(len);
     let temp = tempfile::tempfile()
         .map_err(|e| Error::stream_io("creating temporary part failed").with_source(Box::new(e)))?;
     let mut file = tokio::fs::File::from_std(temp);
@@ -351,9 +352,6 @@ async fn spool(
         size = size
             .checked_add(n as u64)
             .ok_or_else(|| Error::stream_io("part length overflow"))?;
-        if size > len {
-            return Err(Error::stream_io("compose part exceeds declared length"));
-        }
         file.write_all(&buffer[..n]).await.map_err(|e| {
             Error::stream_io("writing temporary part failed").with_source(Box::new(e))
         })?;

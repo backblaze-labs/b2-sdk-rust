@@ -579,12 +579,13 @@ async fn file_root_is_rejected_before_destination_listing() {
     )
     .await
     .unwrap();
+    let before = sim.calls();
     let root = tempfile::NamedTempFile::new().unwrap();
     let error = sync(&client, &bucket, "", root.path(), SyncOptions::default())
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
-    assert_eq!(sim.calls().get("b2_list_file_names"), None);
+    assert_eq!(sim.calls(), before);
 }
 
 #[tokio::test]

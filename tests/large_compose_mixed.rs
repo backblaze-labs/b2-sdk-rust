@@ -781,6 +781,15 @@ impl b2_sdk::transport::HttpTransport for RecordCompose {
         self.events.lock().unwrap().push((path, body));
         b2_sdk::transport::HttpTransport::execute(&self.sim, request)
     }
+    fn execute_stream(
+        &self,
+        request: http::Request<bytes::Bytes>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<b2_sdk::transport::ResponseBody>, b2_sdk::transport::TransportError>,
+    > {
+        b2_sdk::transport::HttpTransport::execute_stream(&self.sim, request)
+    }
     fn execute_upload(
         &self,
         request: http::Request<b2_sdk::transport::RequestBody>,
@@ -798,6 +807,100 @@ impl b2_sdk::transport::HttpTransport for RecordCompose {
         b2_sdk::transport::HttpTransport::execute_upload(&self.sim, request)
     }
 }
+#[tokio::test]
+async fn compose_upload_copy_upload_preserves_order_and_hashes() {
+    use futures_util::StreamExt;
+    use sha1::{Digest, Sha1};
+
+    let sim = Simulator::new();
+    let bucket = sim.seed("compose-upload-copy-upload");
+    let transport = Arc::new(RecordCompose {
+        sim,
+        events: std::sync::Mutex::new(Vec::new()),
+    });
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(transport.clone())
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let uploaded = vec![11u8; 5_000_000];
+    let copied = vec![7u8; 5_000_000];
+    let source = client
+        .files()
+        .upload(
+            &bucket,
+            "src",
+            bytes::Bytes::from(copied.clone()),
+            b2_sdk::UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let expected_hashes = vec![
+        b2_sdk::types::Sha1Digest(Sha1::digest(&uploaded).into()).to_string(),
+        source.content_sha1.to_string(),
+        b2_sdk::types::Sha1Digest(Sha1::digest(b"end").into()).to_string(),
+    ];
+    transport.events.lock().unwrap().clear();
+    let parts = vec![
+        ComposePart::upload(Box::new(std::io::Cursor::new(uploaded.clone())), 5_000_000),
+        ComposePart::copy(
+            source.file_id.clone(),
+            Some(b2_sdk::files::copy::CopyRange::new(0, 4_999_999).unwrap()),
+        ),
+        ComposePart::upload(Box::new(std::io::Cursor::new(b"end".to_vec())), 3),
+    ];
+    let result = client
+        .files()
+        .compose(&bucket, "out", parts, ComposeOptions::default())
+        .await
+        .unwrap();
+    let events = transport.events.lock().unwrap().clone();
+    assert_eq!(
+        events
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "b2_start_large_file",
+            "b2_get_upload_part_url",
+            "b2_upload_part",
+            "b2_copy_part",
+            "b2_upload_part",
+            "b2_finish_large_file",
+        ]
+    );
+    assert_eq!(events[2].1["number"], "1");
+    assert_eq!(events[2].1["sha1"], expected_hashes[0]);
+    assert_eq!(events[3].1["partNumber"], 2);
+    assert_eq!(events[3].1["sourceFileId"], source.file_id.as_str());
+    assert_eq!(events[4].1["number"], "3");
+    assert_eq!(events[4].1["sha1"], expected_hashes[2]);
+    assert_eq!(
+        events[5].1["partSha1Array"],
+        serde_json::json!(expected_hashes)
+    );
+
+    let mut reader = client
+        .files()
+        .download_by_id(
+            &result.file_id,
+            b2_sdk::files::download::DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let mut actual = Vec::new();
+    while let Some(chunk) = reader.next().await {
+        actual.extend_from_slice(&chunk.unwrap());
+    }
+    let expected = [uploaded.as_slice(), copied.as_slice(), b"end"].concat();
+    assert_eq!(actual, expected);
+}
+
 #[tokio::test]
 async fn compose_calls_in_expected_order_and_finishes_with_ordered_hashes() {
     let sim = Simulator::new();
@@ -1202,7 +1305,8 @@ async fn compose_upload_retry_attempts_are_capped_at_five() {
 }
 
 #[tokio::test]
-async fn compose_oversized_source_fails_and_cancels() {
+async fn compose_reads_only_declared_source_length() {
+    use futures_util::StreamExt;
     let sim = Simulator::new();
     let bucket = sim.seed("compose-oversize-source");
     let client = Client::new(
@@ -1215,22 +1319,34 @@ async fn compose_oversized_source_fails_and_cancels() {
     )
     .await
     .unwrap();
+    let mut source = vec![1; 5_000_000];
+    source.extend_from_slice(b"must not be uploaded");
     let parts = vec![
-        ComposePart::upload(
-            Box::new(std::io::Cursor::new(vec![1; 5_000_001])),
-            5_000_000,
-        ),
+        ComposePart::upload(Box::new(std::io::Cursor::new(source)), 5_000_000),
         ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
     ];
-    let error = client
+    let result = client
         .files()
         .compose(&bucket, "out", parts, ComposeOptions::default())
         .await
-        .unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::StreamIo);
-    assert!(error.to_string().contains("exceeds declared length"));
-    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
-    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+        .unwrap();
+    let mut stream = client
+        .files()
+        .download_by_id(
+            &result.file_id,
+            b2_sdk::files::download::DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let mut actual = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        actual.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(actual.len(), 5_000_001);
+    assert!(actual[..5_000_000].iter().all(|byte| *byte == 1));
+    assert_eq!(actual[5_000_000], 2);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
 }
 
 #[derive(Debug)]
