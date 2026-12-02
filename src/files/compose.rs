@@ -525,6 +525,26 @@ mod layout_tests {
         assert!(super::validate_layout(&[super::ComposePart::copy(id, None), upload()]).is_err());
     }
     #[test]
+    fn copied_range_nonzero_start_and_size_boundaries() {
+        let id = crate::types::FileId::new("source").unwrap();
+        let upload =
+            || super::ComposePart::upload(Box::new(std::io::Cursor::new(Vec::<u8>::new())), 1);
+        let valid = |start, end| {
+            super::validate_layout(&[
+                super::ComposePart::copy(
+                    id.clone(),
+                    Some(crate::files::copy::CopyRange::new(start, end).unwrap()),
+                ),
+                upload(),
+            ])
+            .is_ok()
+        };
+        assert!(!valid(5_000_000, 9_999_998));
+        assert!(valid(5_000_000, 9_999_999));
+        assert!(valid(5_000_000, 5_004_999_999));
+        assert!(!valid(5_000_000, 5_005_000_000));
+    }
+    #[test]
     fn compose_total_bound_checked_overflow() {
         assert_eq!(
             super::checked_total(9_999_999_999_999, 1).unwrap(),

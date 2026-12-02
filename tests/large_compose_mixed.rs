@@ -100,6 +100,8 @@ async fn compose_copies_and_uploads_in_order() {
     assert_eq!(sim.calls().get("b2_copy_part"), Some(&1));
     assert_eq!(sim.calls().get("b2_upload_part"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+    settle_spawned_cleanup().await;
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
 
 #[derive(Debug)]
@@ -248,6 +250,7 @@ async fn compose_cancels_started_file_if_source_is_short() {
     assert_eq!(error.kind(), ErrorKind::StreamIo);
     assert!(error.to_string().contains("shorter"));
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+    settle_spawned_cleanup().await;
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
 }
@@ -408,6 +411,8 @@ async fn compose_renews_failed_part_url_and_reuses_it() {
     assert_eq!(sim.calls().get("b2_get_upload_part_url"), Some(&2));
     assert_eq!(sim.calls().get("b2_upload_part"), Some(&3));
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+    settle_spawned_cleanup().await;
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
 
 #[tokio::test]
@@ -547,6 +552,11 @@ async fn copy_part_inconsistent_response_fails() {
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
 }
 
+async fn settle_spawned_cleanup() {
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+}
 async fn wait_for_cancel_call(sim: &Simulator) {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
@@ -707,6 +717,7 @@ async fn finish_timeout_reconciles() {
     assert_eq!(file.content_length, 5_000_001);
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    settle_spawned_cleanup().await;
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
 
@@ -934,6 +945,7 @@ async fn upload_part_inconsistent_response_cancels() {
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Serialization);
     assert!(error.to_string().contains("inconsistent upload part"));
+    settle_spawned_cleanup().await;
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
 }
@@ -1092,12 +1104,12 @@ async fn compose_overlapping_copy_ranges_repeat_source_bytes() {
         .upload(
             &bucket,
             "src",
-            bytes::Bytes::from(vec![7; 5_000_000]),
+            bytes::Bytes::from(vec![7; 10_000_000]),
             b2_sdk::UploadOptions::default(),
         )
         .await
         .unwrap();
-    let range = CopyRange::new(0, 4_999_999).unwrap();
+    let range = CopyRange::new(5_000_000, 9_999_999).unwrap();
     let parts = vec![
         ComposePart::copy(source.file_id.clone(), Some(range)),
         ComposePart::copy(source.file_id.clone(), Some(range)),
@@ -1120,4 +1132,39 @@ async fn compose_overlapping_copy_ranges_repeat_source_bytes() {
         data.extend_from_slice(&chunk.unwrap());
     }
     assert_eq!(data, vec![7; 10_000_000]);
+}
+
+#[tokio::test]
+async fn copied_range_size_boundaries_are_rejected_before_start() {
+    use b2_sdk::files::copy::CopyRange;
+    use b2_sdk::types::FileId;
+    let sim = Simulator::new();
+    let bucket = sim.seed("compose-copy-bounds");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    for (start, end) in [(5_000_000, 9_999_998), (5_000_000, 5_005_000_000)] {
+        let parts = vec![
+            ComposePart::copy(
+                FileId::new("source").unwrap(),
+                Some(CopyRange::new(start, end).unwrap()),
+            ),
+            ComposePart::upload(Box::new(std::io::Cursor::new(vec![1])), 1),
+        ];
+        let error = client
+            .files()
+            .compose(&bucket, "out", parts, ComposeOptions::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+        assert!(error.to_string().contains("part 1"));
+    }
+    assert_eq!(sim.calls().get("b2_start_large_file"), None);
 }

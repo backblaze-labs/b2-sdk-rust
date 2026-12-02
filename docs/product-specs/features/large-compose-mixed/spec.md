@@ -88,7 +88,7 @@ SDKs page §9 and the fact-sheet large-file limits.
 
 ## Design
 
-A `ComposePart` enum has `Copy { source_file_id, range: Option<ByteRange> }` and `Upload { reader, len }`.
+A `ComposePart` enum has `Copy { source: FileId, range: Option<CopyRange> }` and `Upload { reader, len }`.
 `validate_layout` is a pure function (count, per-part rules, checked total) tested without I/O. Execution is a
 sequential loop that reuses the copy primitive of `files-server-side-copy`, the upload-part URL renewal and
 finish reconciliation of `foundation/errors-retries`, and the part-upload path of `large-multipart`. Cleanup

@@ -78,18 +78,48 @@ async fn documented_compose_wire_fixtures_decode_and_send_ordered_hashes() {
         ),
         ComposePart::upload(Box::new(std::io::Cursor::new(b"abc".to_vec())), 3),
     ];
+    let options = ComposeOptions::default()
+        .whole_file_sha1(
+            b2_sdk::types::Sha1Digest::from_hex("0123456789012345678901234567890123456789")
+                .unwrap(),
+        )
+        .last_modified_millis(1234)
+        .retention(b2_sdk::files::retention::FileRetention::new(
+            b2_sdk::types::RetentionMode::Governance,
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(2_000_000_000_000),
+        ))
+        .legal_hold(b2_sdk::types::LegalHold::On);
     let file = client
         .files()
-        .compose(&bucket, "output", parts, ComposeOptions::default())
+        .compose(&bucket, "output", parts, options)
         .await
         .unwrap();
     assert_eq!(file.file_id.as_str(), "fixture-large");
     assert_eq!(file.content_length, 5_000_003);
     let calls = transport.calls.lock().unwrap();
+    let start = calls
+        .iter()
+        .find(|(name, _)| name == "b2_start_large_file")
+        .unwrap();
+    assert_eq!(start.1["bucketId"], bucket.as_str());
+    assert_eq!(start.1["fileName"], "output");
+    assert_eq!(start.1["contentType"], "application/octet-stream");
+    assert_eq!(
+        start.1["fileInfo"]["large_file_sha1"],
+        "0123456789012345678901234567890123456789"
+    );
+    assert_eq!(start.1["fileInfo"]["src_last_modified_millis"], "1234");
+    assert_eq!(
+        start.1["fileRetention"],
+        serde_json::json!({"mode":"governance", "retainUntilTimestamp":2_000_000_000_000_i64})
+    );
+    assert_eq!(start.1["legalHold"], "on");
+    assert!(start.1.get("serverSideEncryption").is_none());
     let finish = calls
         .iter()
         .find(|(name, _)| name == "b2_finish_large_file")
         .unwrap();
+    assert_eq!(finish.1["fileId"], file.file_id.as_str());
     assert_eq!(
         finish.1["partSha1Array"],
         serde_json::json!([
@@ -101,5 +131,38 @@ async fn documented_compose_wire_fixtures_decode_and_send_ordered_hashes() {
         .iter()
         .find(|(name, _)| name == "b2_copy_part")
         .unwrap();
+    assert_eq!(copy.1["sourceFileId"], "fixture-source");
+    assert_eq!(copy.1["largeFileId"], file.file_id.as_str());
+    assert_eq!(copy.1["partNumber"], 1);
     assert_eq!(copy.1["range"], "bytes=0-4999999");
+}
+
+#[tokio::test]
+async fn cancel_request_uses_started_file_id() {
+    let transport = Arc::new(FixtureTransport::default());
+    let client = Client::new(
+        "id",
+        "test-key",
+        ClientOptions::new().transport(transport.clone()),
+    )
+    .await
+    .unwrap();
+    let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    let parts = vec![
+        ComposePart::upload(Box::new(std::io::Cursor::new(vec![1])), 5_000_000),
+        ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
+    ];
+    assert!(
+        client
+            .files()
+            .compose(&bucket, "output", parts, ComposeOptions::default())
+            .await
+            .is_err()
+    );
+    let calls = transport.calls.lock().unwrap();
+    let cancel = calls
+        .iter()
+        .find(|(name, _)| name == "b2_cancel_large_file")
+        .unwrap();
+    assert_eq!(cancel.1["fileId"], "fixture-large");
 }
