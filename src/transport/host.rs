@@ -31,20 +31,20 @@ const SUFFIX: &str = ".backblazeb2.com";
 pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
     let uri: Uri = url
         .parse()
-        .map_err(|_| Error::invalid_url_host(format!("not a valid URL: {url}")))?;
+        .map_err(|_| Error::invalid_url_host("not a valid endpoint URL"))?;
 
     // Userinfo (`user:pass@host`) is rejected under either policy: it is never part of a B2 endpoint
     // and is a classic way to disguise the real host.
     let authority = uri
         .authority()
-        .ok_or_else(|| Error::invalid_url_host(format!("URL has no host: {url}")))?;
+        .ok_or_else(|| Error::invalid_url_host("endpoint URL has no host"))?;
     if authority.as_str().contains('@') {
         return Err(Error::invalid_url_host("URL must not contain userinfo"));
     }
 
     let host = uri
         .host()
-        .ok_or_else(|| Error::invalid_url_host(format!("URL has no host: {url}")))?;
+        .ok_or_else(|| Error::invalid_url_host("endpoint URL has no host"))?;
 
     if policy == HostPolicy::Danger {
         return Ok(uri);

@@ -32,3 +32,47 @@ fn secret_debug_and_display_use_redaction_marker() {
     redacted(&value, "key-canary");
     assert_eq!(format!("{value}"), "[REDACTED]");
 }
+
+#[test]
+fn stored_session_debug_redacts_token() {
+    let value: b2_sdk::auth::store::StoredSession = serde_json::from_value(serde_json::json!({
+        "applicationKeyId":"key-id", "accountId":"account", "authorizationToken":"stored-token-canary",
+        "apiUrl":"https://api.backblazeb2.com", "downloadUrl":"https://f000.backblazeb2.com",
+        "s3ApiUrl":"https://s3.backblazeb2.com", "recommendedPartSize":5000000,
+        "absoluteMinimumPartSize":5000000, "allowed":{"buckets":null,"capabilities":[],"namePrefix":null}
+    })).unwrap();
+    redacted(&value, "stored-token-canary");
+}
+
+#[test]
+fn response_serialization_still_carries_explicit_wire_credentials() {
+    let mut value: AuthorizeAccountResponse =
+        serde_json::from_str(include_str!("fixtures/v4/authorize_account_master.json")).unwrap();
+    value.authorization_token = "wire-token-canary".into();
+    assert_eq!(
+        serde_json::to_value(&value).unwrap()["authorizationToken"],
+        "wire-token-canary"
+    );
+    redacted(&value, "wire-token-canary");
+    let upload: UploadUrlResponse = serde_json::from_value(serde_json::json!({"bucketId":"bucket", "uploadUrl":"https://example.invalid/wire-token-canary", "authorizationToken":"wire-token-canary"})).unwrap();
+    let json = serde_json::to_value(&upload).unwrap();
+    assert_eq!(json["authorizationToken"], "wire-token-canary");
+    assert_eq!(
+        json["uploadUrl"],
+        "https://example.invalid/wire-token-canary"
+    );
+    redacted(&upload, "wire-token-canary");
+}
+
+#[test]
+fn invalid_endpoint_errors_do_not_echo_credentials() {
+    for url in [
+        "https://bad host/path-token-canary",
+        "relative/path-token-canary",
+    ] {
+        let error =
+            b2_sdk::transport::host::validate(url, b2_sdk::transport::host::HostPolicy::Strict)
+                .unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("path-token-canary"));
+    }
+}

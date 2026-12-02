@@ -4,6 +4,9 @@ use super::BucketId;
 use serde::{Deserialize, Serialize};
 
 /// The `b2_get_upload_url` response.
+///
+/// `Debug` redacts both the upload URL and authorization token. Public fields and
+/// JSON serialization retain their raw values; use them only at intentional request boundaries.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

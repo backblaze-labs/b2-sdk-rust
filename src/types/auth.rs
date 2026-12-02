@@ -4,6 +4,9 @@ use super::{AccountId, B2TimestampMillis, BucketId, Capability};
 use serde::{Deserialize, Serialize};
 
 /// The `b2_authorize_account` response.
+///
+/// `Debug` redacts the authorization token. The public field and JSON serialization
+/// retain the raw credential; expose either only at an intentional request boundary.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
