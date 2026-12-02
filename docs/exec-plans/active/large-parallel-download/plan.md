@@ -8,7 +8,9 @@ owner: team:applied-ai
 implements: docs/product-specs/features/large-parallel-download/spec.md
 ---
 
-# Plan: Parallel ranged download of a large file (from intent.md and spec.md)
+# Plan: Parallel ranged download of a large file
+
+Source: [intent](../../../product-specs/features/large-parallel-download/intent.md) and [spec](../../../product-specs/features/large-parallel-download/spec.md).
 
 Wave: 2. Depends on: foundation (Wave 0), files-download-by-id (by-ID chunk requests, SSE-C), files-metadata (file model and response parsing), files-download-content (shared `validate_range_reply`).
 
@@ -25,16 +27,16 @@ Wave: 2. Depends on: foundation (Wave 0), files-download-by-id (by-ID chunk requ
 ## Order of work
 
 1. Pure chunk planner first, with a property-test red: contiguous, non-overlapping, covers `[0, length)`, last chunk shortened, inclusive `bytes=a-b` (R3).
-2. Pinning: name target via the first ranged by-name GET (`bytes=0-<chunk-1>`) reading `X-Bz-File-Id` and total length; ID target via one `HEAD`; fail when no file ID; every later chunk by ID, never by name (R1).
+2. Pinning: name target via the first ranged by-name GET (`bytes=0-<chunk-1>`) reading `X-Bz-File-Id` and total length; ID target via one `HEAD`; fail when no file ID; pre-pin failures may retry by name, but every request after the ID is known—including a retry of chunk 0—uses that ID (R1).
 3. Options: default concurrency 4 (range 1..=32, else `InvalidConfig`), default chunk 10,000,000, chunk size 0 rejected (R4, R9).
-4. Semaphore-bounded workers with a bounded reorder buffer of `concurrency` chunk buffers, a buffer returned only after the consumer drained it; ordered delivery regardless of completion order (R4, R5).
+4. Drive at most `concurrency` request futures from the output stream with `FuturesUnordered` and a bounded reorder buffer; a buffer returns only after the consumer drained it; delivery remains ordered (R4, R5).
 5. Per-chunk validation through the shared `validate_range_reply`; a nonconforming chunk fails the whole download as `ErrorKind::StreamIo` with the `InvalidRangeResponse` source, never retried (R6).
 6. Per-chunk independent retry within the 20-try download budget, reset the chunk buffer, a fatal error cancels siblings (R7).
 7. In-order SHA-1 from `contentSha1` or `large_file_sha1` (case-insensitive); `ChecksumMismatch` at the end, else `verification: Unavailable` (R8).
 8. Empty object: 416 on first chunk, 200 with length 0, or `HEAD` length 0 yields an empty stream with no by-ID chunk request (R9).
-9. Drop or deadline cancels all in-flight chunk tasks and awaits them, zero live tasks after drop (R10).
+9. Drop or deadline drops all in-flight request futures synchronously; no independently spawned tasks remain (R10).
 10. Send the SSE-C key on the pin, the `HEAD` and every chunk (R11).
-11. Torn-read test: name's visible version changes mid-download, output stays the pinned version's bytes (R2).
+11. Torn-read tests: change the visible version mid-download and after chunk 0 truncates; output stays pinned and the chunk-0 retry uses the ID. Separately test pre-pin 503 retries by name (R1, R2).
 12. Add the changie fragment; fill the demo stub; run the green condition below.
 
 ## Risks
@@ -46,7 +48,7 @@ Wave: 2. Depends on: foundation (Wave 0), files-download-by-id (by-ID chunk requ
 ## Done — green condition (ALL hold before the next feature)
 
 - `make verify` green; paste output.
-- These tests pass and each FAILS when reverted: `parallel_pins_file_id_and_never_requests_by_name`, `pin_without_file_id_fails`, `parallel_download_survives_name_change`, `chunk_ranges_cover_length_exactly`, `concurrency_bound_respected`, `concurrency_out_of_range_rejected`, `out_of_order_completion_yields_ordered_bytes`, `reorder_buffer_never_exceeds_concurrency`, `bad_chunk_range_fails_whole_download`, `chunk_retry_is_independent`, `fatal_chunk_error_cancels_siblings`, `parallel_sha1_verified_in_order`, `parallel_sha1_unavailable`, `empty_object_no_chunk_requests`, `chunk_size_zero_rejected`, `default_chunk_size_is_ten_million`, `drop_cancels_all_chunks`, `parallel_sends_sse_c_on_all_requests`.
+- These tests pass and each FAILS when reverted: `parallel_pins_file_id_and_never_requests_by_name`, `pin_without_file_id_fails`, `parallel_download_survives_name_change`, `chunk_zero_retry_uses_pinned_id`, `pre_pin_retry_uses_name`, `chunk_ranges_cover_length_exactly`, `concurrency_bound_respected`, `concurrency_out_of_range_rejected`, `out_of_order_completion_yields_ordered_bytes`, `reorder_buffer_never_exceeds_concurrency`, `bad_chunk_range_fails_whole_download`, `chunk_retry_is_independent`, `fatal_chunk_error_cancels_siblings`, `parallel_sha1_verified_in_order`, `parallel_sha1_unavailable`, `empty_object_no_chunk_requests`, `chunk_size_zero_rejected`, `default_chunk_size_is_ten_million`, `drop_cancels_all_chunks`, `parallel_sends_sse_c_on_all_requests`.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/large_parallel_download.rs` filled; `cargo run` (simulator) reports `large-parallel-download` PASS (not PENDING).
 

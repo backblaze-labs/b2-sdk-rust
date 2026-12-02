@@ -19,7 +19,7 @@ Reads the current rule set (`b2_get_bucket_notification_rules`, GET with a `buck
 No webhook delivery, retry or dead-lettering (that is the service and the receiver). No signature verification or event parsing (`bucket-inbound-webhook`). No setting of suspension state. No cross-process or cross-machine locking. No other target types beyond what the v4 API defines; unknown target types parse into a catch-all variant.
 
 ## Limits & caveats
-Replace-all means two callers racing from a stale read can drop each other's rules; the in-process lock fixes this for one process only, and cross-process safety is the caller's. A rule the service has suspended can only be deleted, not edited: the SDK reads and exposes the suspended state and the caller removes the rule from the replacement list (blazer `b2/notification.go:52-55,69-73`). Reads can carry the signing secret as the service returns it (blazer `b2/notification_rules_wire_test.go:170-172`), so the type redacts it in `Debug`. The simulator does not implement these endpoints, so live or mock tests are required (see `client-simulator`).
+Replace-all means two callers racing from a stale read can drop each other's rules; the in-process lock fixes this for one process only, and cross-process safety is the caller's. A rule the service has suspended can only be deleted, not edited: the SDK reads and exposes the suspended state and the caller removes the rule from the replacement list (blazer `b2/notification.go:52-55,69-73`). Reads can carry the signing secret as the service returns it (blazer `b2/notification_rules_wire_test.go:170-172`), so the type redacts it in `Debug`. The simulator stores and validates rules without delivering webhooks (see `client-simulator`); live delivery still requires separate testing.
 
 Sources: Core SDKs page §9 (defaults); the Blazer usage guide ("Work with buckets" and the matching
 reference rows); the B2 Native API v4 bucket endpoints. Where the usage guide and the Core SDKs page
@@ -41,7 +41,7 @@ path:line cited per requirement); anything blazer does not define is labeled "re
 
 ## Design
 
-`src/buckets/notifications.rs` defines `NotificationRule`, `NotificationTarget` (an extensible enum with a `Webhook` variant and a catch-all), `WebhookTarget`, `CustomHeader` and a `Secret` wrapper shared with the transport-auth redaction type. The two calls are `async fn`s on `BucketsClient` using the shared executor. `update_rules` takes a `tokio::sync::Mutex` from a map keyed by bucket ID held in `ClientInner`, reads, applies the caller's closure to the `Vec`, and writes, holding the per-bucket guard across the awaits (intentional and documented). The map entry is removed when unused to bound memory.
+`src/buckets/notifications.rs` defines `NotificationRule`, `NotificationTarget` (an extensible enum with a `Webhook` variant and a catch-all), `WebhookTarget`, `CustomHeader` and a `Secret` wrapper shared with the transport-auth redaction type. The two calls are `async fn`s on `BucketsClient` using the shared API retry and 401-refresh executor, including an authorized GET path. `update_rules` holds a process-wide per-bucket async lock across its read and write and applies a synchronous fallible closure; the callback error aborts without writing and is returned separately from SDK errors. The registry safely evicts a lock only when no waiter or holder can still reference it. Independently constructed clients in the same process share the registry; other processes are not coordinated.
 
 ## How each constraint in the intent is met
 

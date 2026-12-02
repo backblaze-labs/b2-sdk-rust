@@ -113,6 +113,8 @@ impl fmt::Display for Sha1Digest {
 pub enum ContentSha1 {
     /// A real digest.
     Digest(Sha1Digest),
+    /// A reported SHA-1 that B2 has not verified against the content.
+    Unverified(Sha1Digest),
     /// `none`: a large file, whose SHA-1 lives in the `large_file_sha1` file info entry.
     None,
     /// `hex_digits_at_end`: an upload-side marker, never a response value.
@@ -125,6 +127,9 @@ impl ContentSha1 {
         match s {
             "none" => Ok(Self::None),
             "hex_digits_at_end" => Ok(Self::HexDigitsAtEnd),
+            _ if s.starts_with("unverified:") => {
+                Sha1Digest::from_hex(&s["unverified:".len()..]).map(Self::Unverified)
+            }
             _ => Sha1Digest::from_hex(s).map(Self::Digest),
         }
     }
@@ -134,6 +139,7 @@ impl fmt::Display for ContentSha1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Digest(d) => d.fmt(f),
+            Self::Unverified(d) => write!(f, "unverified:{d}"),
             Self::None => f.write_str("none"),
             Self::HexDigitsAtEnd => f.write_str("hex_digits_at_end"),
         }

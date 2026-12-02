@@ -47,7 +47,7 @@ fn stored_session_debug_redacts_token() {
 }
 
 #[test]
-fn response_serialization_still_carries_explicit_wire_credentials() {
+fn account_response_serializes_and_upload_token_requires_explicit_access() {
     let mut value: AuthorizeAccountResponse =
         serde_json::from_str(include_str!("fixtures/v4/authorize_account_master.json")).unwrap();
     value.authorization_token = "wire-token-canary".into();
@@ -57,10 +57,9 @@ fn response_serialization_still_carries_explicit_wire_credentials() {
     );
     redacted(&value, "wire-token-canary");
     let upload: UploadUrlResponse = serde_json::from_value(serde_json::json!({"bucketId":"bucket", "uploadUrl":"https://example.invalid/?Authorization=wire-token-canary", "authorizationToken":"wire-token-canary"})).unwrap();
-    let json = serde_json::to_value(&upload).unwrap();
-    assert_eq!(json["authorizationToken"], "wire-token-canary");
+    assert_eq!(upload.authorization_token.expose(), "wire-token-canary");
     assert_eq!(
-        json["uploadUrl"],
+        upload.upload_url,
         "https://example.invalid/?Authorization=wire-token-canary"
     );
     redacted(&upload, "wire-token-canary");

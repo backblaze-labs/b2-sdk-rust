@@ -14,8 +14,8 @@ Also depends on: bucket-crud (Wave 1).
 
 ## Files that change
 - `src/buckets/lifecycle.rs`: `LifecycleRule` (`#[non_exhaustive]`, `Option<u32>` day counts, retains unknown JSON members), pure validator in `build()`
-- `src/buckets/` (`BucketCreate`, `BucketUpdate`): add `lifecycle_rules: Option<Vec<LifecycleRule>>`
-- `src/types/`: `lifecycleRules` response parsing
+- `src/buckets/` (`BucketCreate`, `BucketUpdate`): preserve existing raw lifecycle fields and add typed setters
+- `src/types/`: a typed lifecycle accessor that keeps the original raw response list and a known-field snapshot
 - Tests: `tests/buckets_lifecycle.rs`
 - Fixtures: `tests/fixtures/v4/` entries `lifecycle_rules.json` (verbatim, with `null`, absent and numeric counts), `lifecycle_rules_extra_member.json`, `bad_request_lifecycle.json`
 - Demo stub: `../rust-sdk-demo/src/capabilities/bucket_lifecycle.rs`
@@ -25,9 +25,9 @@ Also depends on: bucket-crud (Wave 1).
 1. Define `LifecycleRule`: `fileNamePrefix` always serialized; `daysFromUploadingToHiding`, `daysFromHidingToDeleting`, `daysFromStartingToCancelingUnfinishedLargeFiles` omitted when unset, never `null` (R1). Fixture round-trip test first.
 2. Parse responses, treating `null` or absent counts as `None` (R6).
 3. Send `lifecycleRules` on create (R2); on update `None` omits and `Some(vec![])` sends `[]` (R3, R4).
-4. Add the validator in `build()`: all counts unset or any count of zero gives `InvalidConfig` with zero transport calls (R5).
+4. Run the validator first in `create()` and `update()`, before the create existence lookup: all counts unset or any count of zero gives `InvalidConfig` with zero transport calls (R5).
 5. Preserve order and count of rules with no dedupe or reordering, including repeated prefixes (R7).
-6. Retain unknown rule members in `LifecycleRule` and re-send them for an unchanged list; a changed list is re-encoded from known fields only (R9).
+6. Retain unknown rule members in `LifecycleRule` and compare the complete typed list against the parsed snapshot: re-send original raw values when unchanged, and encode only known fields after any list or rule change (R9).
 7. Surface service errors via `b2_code()` (R8).
 8. Fill the demo stub, add the changie fragment, run `make verify`.
 
@@ -58,3 +58,18 @@ This capability's **Done** condition is extended: `cargo run` in simulator mode 
 **every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
 Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
 remain the offline gate.
+
+## Public API and test boundaries
+
+Preserve the current raw `Vec<Value>` request and response fields. A constructible
+`LifecycleRule` exposes known fields through builders and setters. `Bucket::typed_lifecycle_rules`
+returns a collection with both the original raw list and a known-field snapshot; typed update
+helpers compare the entire current list to the snapshot. Unchanged lists retain future fields;
+modified lists serialize only known fields. Tests cover both cases, list additions/removals and
+empty versus absent updates. Raw-field callers control raw JSON themselves.
+
+The full list is validated before `create` performs its existence lookup or `update` sends. Add an
+invalid create case where a same-name bucket already exists and assert zero calls. The service owns
+its 100-rule limit; local validation only covers the stated day counts. Tests derive wire expectations
+from the B2 lifecycle documentation and fixtures, and verify service errors separately from local
+validation. The lifecycle warning for an empty prefix belongs in the public type and setter rustdoc.

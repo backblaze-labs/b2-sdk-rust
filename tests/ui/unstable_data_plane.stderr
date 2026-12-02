@@ -1,0 +1,48 @@
+error[E0432]: unresolved imports `b2_sdk::files`, `b2_sdk::keys`, `b2_sdk::urls`
+ --> tests/ui/unstable_data_plane.rs:1:22
+  |
+1 | use b2_sdk::{Client, files, keys, urls};
+  |                      ^^^^^  ^^^^  ^^^^ no `urls` in the root
+  |                      |      |
+  |                      |      no `keys` in the root
+  |                      no `files` in the root
+  |
+note: found an item that was configured out
+ --> src/lib.rs
+  |
+  | #[cfg(feature = "unstable-data-plane")]
+  |       ------------------------------- the item is gated behind the `unstable-data-plane` feature
+  | pub mod files;
+  |         ^^^^^
+note: found an item that was configured out
+ --> src/lib.rs
+  |
+  | #[cfg(feature = "unstable-data-plane")]
+  |       ------------------------------- the item is gated behind the `unstable-data-plane` feature
+  | pub mod keys;
+  |         ^^^^
+note: found an item that was configured out
+ --> src/lib.rs
+  |
+  | #[cfg(feature = "unstable-data-plane")]
+  |       ------------------------------- the item is gated behind the `unstable-data-plane` feature
+  | pub mod urls;
+  |         ^^^^
+
+error[E0599]: no method named `files` found for reference `&Client` in the current scope
+ --> tests/ui/unstable_data_plane.rs:3:20
+  |
+3 |     let _ = client.files();
+  |                    ^^^^^ method not found in `&Client`
+
+error[E0599]: no method named `keys` found for reference `&Client` in the current scope
+ --> tests/ui/unstable_data_plane.rs:4:20
+  |
+4 |     let _ = client.keys();
+  |                    ^^^^ method not found in `&Client`
+
+error[E0599]: no method named `urls` found for reference `&Client` in the current scope
+ --> tests/ui/unstable_data_plane.rs:5:20
+  |
+5 |     let _ = client.urls();
+  |                    ^^^^ method not found in `&Client`

@@ -1,0 +1,12 @@
+error[E0600]: cannot apply unary operator `-` to type `u32`
+ --> tests/ui/lifecycle_negative_days.rs:3:75
+  |
+3 |     let _ = LifecycleRule::new("logs/").days_from_hiding_to_deleting(Some(-1));
+  |                                                                           ^^ cannot apply unary operator `-`
+  |
+  = note: unsigned values cannot be negated
+help: you may have meant the maximum value of `u32`
+  |
+3 -     let _ = LifecycleRule::new("logs/").days_from_hiding_to_deleting(Some(-1));
+3 +     let _ = LifecycleRule::new("logs/").days_from_hiding_to_deleting(Some(u32::MAX));
+  |

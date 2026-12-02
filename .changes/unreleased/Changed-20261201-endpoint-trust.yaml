@@ -1,0 +1,3 @@
+kind: Changed
+body: "Trust HTTPS endpoints on backblaze.com and backblazeb2.com, including their subdomains, while rejecting invalid ports and redirects."
+time: 2026-12-01T11:00:00Z

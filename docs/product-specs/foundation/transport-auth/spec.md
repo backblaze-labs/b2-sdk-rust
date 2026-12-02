@@ -26,7 +26,8 @@ No feature operations (buckets, files, keys live in their own folders); no retry
 credentials in); no S3 / SigV4.
 
 ## Limits & caveats
-Async-only (tokio). Endpoints must be HTTPS on `*.backblazeb2.com`; the allowlist is overridable only via a
+Async-only (tokio). Endpoints must be HTTPS on `backblazeb2.com` or `backblaze.com`, including their
+subdomains; the allowlist is overridable only via a
 `danger_`-prefixed builder for the local simulator. No whole-call timeout by default — the caller bounds an
 operation with a deadline. A second consecutive 401 is an error, not a second re-login.
 
@@ -66,17 +67,18 @@ research and the Core SDKs page disagree, the Core SDKs page wins.
   strings or tracing; the `Authorization` header MUST be marked sensitive. — Verify: a canary test seeds
   a secret marker, triggers every error variant and `{:?}`/`{}` formatting, and asserts the marker's
   substring count in the output is 0.
-- **R6.** All endpoints adopted from an authorize response (`apiUrl`, `downloadUrl`, and later
-  `uploadUrl`) MUST be validated as `https` on port 443 with a host ending in `.backblazeb2.com` (or
-  equal to `api.backblazeb2.com`), and HTTP redirects MUST be disabled. A `danger_`-prefixed builder
+- **R6.** All endpoints adopted from B2 responses (`apiUrl`, `downloadUrl`, `uploadUrl` and
+  part-upload URL) MUST be validated before sending a token as `https` on port 443, with
+  no userinfo and a host equal to or a subdomain of `backblazeb2.com` or `backblaze.com`; HTTP redirects
+  MUST be disabled. Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D1. A `danger_`-prefixed builder
   method overrides the allowlist for the local simulator only and also permits `http` and non-443 ports.
   Blazer is silent on a host allowlist and redirects; it checks only the scheme (`b2/b2.go`
   `validateServiceURL`: https required, http only for loopback or via `InsecureAPIBase`) and applies the
   same rule to URLs restored from a saved session. This requirement is therefore stricter than blazer by
   design (recommendation, blazer silent); a saved session whose URLs fail validation MUST be discarded and
-  re-authorized, as in blazer. — Verify: a test injects `http://…`,
-  a userinfo URL, `https://backblazeb2.com.attacker.tld` and a 302 redirect and asserts a non-followed
-  `InvalidUrlHost` error with zero token leak.
+  re-authorized, as in blazer. — Verify: host tests accept both trusted domain apexes and pod hosts,
+  reject HTTP, userinfo, malformed ports and lookalikes with `InvalidUrlHost`, and a wire test verifies
+  that a 302 response is returned without following it or forwarding the token.
 - **R7.** The SDK MUST send `User-Agent: b2-sdk/<version> (rust/<rustc>; <os>/<arch>)`, allow a caller
   suffix appended after it, and reject a suffix containing CR/LF or invalid HTTP header characters.
   (Blazer sends `blazer/<version>` with caller agents prepended, `base/base.go` `getUserAgent`; the
@@ -94,7 +96,11 @@ research and the Core SDKs page disagree, the Core SDKs page wins.
   `ApplicationKeyID`, `AccountID`, `AuthToken`, `APIURL`, `DownloadURL`, `S3URL`, `AbsMinPartSize`,
   `RecommendedPartSize`, `AllowedBuckets`, `AllowedPrefix`, `AllowedCapabilities`). — Verify: a round-trip test writes a session with the file
   store, constructs a new client from it, and asserts no authorize call occurs; a corrupt-file test
-  asserts a clean reauthorize.
+  asserts a clean reauthorize. The `SessionStore` trait returns typed errors and supports clearing;
+  custom implementations must migrate from the original best-effort interface. I/O and unsafe mode
+  errors during construction surface as `ErrorKind::SessionStore`, while invalid cache data is a client cache miss.
+  During refresh, clear/save failures are non-fatal and available through `Client::take_persistence_warnings`;
+  see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D6.
 - **R9.** No whole-call timeout is set by default; the caller bounds an operation with a context/deadline.
   Connect and idle-pool timeouts have documented defaults (connect 10s, pool-idle 60s) — recommendation
   (blazer silent: it uses Go's `http.DefaultTransport`, `base/base.go` `getTransport`, and no whole-call
@@ -132,6 +138,7 @@ private permissions), storing a JSON document of token + endpoints + part sizes,
 - File-store format/location: resolved — JSON document, caller supplies the path, 1 MiB cap, private parent
   directory, never the key; verified against blazer `b2/accountinfo.go` (`NewAccountInfoFile`,
   `maxAccountInfoFileBytes`). (R8)
+- Endpoint trust domains: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D1.
 - Host-allowlist override: resolved — a `danger_`-prefixed builder method, not a cargo feature. Blazer's
   analogue is the `InsecureAPIBase` option (`b2/b2.go`), also a builder-level opt-in, which supports the
   choice; the allowlist itself is a recommendation (blazer silent). (R6)

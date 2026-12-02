@@ -19,7 +19,7 @@ with the concrete steps and its own green condition; this plan sequences them.
 Implement every per-feature plan under `docs/exec-plans/active/` in wave order until **all three** hold:
 
 1. `make verify` is green on the whole crate (fmt check, `clippy -D warnings`, tests, docs, review-tooling tests).
-2. The simulator-backed demo (`../rust-sdk-demo`, run with `cargo run`) reports every **simulator-supported** capability `PASS` and every **simulator-unsupported** capability `Skipped` (see "Simulator support" below) — **none left `PENDING`**.
+2. The simulator-backed demo (`../rust-sdk-demo`, run with `cargo run`) reports **every capability `PASS`** (see "Simulator support" below for what each one needs) — **none left `Skipped` or `PENDING`**.
 3. Every feature's requirements are covered by a test that **fails when the feature's code is reverted** (the `— Verify:` method named in each spec).
 
 When those three are true, the SDK's first version is done. **Never publish and never merge** — `cargo publish` is hook-gated and releases follow `RELEASE.md`; a human reviews and merges each PR.
@@ -83,7 +83,7 @@ and may be built in any order (or in parallel worktrees).
 **Wave 3 — settings, lock, encryption, notifications, client:**
 `bucket-cors` · `bucket-lifecycle` · `bucket-replication-config` · `bucket-replication-helper` · `bucket-default-lock` · `bucket-notification-rules` · `bucket-inbound-webhook` · `files-hide` · `files-delete-version` · `enc-sse-b2` · `enc-sse-c` · `lock-per-file-retention` · `lock-legal-hold` · `lock-bypass-governance` · `client-auth-persistence` · `client-progress`
 
-**Deferred (specs and plans exist; do NOT build in this run):** `client-sync` · `large-compose-mixed`
+**Wave 4 — previously deferred, now in scope:** `client-sync` · `large-compose-mixed`
 
 ## The demo is the acceptance gate
 
@@ -102,36 +102,46 @@ against the SDK's in-crate simulator (offline, no credentials), so it is part of
   indirectly by every feature the demo runs.
 - Live B2 (`B2_DEMO_MODE=live`) is a **separate, human-triggered** pass, never part of the overnight loop.
 
-## Simulator support (what the demo can and cannot prove)
+## Simulator support (every capability must reach demo `PASS`)
 
-The in-crate simulator implements a subset of B2 (see `client-simulator`). Capabilities whose endpoint it
-implements are proven **both** by their unit tests and by a demo `PASS`. Capabilities whose endpoint the
-simulator returns `501` for are proven by their **unit tests (MockTransport) + `make verify`** only; their
-demo stub returns `Skipped`, not `PASS`, and a live run exercises them end to end. This does **not** weaken
-the gate — every requirement still has a revert-sensitive unit test; the demo is an extra integration check
-where the simulator reaches.
+The in-crate simulator previously implemented only a subset of B2 (see `client-simulator`), and this plan
+used to let the capabilities below stay `Skipped` in the demo on the strength of their unit tests alone.
+That carve-out is removed: **every capability, including these, must now implement the simulator
+endpoints it needs and reach a demo `PASS`.** The unit-test coverage already built for them stays; the
+demo `PASS` is additional, not a replacement.
 
-- **Simulator-supported (demo must reach `PASS`):** `bucket-crud`, `files-list`, `files-metadata`,
-  `files-upload`, `files-download-content`, `files-download-by-id`, `large-multipart`,
+- **Already simulator-supported (unchanged, demo already reaches `PASS`):** `bucket-crud`, `files-list`,
+  `files-metadata`, `files-upload`, `files-download-content`, `files-download-by-id`, `large-multipart`,
   `large-concurrent-parts`, `large-unbound-incremental`, `large-parallel-download`, `files-delete-version`,
   `bucket-cors`, `bucket-lifecycle`, `bucket-replication-config`, `bucket-replication-helper`,
   `bucket-default-lock`, `enc-sse-b2`, `enc-sse-c`, `bucket-inbound-webhook` (pure, no endpoint),
   `client-auth-persistence`, `client-progress`.
-- **Simulator-unsupported (demo stub `Skipped`; unit tests are the gate):** `keys-crud`, `keys-multi-bucket`,
-  `files-hide`, `large-resume`, `files-server-side-copy`, `urls-native-download`,
+- **Newly in scope — add the simulator endpoint(s) and a demo `PASS` for each:** `keys-crud`,
+  `keys-multi-bucket`, `files-hide`, `large-resume`, `files-server-side-copy`, `urls-native-download`,
   `bucket-notification-rules`, `lock-per-file-retention`, `lock-legal-hold`, `lock-bypass-governance`.
+  `large-resume` additionally needs its demo module filled in (`../rust-sdk-demo/src/capabilities/large_resume.rs`
+  currently skips unconditionally) alongside the simulator support for unfinished-upload and part-listing
+  endpoints.
+- **`client-simulator` (foundation, Wave 0):** foundation modules normally have no demo stub (see "The demo
+  is the acceptance gate" above), but this one is the backend every other demo check runs against and is
+  not otherwise reported as a standalone result. Add an explicit demo capability for it with its own
+  conformance subchecks, so it reports `PASS` rather than being implied only by the others passing.
+- **Newly in scope — full feature build, not simulator-only:** `client-sync`, `large-compose-mixed`
+  (Wave 4). These were previously deferred entirely; they now need their SDK feature implemented per their
+  existing `docs/product-specs/features/<slug>/{intent,spec}.md` and plan, simulator endpoint support, and
+  a demo `PASS`, exactly like any other Wave feature.
 
 ## What is out of scope for the autonomous run
 
 - Publishing a release (hook-gated; `RELEASE.md`).
 - Merging any PR (human only).
 - Live-B2 testing in the loop (watched pass only).
-- The two deferred capabilities above.
 - The three "confirm live before release" items flagged in the specs (`bucket-default-lock` clear form,
   SSE-C re-key, compliance-refusal codes) — built to the spec's recommendation, confirmed live later.
 
 ## Bottom line
 
-The run is complete when `make verify` is green, the simulator demo is all-`PASS`, and every requirement
-has a revert-sensitive test. Anything that cannot reach green becomes a filed issue and a `Skipped` stub,
-and the run keeps going.
+The run is complete when `make verify` is green, the simulator demo is all-`PASS` with **no capability left
+`Skipped`**, and every requirement has a revert-sensitive test. Anything that cannot reach green becomes a
+filed issue and a `Skipped` stub, and the run keeps going — but `Skipped` is now a failure state to resolve,
+not an accepted end state for any capability.

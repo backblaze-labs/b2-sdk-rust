@@ -1,0 +1,5 @@
+error[E0616]: field `customer_key_md5` of struct `EncryptionMetadata` is private
+ --> tests/ui/customer_key_fingerprint.rs:4:22
+  |
+4 |     let _ = metadata.customer_key_md5;
+  |                      ^^^^^^^^^^^^^^^^ private field
