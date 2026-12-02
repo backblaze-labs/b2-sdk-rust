@@ -446,6 +446,16 @@ impl FilesClient {
                     .transpose()?,
             )
         } else {
+            if options
+                .cancel_signal
+                .as_ref()
+                .is_some_and(|signal| *signal.borrow())
+            {
+                return Err(Error::new(
+                    crate::ErrorKind::Cancelled,
+                    "sync cancelled before multipart start",
+                ));
+            }
             let completion = options
                 .cleanup_tracker
                 .as_ref()
@@ -1345,6 +1355,36 @@ async fn read_slab_active(
 #[cfg(test)]
 mod size_tests {
     use super::{checked_part_size, validate_large_layout};
+    #[cfg(feature = "simulator")]
+    #[tokio::test]
+    async fn cancelled_before_multipart_start_sends_no_write() {
+        use std::sync::Arc;
+        let sim = crate::transport::Simulator::new();
+        let bucket = sim.seed("cancel-before-multipart-start");
+        let client = crate::Client::new(
+            "id",
+            "simulator-key",
+            crate::ClientOptions::new()
+                .transport(Arc::new(sim.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let (_, signal) = tokio::sync::watch::channel(true);
+        let body = bytes::Bytes::from(vec![1; 5_000_001]);
+        let options = crate::UploadOptions::default()
+            .part_size(5_000_000)
+            .cancel_signal(signal);
+        let error = client
+            .files()
+            .upload_large(&bucket, "file", &body, options, body.len() as u64)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Cancelled);
+        assert_eq!(sim.calls().get("b2_start_large_file"), None);
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    }
     #[cfg(feature = "simulator")]
     #[tokio::test]
     async fn unknown_stream_limit_cancels_without_uploading_extra_part() {
