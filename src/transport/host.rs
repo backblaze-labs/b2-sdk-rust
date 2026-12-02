@@ -57,9 +57,7 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
     if let Some(port) = uri.port_u16()
         && port != 443
     {
-        return Err(Error::invalid_url_host(format!(
-            "port must be 443, got {port}"
-        )));
+        return Err(Error::invalid_url_host("port must be 443"));
     }
     if host != APEX && !host.ends_with(SUFFIX) {
         return Err(Error::invalid_url_host(

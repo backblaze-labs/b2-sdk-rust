@@ -38,7 +38,7 @@ fn stored_session_debug_redacts_token() {
     let value: b2_sdk::auth::store::StoredSession = serde_json::from_value(serde_json::json!({
         "applicationKeyId":"key-id", "accountId":"account", "authorizationToken":"stored-token-canary",
         "apiUrl":"https://api.backblazeb2.com/stored-token-canary", "downloadUrl":"https://f000.backblazeb2.com/stored-token-canary",
-        "s3ApiUrl":"https://s3.backblazeb2.com", "recommendedPartSize":5000000,
+        "s3ApiUrl":"https://s3.backblazeb2.com/stored-token-canary", "recommendedPartSize":5000000,
         "absoluteMinimumPartSize":5000000, "allowed":{"buckets":null,"capabilities":[],"namePrefix":null}
     })).unwrap();
     redacted(&value, "stored-token-canary");
@@ -114,4 +114,14 @@ async fn transport_errors_do_not_echo_credential_urls() {
         .unwrap();
     let error = transport.execute(request).await.unwrap_err();
     assert!(!format!("{error:?} {error}").contains("upload-token-canary"));
+}
+
+#[test]
+fn rejected_port_errors_do_not_echo_url_values() {
+    let error = b2_sdk::transport::host::validate(
+        "https://api.backblazeb2.com:54321/path",
+        b2_sdk::transport::HostPolicy::Strict,
+    )
+    .unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("54321"));
 }
