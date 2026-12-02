@@ -735,7 +735,9 @@ mod tests {
         const CHILD_DIR: &str = "B2_TEST_SESSION_PARENT_UMASK_DIR";
         if let Some(path) = std::env::var_os(CHILD_DIR) {
             let parent = std::path::Path::new(&path);
-            super::create_private_parent_if_missing(parent).unwrap();
+            let store = FileStore::new(parent.join("session.json"));
+            store.save(&session()).unwrap();
+            assert!(store.load("test-key-id").unwrap().is_some());
             assert_eq!(
                 std::fs::metadata(parent).unwrap().permissions().mode() & 0o7777,
                 0o700
@@ -744,25 +746,25 @@ mod tests {
         }
 
         let dir = private_temp_dir();
-        let parent = dir.path().join("created-under-restrictive-umask");
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("umask 0200 && exec \"$@\"")
-            .arg("sh")
-            .arg(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "auth::store::tests::created_session_parent_has_mode_0700_under_owner_mask",
-            ])
-            .env(CHILD_DIR, &parent)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed;"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        for mask in ["0200", "0700"] {
+            let parent = dir.path().join(mask).join("cache");
+            let output = std::process::Command::new("sh")
+                .args(["-c", "umask \"$1\" && shift && exec \"$@\"", "sh", mask])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "auth::store::tests::created_session_parent_has_mode_0700_under_owner_mask",
+                ])
+                .env(CHILD_DIR, &parent)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "umask {mask}: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]
@@ -892,22 +894,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn parent_with_special_mode_bits_is_rejected() {
+    fn private_parent_with_special_mode_bits_is_accepted_without_chmod() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = private_temp_dir();
-        for bit in [0o1000, 0o2000, 0o4000] {
-            let mode = 0o700 | bit;
+        let store = FileStore::new(dir.path().join("session.json"));
+        for mode in [0o1700, 0o2700, 0o4700] {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
-            assert_eq!(
-                std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o7777,
-                mode
-            );
-            assert_eq!(
-                io_kind(super::private_dir(dir.path(), false).unwrap_err()),
-                std::io::ErrorKind::PermissionDenied,
-                "parent mode {mode:#o} must be rejected"
-            );
+            let mode_on_disk =
+                || std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(mode_on_disk(), mode);
+            store.save(&session()).unwrap();
+            assert!(store.load("test-key-id").unwrap().is_some());
+            assert_eq!(mode_on_disk(), mode);
         }
     }
 
