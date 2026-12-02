@@ -422,6 +422,12 @@ static TEST_HASH_PAUSE: std::sync::Mutex<Option<TestFsPause>> = std::sync::Mutex
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 static TEST_WALK_PAUSE: std::sync::Mutex<Option<TestFsPause>> = std::sync::Mutex::new(None);
+#[cfg(all(
+    test,
+    feature = "simulator",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+static TEST_WALK_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn hash_opened(
@@ -1324,6 +1330,7 @@ mod tests {
     ))]
     #[tokio::test]
     async fn sync_waits_for_active_walk_on_cancellation() {
+        let _serial = TEST_WALK_TEST_LOCK.lock().await;
         use std::sync::{
             Arc, Condvar, Mutex,
             atomic::{AtomicBool, Ordering},
@@ -1379,6 +1386,46 @@ mod tests {
         assert!(finished.load(Ordering::SeqCst));
         assert_eq!(sim.calls().get("b2_upload_file"), None);
         *TEST_WALK_PAUSE.lock().unwrap() = None;
+    }
+
+    #[cfg(all(
+        feature = "simulator",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    #[tokio::test]
+    async fn active_walk_stops_cooperatively_after_cancellation() {
+        use std::sync::{Arc, Condvar, Mutex, atomic::AtomicBool};
+        let _serial = TEST_WALK_TEST_LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let relative = std::path::PathBuf::from("direct-walk-cancel-sentinel");
+        std::fs::write(root.path().join(&relative), b"data").unwrap();
+        let anchor =
+            cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        *TEST_WALK_PAUSE.lock().unwrap() = Some(TestFsPause {
+            relative,
+            started: started.clone(),
+            release: release.clone(),
+            finished: Arc::new(AtomicBool::new(false)),
+        });
+        let token = SyncCancellation::new();
+        let worker_token = token.clone();
+        let job =
+            tokio::task::spawn_blocking(move || walk_files(&anchor, &worker_token).map(|_| ()));
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        token.cancel();
+        let (lock, condition) = &*release;
+        *lock.lock().unwrap() = true;
+        condition.notify_all();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), job)
+            .await
+            .unwrap()
+            .unwrap();
+        *TEST_WALK_PAUSE.lock().unwrap() = None;
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
