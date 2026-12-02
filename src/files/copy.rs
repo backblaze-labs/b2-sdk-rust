@@ -22,6 +22,9 @@ impl CopyRange {
         }
         Ok(Self { start, end })
     }
+    pub(super) fn bounds(self) -> (u64, u64) {
+        (self.start, self.end)
+    }
     fn wire(self) -> String {
         format!("bytes={}-{}", self.start, self.end)
     }

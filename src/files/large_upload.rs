@@ -755,7 +755,7 @@ impl FilesClient {
         Ok(matching)
     }
 
-    async fn start_large_file(
+    pub(super) async fn start_large_file(
         &self,
         bucket: &BucketId,
         name: &str,
@@ -940,7 +940,11 @@ impl FilesClient {
         self.finish_large(id, result?).await
     }
 
-    async fn finish_large(&self, id: &FileId, hashes: Vec<String>) -> Result<FileVersion, Error> {
+    pub(super) async fn finish_large(
+        &self,
+        id: &FileId,
+        hashes: Vec<String>,
+    ) -> Result<FileVersion, Error> {
         let finish = serde_json::json!({"fileId":id,"partSha1Array":hashes}).to_string();
         let (policy, sleeper, seed) = self.client.upload_retry_settings();
         crate::retry::run_finish(

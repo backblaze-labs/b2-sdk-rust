@@ -48,7 +48,7 @@ SDKs page §9 and the fact-sheet large-file limits.
   range needs `bytes=<a>-<b>` with decimal `a <= b` fitting 63 bits, a length (`b - a + 1`) <= 5,000,000,000 and
   (when non-final) >= 5,000,000; a non-final copied part with no range MUST be rejected; a final copied part
   with no range (whole source, unknown size) MUST be allowed and left for B2 to validate. The error names the
-  1-based part index. — Verify: `compose_part_size_bounds`, `compose_nonfinal_whole_copy_rejected`,
+  1-based part index. — Verify: `compose_part_size_bounds`, `compose_layout_boundaries_are_checked_without_requests`,
   `compose_final_unknown_copy_allowed`.
 - **R3.** The sum of known part sizes (uploaded sizes and range lengths; whole-file copies excluded) MUST NOT
   exceed 10,000,000,000,000 bytes, checked as `size > max - total` without overflow. — Verify:
@@ -57,31 +57,31 @@ SDKs page §9 and the fact-sheet large-file limits.
   `application/octet-stream` when none is given), `fileInfo` built from caller attributes (SHA-1 stored as
   `large_file_sha1`, last-modified as `src_last_modified_millis`), optional `fileRetention` and `legalHold`, and
   no `serverSideEncryption`; then process part numbers `1..=n` strictly in the input order. A nil attribute or
-  nil retention option MUST be rejected before any request. — Verify: `compose_calls_in_expected_order`
+  nil retention option MUST be rejected before any request. — Verify: `compose_calls_in_expected_order_and_finishes_with_ordered_hashes` and `compose_sends_caller_file_info_on_start`
   asserting the endpoint sequence and the start body.
 - **R5.** A copy part MUST call `b2_copy_part` with JSON `sourceFileId`, `largeFileId`, `partNumber` and, when a
   range is given, `range` of the form `bytes=a-b` (inclusive); overlapping ranges across parts MUST be accepted.
   The response MUST be checked: `fileId == largeFileId`, `partNumber` matches, `0 < contentLength <=
   5,000,000,000` and `contentSha1` non-empty (blazer [blazer base](https://github.com/backblaze/blazer/blob/master/base/base.go) `CopyPart`), and, when a range was given,
   `contentLength` MUST equal `b - a + 1`, else the compose fails (blazer `Compose`). — Verify:
-  `copy_part_request_body_and_overlap` and `copy_part_inconsistent_response_fails`.
+  `compose_calls_in_expected_order_and_finishes_with_ordered_hashes`, `compose_overlapping_copy_ranges_repeat_source_bytes`, and `copy_part_inconsistent_response_fails`.
 - **R6.** An upload part MUST read exactly its declared size from the source (a short source fails the compose),
   spool it to a temporary file while computing its SHA-1, obtain `b2_get_upload_part_url` once and reuse it for
   later parts, send the exact `Content-Length` and `X-Bz-Content-Sha1`, and on a retryable upload failure
   discard the URL and fetch a new one (up to 5 attempts, per `foundation/errors-retries` R7) without
   re-authorizing; later parts keep the renewed URL (blazer `uploadPartWithReupload`). — Verify:
-  `upload_part_renews_url_on_failure`, `upload_part_short_source_fails`.
+  `compose_renews_failed_part_url_and_reuses_it`, `compose_cancels_started_file_if_source_is_short`, and `upload_part_inconsistent_response_cancels`.
 - **R7.** `b2_finish_large_file` MUST receive `fileId` and `partSha1Array` in part order, using the SHA-1
   reported by each copy or upload response. On a timeout followed by 400, `foundation/errors-retries` R9
   reconciles through `b2_get_file_info` and success is returned if the file is finalized. — Verify:
-  `finish_sha1_array_ordered` and `finish_timeout_reconciles`.
+  `compose_calls_in_expected_order_and_finishes_with_ordered_hashes`, `documented_compose_wire_fixtures_decode_and_send_ordered_hashes`, and `finish_timeout_reconciles`.
 - **R8.** There MUST be no SSE-C parameter on `compose`; the API surface MUST NOT accept one. — Verify:
-  `compose_has_no_sse_c_option` (a compile-fail doc test).
+  the `ComposeOptions` compile-fail doc test.
 - **R9.** After the large file has started, on any error or caller cancellation the SDK MUST call
   `b2_cancel_large_file` (body `{ "fileId": ... }`) on a fresh bounded context (30 seconds, independent of the
   caller's cancellation), and when cleanup also fails MUST return both errors (blazer `Compose` deferred
-  cancel). On drop or panic, a drop guard MUST attempt to spawn cleanup on the captured runtime; shutdown can prevent it from running. Those paths cannot return a cleanup error. Document the limitation and test runtime shutdown as well as ordinary drop (recommendation; blazer is Go and cancels in a defer). — Verify: `compose_cancels_on_error`,
-  `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure`, `compose_cancels_on_drop`, `compose_cancels_on_panic`, and `compose_drop_during_runtime_shutdown`.
+  cancel). On drop or panic, a drop guard MUST attempt to spawn cleanup on the captured runtime; shutdown can prevent it from running. Those paths cannot return a cleanup error. Document the limitation and test runtime shutdown as well as ordinary drop (recommendation; blazer is Go and cancels in a defer). — Verify: `compose_cancels_started_file_if_source_is_short`,
+  `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure_without_masking_original`, `compose_cancels_on_drop`, `compose_drop_during_explicit_cleanup_retries_best_effort`, `compose_bounds_stalled_cleanup`, `compose_cancels_on_panic`, and `compose_drop_during_runtime_shutdown`.
 - **R10.** Parts MUST be processed sequentially in input order in v1 (blazer `Compose` loop); there is no
   concurrency option. Finish MUST still order SHA-1s by part number. — Verify:
   `compose_parts_processed_sequentially` asserting one in-flight part at a time.

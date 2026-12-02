@@ -1,5 +1,8 @@
 //! Lazy file-name and version listing.
 
+/// Composition of large files from copied and uploaded parts.
+pub mod compose;
+
 /// Server-side file and part copies.
 pub mod copy;
 

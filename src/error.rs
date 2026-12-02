@@ -183,6 +183,14 @@ impl Error {
         self
     }
 
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn with_cleanup_error(mut self, cleanup: &Self) -> Self {
+        self.0
+            .message
+            .push_str(&format!("; multipart cleanup failed: {cleanup}"));
+        self
+    }
+
     /// Builds an API error from a non-success response: status from the HTTP line, `code`/`message`
     /// from the B2 error JSON (a non-JSON body becomes the message), and the `Retry-After` and
     /// `X-Bz-Request-Id` headers (R2).
