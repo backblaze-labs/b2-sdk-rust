@@ -2,7 +2,7 @@
 //!
 //! A [`Secret`] holds a value that must never reach a log, an error string, a `Debug`/`Display`
 //! rendering or a serialized document. It deliberately does not implement `Serialize`, and its
-//! `Debug`/`Display` print a fixed `<redacted>` placeholder. The inner value is reached only through
+//! `Debug`/`Display` print a fixed `[REDACTED]` placeholder. The inner value is reached only through
 //! [`Secret::expose`], which names the one place a secret is used on purpose.
 
 use std::fmt;
@@ -25,13 +25,13 @@ impl<T> Secret<T> {
 
 impl<T> fmt::Debug for Secret<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(<redacted>)")
+        f.write_str("Secret([REDACTED])")
     }
 }
 
 impl<T> fmt::Display for Secret<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
+        f.write_str("[REDACTED]")
     }
 }
 
@@ -48,8 +48,8 @@ mod tests {
     #[test]
     fn debug_and_display_redact() {
         let s = Secret::new("hunter2".to_string());
-        assert_eq!(format!("{s:?}"), "Secret(<redacted>)");
-        assert_eq!(format!("{s}"), "<redacted>");
+        assert_eq!(format!("{s:?}"), "Secret([REDACTED])");
+        assert_eq!(format!("{s}"), "[REDACTED]");
         assert!(!format!("{s:?} {s}").contains("hunter2"));
     }
 

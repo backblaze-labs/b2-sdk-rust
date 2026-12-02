@@ -4,7 +4,7 @@ use super::{AccountId, B2TimestampMillis, BucketId, Capability};
 use serde::{Deserialize, Serialize};
 
 /// The `b2_authorize_account` response.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct AuthorizeAccountResponse {
@@ -72,4 +72,18 @@ pub struct AllowedBucket {
     pub id: BucketId,
     /// The bucket name; `None` when the bucket has been deleted.
     pub name: Option<String>,
+}
+
+impl std::fmt::Debug for AuthorizeAccountResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthorizeAccountResponse")
+            .field("account_id", &self.account_id)
+            .field("authorization_token", &"[REDACTED]")
+            .field(
+                "application_key_expiration_timestamp",
+                &self.application_key_expiration_timestamp,
+            )
+            .field("api_info", &self.api_info)
+            .finish()
+    }
 }

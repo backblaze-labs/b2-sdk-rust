@@ -4,7 +4,7 @@ use super::BucketId;
 use serde::{Deserialize, Serialize};
 
 /// The `b2_get_upload_url` response.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct UploadUrlResponse {
@@ -14,4 +14,14 @@ pub struct UploadUrlResponse {
     pub upload_url: String,
     /// The upload authorization token.
     pub authorization_token: String,
+}
+
+impl std::fmt::Debug for UploadUrlResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UploadUrlResponse")
+            .field("bucket_id", &self.bucket_id)
+            .field("upload_url", &"[REDACTED]")
+            .field("authorization_token", &"[REDACTED]")
+            .finish()
+    }
 }

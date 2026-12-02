@@ -50,7 +50,7 @@ impl fmt::Debug for StoredSession {
         f.debug_struct("StoredSession")
             .field("application_key_id", &self.application_key_id)
             .field("account_id", &self.account_id)
-            .field("authorization_token", &"<redacted>")
+            .field("authorization_token", &"[REDACTED]")
             .field("api_url", &self.api_url)
             .field("download_url", &self.download_url)
             .field("s3_api_url", &self.s3_api_url)
