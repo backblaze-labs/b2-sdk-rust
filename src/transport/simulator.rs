@@ -4,7 +4,8 @@
 //!
 //! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
 //! capabilities, cryptographic encryption, Object Lock deletion, replication, CORS and lifecycle are
-//! stored or ignored, never enforced. Retention updates enforce transition rules. SSE-B2 mode and algorithm metadata and customer-key
+//! stored or ignored, never enforced. Retention and legal-hold updates are modeled per version.
+//! Retention updates enforce transition rules. SSE-B2 mode and algorithm metadata and customer-key
 //! checksums are validated and bucket defaults are inherited, but data is not encrypted.
 //! Synthetic download grants enforce bucket, prefix and expiry without real cryptographic signatures.
 //! Notification rules are stored and validated; webhooks are never delivered.
@@ -467,6 +468,7 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         "b2_list_file_versions" => list_files(st, req, true),
         "b2_get_file_info" => get_file_info(st, req),
         "b2_update_file_retention" => update_file_retention(st, req),
+        "b2_update_file_legal_hold" => update_file_legal_hold(st, req),
         "b2_delete_file_version" => delete_file_version(st, req),
         other => Err(err(
             501,
@@ -1159,7 +1161,14 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         } else {
             None
         },
-        legal_hold: None,
+        legal_hold: if bucket_lock_enabled(&st.buckets[bucket_index]) {
+            Some(Box::new(crate::types::bucket::ReadAuthorized {
+                is_client_authorized_to_read: true,
+                value: None,
+            }))
+        } else {
+            None
+        },
         upload_timestamp: timestamp(seq),
     };
     st.files
@@ -1924,10 +1933,7 @@ fn bucket_lock_enabled(bucket: &Bucket) -> bool {
         == Some(true)
 }
 
-fn update_file_retention(st: &mut State, req: &Request<Bytes>) -> Handled {
-    let body = body_json(req)?;
-    let id = field(&body, "fileId")?;
-    let name = field(&body, "fileName")?;
+fn locked_file_index(st: &State, id: &str, name: &str) -> Result<(String, usize), Reply> {
     let (bucket_id, index) = st
         .files
         .iter()
@@ -1955,6 +1961,15 @@ fn update_file_retention(st: &mut State, req: &Request<Bytes>) -> Handled {
     if !bucket_lock_enabled(&st.buckets[bucket]) {
         return Err(bad_request("Object Lock is not enabled"));
     }
+    Ok((bucket_id, index))
+}
+
+fn update_file_retention(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    let id = field(&body, "fileId")?;
+    let name = field(&body, "fileName")?;
+    let (bucket_id, index) = locked_file_index(st, id, name)?;
+    let file = &st.files[&bucket_id][index];
     let setting = body
         .get("fileRetention")
         .and_then(Value::as_object)
@@ -2024,6 +2039,24 @@ fn update_file_retention(st: &mut State, req: &Request<Bytes>) -> Handled {
     ok_json(
         &json!({"fileId":id,"fileName":name,"fileRetention":{"isClientAuthorizedToRead":true,"value":next}}),
     )
+}
+
+fn update_file_legal_hold(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let body = body_json(req)?;
+    let id = field(&body, "fileId")?;
+    let name = field(&body, "fileName")?;
+    let (bucket_id, index) = locked_file_index(st, id, name)?;
+    let hold = field(&body, "legalHold")?;
+    if !matches!(hold, "on" | "off") {
+        return Err(bad_request("invalid legalHold"));
+    }
+    st.files.get_mut(&bucket_id).unwrap()[index]
+        .version
+        .legal_hold = Some(Box::new(crate::types::bucket::ReadAuthorized {
+        is_client_authorized_to_read: true,
+        value: Some(json!(hold)),
+    }));
+    ok_json(&json!({"fileId":id,"fileName":name,"legalHold":hold}))
 }
 
 fn delete_file_version(st: &mut State, req: &Request<Bytes>) -> Handled {

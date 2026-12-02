@@ -488,7 +488,6 @@ async fn unsupported_endpoint_returns_501_and_is_recorded() {
     let ops = [
         "b2_list_unfinished_large_files",
         "b2_list_parts",
-        "b2_update_file_legal_hold",
         "b2_something_new",
     ];
     for op in ops {
@@ -1866,4 +1865,130 @@ async fn simulator_retention_expired_settings_still_enforce_update_transitions()
         let info = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
         assert_eq!(json_of(&info)["fileRetention"]["value"]["mode"], mode);
     }
+}
+#[tokio::test]
+async fn simulator_legal_hold_is_per_version_and_independent_of_retention() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("legal-hold-test");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let first = json_of(&upload(&sim, &bucket, "object", b"first").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let second = json_of(&upload(&sim, &bucket, "object", b"second").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let retained = api(&sim,"b2_update_file_retention",json!({"fileId":first,"fileName":"object","fileRetention":{"mode":"governance","retainUntilTimestamp":4102444800000_i64},"bypassGovernance":false})).await;
+    assert_eq!(retained.status(), 200);
+    let set = api(
+        &sim,
+        "b2_update_file_legal_hold",
+        json!({"fileId":first,"fileName":"object","legalHold":"on"}),
+    )
+    .await;
+    assert_eq!(set.status(), 200);
+    assert_eq!(json_of(&set)["legalHold"], "on");
+    let info = api(&sim, "b2_get_file_info", json!({"fileId":first})).await;
+    assert_eq!(json_of(&info)["legalHold"]["value"], "on");
+    assert_eq!(
+        json_of(&info)["fileRetention"]["value"]["mode"],
+        "governance"
+    );
+    let other = api(&sim, "b2_get_file_info", json!({"fileId":second})).await;
+    assert!(json_of(&other)["legalHold"]["value"].is_null());
+    let listed = api(&sim, "b2_list_file_versions", json!({"bucketId":bucket})).await;
+    let versions = json_of(&listed);
+    let first_version = versions["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["fileId"] == first)
+        .unwrap();
+    assert_eq!(first_version["legalHold"]["value"], "on");
+    let wrong = api(
+        &sim,
+        "b2_update_file_legal_hold",
+        json!({"fileId":first,"fileName":"wrong","legalHold":"off"}),
+    )
+    .await;
+    assert_ne!(wrong.status(), 200);
+    let still_on = api(&sim, "b2_get_file_info", json!({"fileId":first})).await;
+    assert_eq!(json_of(&still_on)["legalHold"]["value"], "on");
+    let off = api(
+        &sim,
+        "b2_update_file_legal_hold",
+        json!({"fileId":first,"fileName":"object","legalHold":"off"}),
+    )
+    .await;
+    assert_eq!(off.status(), 200);
+    let info = api(&sim, "b2_get_file_info", json!({"fileId":first})).await;
+    assert_eq!(json_of(&info)["legalHold"]["value"], "off");
+    assert_eq!(
+        json_of(&info)["fileRetention"]["value"]["mode"],
+        "governance"
+    );
+}
+
+#[tokio::test]
+async fn simulator_legal_hold_rejects_invalid_bucket_values_and_hide_markers() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("legal-disabled");
+    let id = json_of(&upload(&sim, &bucket, "file", b"data").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let disabled = api(
+        &sim,
+        "b2_update_file_legal_hold",
+        json!({"fileId":id,"fileName":"file","legalHold":"on"}),
+    )
+    .await;
+    assert_eq!(disabled.status(), 400);
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let invalid = api(
+        &sim,
+        "b2_update_file_legal_hold",
+        json!({"fileId":id,"fileName":"file","legalHold":"future"}),
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
+    let info = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
+    assert!(json_of(&info)["legalHold"]["value"].is_null());
+    let hide = api(
+        &sim,
+        "b2_hide_file",
+        json!({"bucketId":bucket,"fileName":"file"}),
+    )
+    .await;
+    assert_eq!(hide.status(), 200);
+    let hidden_id = json_of(&hide)["fileId"].as_str().unwrap().to_owned();
+    let denied = api(
+        &sim,
+        "b2_update_file_legal_hold",
+        json!({"fileId":hidden_id,"fileName":"file","legalHold":"on"}),
+    )
+    .await;
+    assert_eq!(denied.status(), 405);
+    assert_eq!(code(&denied), "method_not_allowed");
 }
