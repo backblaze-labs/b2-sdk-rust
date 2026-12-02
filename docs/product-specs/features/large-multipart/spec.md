@@ -19,7 +19,7 @@ the ordered `partSha1Array`, and cancels an unfinished upload with `b2_cancel_la
 a single-pass source without one omits it and reports whole-file verification unavailable.
 
 ## What it does not do
-No parallel uploads (`large-concurrent-parts`, which wraps this protocol); no resume of an unfinished
+No separate concurrent-upload entry point (`large-concurrent-parts` uses the same executor); no resume of an unfinished
 upload (`large-resume`); no unknown-length streaming (`large-unbound-incremental`); no server-side copy
 parts (`large-compose-mixed`); no single-request upload (`files-upload`); no progress callback.
 
@@ -27,7 +27,8 @@ parts (`large-compose-mixed`); no single-request upload (`files-upload`); no pro
 Large file size is 5 MB to 10 TB, with 2 to 10,000 parts and no gaps. Every part except the last is at
 least 5 MB and at most 5 GB. B2 returns `contentSha1: none` for a large file, so downloads can verify with
 `large_file_sha1` from file info when available. Part size defaults to the recommended part size from authorize (100 MB
-if unknown). Peak memory for this sequential capability is one part. A file of exactly the part size is a
+if unknown). The SDK buffers up to the configured in-flight concurrency times the part size; caller-provided
+chunks may use additional memory. A file of exactly the part size is a
 single upload, not a one-part large file. File info is limited to 10 entries, and `large_file_sha1` counts toward them. Uncancelled unfinished large files keep billable parts.
 
 Sources: Core SDKs page §9 (part sizes, checksums, retries), the Go SDK usage guide "Upload files" and
@@ -93,8 +94,8 @@ the first request. Each part reads its slice from a seekable source (or a buffer
 `large-unbound-incremental`), hashes it, fetches a part upload URL and sends it. A `Vec<Option<Sha1Digest>>`
 indexed by part number feeds the ordered finish call.
 
-This capability runs parts sequentially behind the same `upload_part` function that
-`large-concurrent-parts` drives under a semaphore, so correctness is defined once. The job uses a drop
+This capability uses the same bounded concurrent part-upload executor as `large-concurrent-parts`,
+with a configurable concurrency limit (default four). The job uses a drop
 guard that spawns a best-effort cancel if the future is dropped before finish. Code lives in `src/files/large_upload.rs` behind the existing `FilesClient::upload` entry point.
 
 ## How each constraint in the intent is met

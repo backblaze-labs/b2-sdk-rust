@@ -184,6 +184,15 @@ impl Error {
     }
 
     #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn with_orphaned_upload(mut self, id: &crate::types::FileId) -> Self {
+        self.0.message.push_str(&format!(
+            "; multipart cleanup failed or timed out; unfinished file ID: {}",
+            id.as_str()
+        ));
+        self
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn with_cleanup_error(mut self, cleanup: &Self) -> Self {
         self.0
             .message

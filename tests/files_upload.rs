@@ -2048,9 +2048,45 @@ async fn known_nonreplayable_large_source_uploads_without_inventing_checksum() {
 
 #[test]
 fn upload_docs_explain_multipart_checksum_info_slot() {
-    let docs = include_str!("../src/files/upload.rs");
+    let source = include_str!("../src/files/upload.rs");
+    let docs = source
+        .split("pub fn file_info(")
+        .next()
+        .unwrap()
+        .rsplit("    /// Add one custom file-information entry.")
+        .next()
+        .unwrap();
     assert!(docs.contains("at most nine custom entries"));
-    assert!(docs.contains("large_file_sha1"));
+    assert!(docs.contains("`large_file_sha1`"));
+}
+
+#[test]
+fn single_pass_multipart_docs_explain_retry_and_memory_contract() {
+    let source = include_str!("../src/files/upload.rs");
+    let body_docs = source
+        .split("pub trait UploadBody")
+        .next()
+        .unwrap()
+        .rsplit("/// A source that can open")
+        .next()
+        .unwrap();
+    let upload_docs = source
+        .split("pub async fn upload<B: UploadBody>")
+        .next()
+        .unwrap()
+        .rsplit("    /// Upload a body as one file version")
+        .next()
+        .unwrap();
+    for docs in [body_docs, upload_docs] {
+        assert!(docs.contains("single-pass multipart"));
+        assert!(docs.contains("retry buffered parts"));
+        assert!(docs.contains("without reopening"));
+        assert!(docs.contains("whole-file SHA-1"));
+    }
+    let spec = include_str!("../docs/product-specs/features/large-multipart/spec.md");
+    assert!(spec.contains("configured in-flight concurrency"));
+    assert!(!spec.contains("Peak memory for this sequential capability is one part"));
+    assert!(!spec.contains("No parallel uploads"));
 }
 
 #[cfg(feature = "simulator")]
@@ -2334,7 +2370,35 @@ async fn single_pass_multipart_metadata_slots_depend_on_digest() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert!(
+        error
+            .to_string()
+            .contains("large upload needs one file information slot for SHA-1")
+    );
     assert_eq!(capture.starts.lock().unwrap().len(), before);
+
+    let mut nine = UploadOptions::default().whole_file_sha1(digest);
+    for i in 0..9 {
+        nine = nine.file_info(format!("key{i}"), "value");
+    }
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "nine-plus-digest",
+            Once(Bytes::from(vec![1; 5_000_001])),
+            nine,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::UploadVerification::Verified
+    );
+    let starts = capture.starts.lock().unwrap();
+    let info = starts.last().unwrap()["fileInfo"].as_object().unwrap();
+    assert_eq!(info.len(), 10);
+    assert_eq!(info["large_file_sha1"], digest.to_string());
 }
 
 #[cfg(feature = "simulator")]
@@ -2470,6 +2534,67 @@ async fn wrong_small_checksum_never_stores_a_version_in_header_or_trailer_mode()
             .await;
         assert!(entries.is_empty(), "known={known}: {entries:?}");
     }
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn single_pass_multipart_retries_buffered_part_without_reopening() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Once(Bytes, Arc<AtomicUsize>);
+    impl b2_sdk::UploadBody for Once {
+        fn len(&self) -> Option<u64> {
+            Some(self.0.len() as u64)
+        }
+        fn replayable(&self) -> bool {
+            false
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            assert_eq!(self.1.fetch_add(1, Ordering::SeqCst), 0);
+            let bytes = self.0.clone();
+            Box::pin(async move {
+                Ok(Box::pin(futures_util::stream::once(async move { Ok(bytes) })) as RequestBody)
+            })
+        }
+    }
+    let sim = b2_sdk::transport::Simulator::new().with_failures(vec![
+        b2_sdk::transport::ScriptedFailure::new(
+            "b2_upload_part",
+            1,
+            503,
+            "service_unavailable",
+            "retry part",
+        ),
+    ]);
+    let bucket = sim.seed("single-pass-part-retry");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let opens = Arc::new(AtomicUsize::new(0));
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "retry",
+            Once(Bytes::from(vec![1; 5_000_001]), opens.clone()),
+            UploadOptions::default().concurrency(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::UploadVerification::Unavailable
+    );
+    assert!(!result.file_info.contains_key("large_file_sha1"));
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&3));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
 }
 
 #[cfg(feature = "simulator")]

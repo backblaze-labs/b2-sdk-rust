@@ -57,7 +57,13 @@ the listed length as well as the SHA-1, and detecting mismatches before the firs
   called and `b2_list_parts` is not.
 - **R2.** When on, the SDK MUST locate an unfinished large file with the same bucket and name via
   `b2_list_unfinished_large_files`, and if none exists MUST start a new large file. — Verify:
-  `resume_without_unfinished_starts_new` on the mock transport.
+  `resume_without_unfinished_starts_new` on the mock transport. If a fresh upload uses a
+  non-replayable source and fails, the SDK MUST attempt cancellation; if cancellation fails or
+  times out, the returned error MUST identify the unfinished file so the caller can cancel it.
+  On drop, cancellation remains best effort. — Verify: `fresh_single_pass_resume_failure_cancels_and_can_be_retried` and
+  `fresh_single_pass_resume_cancel_failure_reports_orphan_id`, `fresh_single_pass_resume_drop_cancels`,
+  `fresh_unknown_single_pass_resume_failure_cancels`, and
+  `fresh_unknown_single_pass_resume_cancel_failure_reports_orphan_id`.
 - **R3.** If more than one unfinished upload has the exact same name in the bucket, the SDK MUST fail with
   `InvalidConfig` naming the file IDs, MUST NOT choose one and MUST NOT cancel any. — Verify:
   `resume_multiple_unfinished_same_name_fails_cancels_none`.
@@ -78,7 +84,8 @@ the listed length as well as the SHA-1, and detecting mismatches before the firs
 - **R7.** Retention, legal-hold and encryption settings supplied explicitly MUST equal those of the
   unfinished file; a mismatch MUST fail with `InvalidConfig` before any part is uploaded, and omitted lock
   options MUST preserve the unfinished file's settings. — Verify: `resume_rejects_legal_hold_mismatch`, `resume_rejects_retention_mismatch`,
-  `resume_rejects_encryption_mode_mismatch` and `resume_omitted_locks_preserved`.
+  `resume_rejects_encryption_mode_mismatch`, `resume_rejects_same_mode_different_retention_timestamp`,
+  `resume_rejects_unreadable_retention` and `resume_omitted_locks_preserved`.
 - **R8.** SSE-C resume MUST require a non-empty caller key ID; without one the SDK MUST fail with
   `InvalidConfig` rather than skip parts unchecked, and the key ID MUST NOT be derived from the key. —
   Verify: `resume_sse_c_requires_key_id` and a canary test that the key and its derived hashes never

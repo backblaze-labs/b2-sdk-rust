@@ -1068,7 +1068,7 @@ async fn assert_lock_resume_rejected(
     hold: serde_json::Value,
     retention: serde_json::Value,
     options: UploadOptions,
-) {
+) -> b2_sdk::Error {
     let sim = Simulator::new();
     let bucket = sim.seed("resume-lock-reject");
     let transport = Arc::new(LockListing {
@@ -1107,6 +1107,9 @@ async fn assert_lock_resume_rejected(
             .any(|p| p.ends_with("b2_list_parts") || p.ends_with("b2_cancel_large_file"))
     );
     assert_eq!(sim.calls().get("b2_upload_part"), None);
+    assert_eq!(sim.calls().get("b2_start_large_file"), None);
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+    error
 }
 #[tokio::test]
 async fn resume_rejects_legal_hold_mismatch() {
@@ -1126,6 +1129,34 @@ async fn resume_rejects_retention_mismatch() {
     assert_lock_resume_rejected(serde_json::Value::Null, serde_json::json!({"isClientAuthorizedToRead":true,"value":{"mode":"compliance","retainUntilTimestamp":1900000000000i64}}),
         UploadOptions::default().retention(retention)).await;
 }
+#[tokio::test]
+async fn resume_rejects_same_mode_different_retention_timestamp() {
+    let expected = b2_sdk::files::retention::FileRetention::new(
+        b2_sdk::types::RetentionMode::Governance,
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_900_000_000_000),
+    );
+    let error = assert_lock_resume_rejected(serde_json::Value::Null, serde_json::json!({"isClientAuthorizedToRead":true,"value":{"mode":"governance","retainUntilTimestamp":1900000000001i64}}), UploadOptions::default().retention(expected)).await;
+    assert!(
+        error
+            .to_string()
+            .contains("unfinished retention does not match")
+    );
+}
+
+#[tokio::test]
+async fn resume_rejects_unreadable_retention() {
+    let expected = b2_sdk::files::retention::FileRetention::new(
+        b2_sdk::types::RetentionMode::Governance,
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_900_000_000_000),
+    );
+    let error = assert_lock_resume_rejected(serde_json::Value::Null, serde_json::json!({"isClientAuthorizedToRead":false,"value":{"mode":"governance","retainUntilTimestamp":1900000000000i64}}), UploadOptions::default().retention(expected)).await;
+    assert!(
+        error
+            .to_string()
+            .contains("unfinished retention does not match")
+    );
+}
+
 #[tokio::test]
 async fn resume_rejects_unreadable_legal_hold() {
     assert_lock_resume_rejected(
@@ -1410,6 +1441,286 @@ async fn sse_c_key_id_counts_toward_secure_header_limit() {
         .await;
     assert!(matches!(result, Err(ref e) if e.kind() == b2_sdk::ErrorKind::InvalidConfig));
     assert_eq!(sim.calls(), before);
+}
+
+#[derive(Debug)]
+struct FailingSinglePass;
+impl b2_sdk::UploadBody for FailingSinglePass {
+    fn len(&self) -> Option<u64> {
+        Some(5_000_001)
+    }
+    fn replayable(&self) -> bool {
+        false
+    }
+    fn open(
+        &self,
+    ) -> b2_sdk::transport::BoxFuture<'_, Result<b2_sdk::transport::RequestBody, std::io::Error>>
+    {
+        Box::pin(async {
+            Ok(Box::pin(futures_util::stream::iter(vec![
+                Ok(Bytes::from(vec![7; 5_000_000])),
+                Err(std::io::Error::other("single-pass source failed")),
+            ])) as b2_sdk::transport::RequestBody)
+        })
+    }
+}
+
+#[tokio::test]
+async fn fresh_single_pass_resume_failure_cancels_and_can_be_retried() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-fresh-single-pass-failure");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let options = UploadOptions::default()
+        .part_size(5_000_000)
+        .concurrency(1)
+        .resume(true);
+    let error = client
+        .files()
+        .upload(&bucket, "target", FailingSinglePass, options.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+    let body = KnownSinglePass {
+        bytes: Bytes::from(vec![7; 5_000_001]),
+        opens: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let result = client
+        .files()
+        .upload(&bucket, "target", body, options)
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+}
+
+#[tokio::test]
+async fn fresh_single_pass_resume_cancel_failure_reports_orphan_id() {
+    let sim = Simulator::new().with_failures(vec![b2_sdk::transport::ScriptedFailure::new(
+        "b2_cancel_large_file",
+        1,
+        400,
+        "bad_request",
+        "cancel failed",
+    )]);
+    let bucket = sim.seed("resume-fresh-single-pass-cancel-failure");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            FailingSinglePass,
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .concurrency(1)
+                .resume(true),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+    let response = client
+        .send_api(
+            "b2_list_unfinished_large_files",
+            Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
+        )
+        .await
+        .unwrap();
+    let page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    let id = page["files"][0]["fileId"]
+        .as_str()
+        .expect("orphan remains visible");
+    assert!(error.to_string().contains("cleanup failed"));
+    assert!(
+        error.to_string().contains(id),
+        "error must identify orphan {id}: {error}"
+    );
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+}
+
+#[tokio::test]
+async fn fresh_single_pass_resume_drop_cancels() {
+    #[derive(Debug)]
+    struct Stalled(Arc<tokio::sync::Notify>);
+    impl b2_sdk::UploadBody for Stalled {
+        fn len(&self) -> Option<u64> {
+            Some(5_000_001)
+        }
+        fn replayable(&self) -> bool {
+            false
+        }
+        fn open(
+            &self,
+        ) -> b2_sdk::transport::BoxFuture<'_, Result<b2_sdk::transport::RequestBody, std::io::Error>>
+        {
+            let started = self.0.clone();
+            Box::pin(async move {
+                Ok(Box::pin(futures_util::stream::once(async move {
+                    started.notify_one();
+                    std::future::pending::<Result<Bytes, std::io::Error>>().await
+                })) as b2_sdk::transport::RequestBody)
+            })
+        }
+    }
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-fresh-single-pass-drop");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let task = tokio::spawn({
+        let started = started.clone();
+        async move {
+            client
+                .files()
+                .upload(
+                    &bucket,
+                    "target",
+                    Stalled(started),
+                    UploadOptions::default().part_size(5_000_000).resume(true),
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+    task.abort();
+    let _ = task.await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sim.calls().get("b2_cancel_large_file") != Some(&1) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("drop should initiate cleanup");
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+}
+
+fn failing_unknown_stream() -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> {
+    futures_util::stream::iter(vec![
+        Ok(Bytes::from(vec![7; 5_000_000])),
+        Ok(Bytes::from_static(b"x")),
+        Err(std::io::Error::other("unknown-length source failed")),
+    ])
+}
+
+#[tokio::test]
+async fn fresh_unknown_single_pass_resume_failure_cancels() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-fresh-unknown-failure");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let body = b2_sdk::UploadStream::new(failing_unknown_stream());
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            body,
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .concurrency(1)
+                .resume(true),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+}
+
+#[tokio::test]
+async fn fresh_unknown_single_pass_resume_cancel_failure_reports_orphan_id() {
+    let sim = Simulator::new().with_failures(vec![b2_sdk::transport::ScriptedFailure::new(
+        "b2_cancel_large_file",
+        1,
+        400,
+        "bad_request",
+        "cancel failed",
+    )]);
+    let bucket = sim.seed("resume-fresh-unknown-cancel-failure");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let body = b2_sdk::UploadStream::new(failing_unknown_stream());
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            body,
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .concurrency(1)
+                .resume(true),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+    let response = client
+        .send_api(
+            "b2_list_unfinished_large_files",
+            Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
+        )
+        .await
+        .unwrap();
+    let page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    let id = page["files"][0]["fileId"]
+        .as_str()
+        .expect("orphan remains visible");
+    assert!(error.to_string().contains("cleanup failed"));
+    assert!(
+        error.to_string().contains(id),
+        "error must identify orphan {id}: {error}"
+    );
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
 }
 
 #[tokio::test]
@@ -1973,7 +2284,7 @@ fn upload_metadata_docs_explain_sse_c_id_limits() {
 }
 
 #[tokio::test]
-async fn resume_single_pass_checksum_mismatch_preserves_unfinished() {
+async fn resume_single_pass_checksum_mismatch_cancels_fresh_upload() {
     let sim = Simulator::new();
     let bucket = sim.seed("resume-checksum-mismatch");
     let transport = Arc::new(NoUnfinished {
@@ -2011,7 +2322,7 @@ async fn resume_single_pass_checksum_mismatch_preserves_unfinished() {
     assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
-    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
 }
 
 #[tokio::test]

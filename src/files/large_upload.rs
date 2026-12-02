@@ -496,9 +496,12 @@ impl FilesClient {
                 }
             }
         };
+        // A fresh single-pass upload cannot be resumed after its source fails.
+        let fresh_single_pass = options.resume && existing.is_none() && !body.replayable();
+        let cancel_on_failure = !options.resume || fresh_single_pass;
         let mut guard = CancelOnDrop {
             client: self.client.clone(),
-            id: (!options.resume).then(|| id.clone()),
+            id: cancel_on_failure.then(|| id.clone()),
             runtime: tokio::runtime::Handle::try_current().ok(),
             tasks: Some(tokio::task::JoinSet::new()),
             cleanup_tracker: options.cleanup_tracker.clone(),
@@ -511,7 +514,8 @@ impl FilesClient {
             .as_ref()
             .is_some_and(|signal| *signal.borrow())
         {
-            if !options.resume {
+            let mut cleanup_failed = false;
+            if cancel_on_failure {
                 let completion = options
                     .cleanup_tracker
                     .as_ref()
@@ -528,14 +532,20 @@ impl FilesClient {
                     _ => true,
                 };
                 guard.id = None;
+                cleanup_failed = failed;
                 if let Some(completion) = completion {
                     completion.complete(failed);
                 }
             }
-            return Err(Error::new(
+            let error = Error::new(
                 crate::ErrorKind::Cancelled,
                 "sync cancelled during multipart start",
-            ));
+            );
+            return Err(if cleanup_failed && fresh_single_pass {
+                error.with_orphaned_upload(&id)
+            } else {
+                error
+            });
         }
         let result = self
             .send_large_parts(
@@ -558,12 +568,12 @@ impl FilesClient {
             .await;
         if result.is_err() {
             let mut cleanup_failed = false;
-            if !options.resume {
+            if cancel_on_failure {
                 let cancel = serde_json::json!({"fileId":id}).to_string();
                 let cleanup = self
                     .client
                     .send_api("b2_cancel_large_file", Bytes::from(cancel));
-                if options.cleanup_tracker.is_some() {
+                if options.cleanup_tracker.is_some() || fresh_single_pass {
                     cleanup_failed =
                         match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup)
                             .await
@@ -576,7 +586,9 @@ impl FilesClient {
                 }
             }
             guard.id = None;
-            let result = if cleanup_failed {
+            let result = if cleanup_failed && fresh_single_pass {
+                result.map_err(|error| error.with_orphaned_upload(&id))
+            } else if cleanup_failed {
                 result.map_err(Error::with_cleanup_failure)
             } else {
                 result
@@ -1098,14 +1110,15 @@ impl FilesClient {
         let (id, secure_headers) = self.start_large_file(bucket, name, &options).await?;
         let mut guard = CancelOnDrop {
             client: self.client.clone(),
-            id: (!options.resume).then(|| id.clone()),
+            // Unknown-length uploads cannot resume an existing file, so every start here is fresh.
+            id: Some(id.clone()),
             runtime: tokio::runtime::Handle::try_current().ok(),
             tasks: Some(tokio::task::JoinSet::new()),
             cleanup_tracker: options.cleanup_tracker.clone(),
         };
         let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(options.concurrency));
         let tasks = guard.tasks.as_mut().expect("multipart task set exists");
-        let result = async {
+        let mut result = async {
             let mut hashes = Vec::new();
             let mut whole_hash = Sha1::new();
             let mut total = 0u64;
@@ -1181,12 +1194,21 @@ impl FilesClient {
         if result.is_err() {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
-            if !options.resume {
-                let cancel = serde_json::json!({"fileId":id}).to_string();
-                let _ = self
-                    .client
-                    .send_api("b2_cancel_large_file", Bytes::from(cancel))
-                    .await;
+            let cancel = serde_json::json!({"fileId":id}).to_string();
+            let cleanup = self
+                .client
+                .send_api("b2_cancel_large_file", Bytes::from(cancel));
+            if options.resume {
+                let failed =
+                    match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
+                        Ok(Ok(response)) => !response.status().is_success(),
+                        _ => true,
+                    };
+                if failed {
+                    result = result.map_err(|error| error.with_orphaned_upload(&id));
+                }
+            } else {
+                let _ = cleanup.await;
             }
         }
         guard.id = None;

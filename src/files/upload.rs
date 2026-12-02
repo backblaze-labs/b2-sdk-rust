@@ -72,6 +72,10 @@ impl std::ops::Deref for UploadResult {
 /// A replayable source must return the same bytes on every open until the upload completes.
 /// A supplied checksum must match the source bytes. Unknown-length sources are buffered in
 /// bounded slabs; source read errors remain available through the returned error's source.
+/// For known-length single-pass multipart uploads, the SDK reads the source once, omits an
+/// unavailable whole-file SHA-1, and can retry buffered parts without reopening the source.
+/// In-flight buffers are bounded by the configured concurrency and part size, in addition
+/// to caller-provided chunks.
 pub trait UploadBody: Send + Sync {
     /// Exact byte length, or `None` for an unknown-length source.
     fn len(&self) -> Option<u64>;
@@ -524,7 +528,11 @@ impl UploadOptions {
     /// Resuming an existing upload requires a known-length, replayable body: the SDK verifies
     /// listed parts in a bounded-memory pass, then reopens the body to upload missing parts.
     /// SSE-C requires the original key and its stable caller-assigned key ID. A failed or dropped
-    /// resumable upload remains unfinished and can incur storage charges until completed or cancelled.
+    /// known-length replayable upload remains unfinished and can incur storage charges until completed
+    /// or cancelled. A fresh upload from a non-replayable or unknown-length source is cancelled on
+    /// failure because it cannot be resumed; if cancellation fails, the error identifies the
+    /// unfinished file. On future drop,
+    /// cancellation is best effort and depends on the runtime remaining alive.
     /// If the unfinished file has no whole-file checksum metadata, the result reports verification
     /// unavailable, even though each reused and uploaded part is checked.
     pub fn resume(mut self, enabled: bool) -> Self {
@@ -664,6 +672,10 @@ impl FilesClient {
     /// Successful single-request uploads are verified by B2. Multipart uploads compare the
     /// complete source to a supplied or precomputed digest; without one, verification is
     /// unavailable even though every part is checked. A mismatch returns an error.
+    /// For known-length single-pass multipart uploads, the SDK reads the source once, omits an
+    /// unavailable whole-file SHA-1, and can retry buffered parts without reopening the source.
+    /// In-flight buffers are bounded by the configured concurrency and part size, in addition
+    /// to caller-provided chunks.
     pub async fn upload<B: UploadBody>(
         &self,
         bucket: &BucketId,
