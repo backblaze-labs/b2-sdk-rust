@@ -180,3 +180,23 @@ With **D1–D7**, every Wave 1–3 capability has a resolved contract and nothin
 `Skip` for a *decision* again. The only legitimate remaining `Skip`s are the simulator-unsupported set
 (keys, hide, server-side-copy, notification-rules, the live lock paths, urls-native live auth), which the
 master plan already proves by unit tests rather than a demo `PASS`.
+
+## Reference audit: upload-host trust (#38)
+
+Reference revision: [blazer cc405220](https://github.com/Backblaze/blazer/tree/cc4052204b1728ced3f93c9e512083383f984058).
+Rust's resolved implementation validates adopted upload and part-upload URLs against
+`backblaze.com` / `backblazeb2.com` (apex and subdomains), HTTPS, port 443, no userinfo
+(`src/transport/host.rs:23-76`), before sending upload credentials
+(`src/files/upload.rs:835-849`, `src/files/large_upload.rs:1243-1258`).
+Redirects are disabled (`src/transport/reqwest_backend.rs:151`).
+
+This is stricter than blazer's endpoint adoption: `base/base.go:1331-1349` and
+`:1718-1735` copy the service-returned URL and token with no domain allowlist;
+`:646-658` uses a direct RoundTrip rather than following redirects. Blazer's
+credential-log controls are independent safeguards (`:328-372`, `:433-447`),
+not a reason to weaken Rust's host validation. Redaction prevents diagnostic
+exposure; it cannot prevent a credential being transmitted to a wrongly trusted host.
+
+**SECURITY SIGN-OFF REQUIRED (#38): confirm that every accepted subdomain of
+`backblaze.com` and `backblazeb2.com` is controlled to the required trust level.**
+No domain, scheme, port, userinfo or redirect policy is changed by this audit.
