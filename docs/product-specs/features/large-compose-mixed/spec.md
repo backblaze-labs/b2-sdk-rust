@@ -11,7 +11,6 @@ implements: docs/product-specs/features/large-compose-mixed/intent.md
 # Spec: Compose a large file from uploaded and copied parts
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `large.compose_mixed`.
-Build status: DEFERRED. This spec is complete; implementation is scheduled later.
 
 ## What it does
 Validates an ordered part list, calls `b2_start_large_file`, fills each part number in order with
@@ -119,5 +118,4 @@ All resolved (see the intent for sources):
 
 1. Orphaned unfinished large files accrue storage cost; the cancel path must run on cancellation and panic.
    Owner: Applied AI. Covered by R9.
-2. The build is deferred, so the copy primitive and upload-part path it depends on must keep their interfaces
-   stable. Owner: Applied AI. Covered by R5 and R6 (the shared primitives are specified there).
+2. The copy primitive and upload-part path must keep their interfaces stable. Owner: Applied AI. Covered by R5 and R6 (the shared primitives are specified there).

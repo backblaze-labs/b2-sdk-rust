@@ -28,7 +28,6 @@ root. No rename detection. Directories, symlinks below the root and other non-re
 not uploaded.
 
 ## Limits & caveats
-**Deferred build:** this spec is complete, but implementation is scheduled after the core client capabilities.
 One-way and destructive for the destination object: the local file replaces the remote one even when the remote is
 newer. Default comparison is mod-time at millisecond resolution (compares the local mtime with the object's
 `src_last_modified_millis`; a destination without that field counts as different); size compares length only;
@@ -124,7 +123,7 @@ All resolved.
 
 1. Overwriting a newer remote object is destructive by design; the docs and the dry run are the safeguard. Owner:
    Applied AI. Covered by R5 and R7.
-2. Deferred build: the API shape must stay compatible with `files-upload` and `large-resume` as they land. Owner:
-   Applied AI; revisit before implementation. Covered by the Design (composition over public APIs, no wire types).
+2. The API shape must stay compatible with `files-upload` and `large-resume`. Owner:
+   Applied AI; check the integration before implementation. Covered by the Design (composition over public APIs, no wire types).
 3. A file changing while it is uploaded could publish inconsistent content. Owner: Applied AI. Covered by R6
    (reopen and recheck, length and SHA-1 verification).
