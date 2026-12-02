@@ -9,7 +9,7 @@ implements: docs/product-specs/features/large-compose-mixed/intent.md
 ---
 
 # Spec: Compose a large file from uploaded and copied parts
-From: intent.md (Felipe Fumero). Status: ready for review.
+From: `docs/product-specs/features/large-compose-mixed/intent.md` (Felipe Fumero). Status: ready for review.
 Covers capability: `large.compose_mixed`.
 
 ## What it does
@@ -30,11 +30,11 @@ bytes. Known uploaded and ranged-copy sizes total at most 10,000,000,000,000 byt
 is not counted. Copied ranges may overlap. A non-final copied part needs a range; only the final part may copy
 a whole source, whose size is unknown locally so B2 validates its limits after the large file starts. A lost
 response on finish can leave an extra version. An uploaded part is spooled to a temporary file, so disk, not
-memory, bounds it (blazer `b2/compose.go` `uploadComposePart`).
+memory, bounds it (blazer [blazer compose](https://github.com/backblaze/blazer/blob/master/b2/compose.go) `uploadComposePart`).
 
-Sources: blazer `b2/compose.go` (`Compose`, `ComposePart.validate`, `parseComposeRange`,
-`validateComposeTotalSize`, `uploadComposePart`), `base/base.go` (`CopyPart`), `internal/b2types/b2types.go`
-(`CopyPartRequest`, `StartLargeFileRequest`, `FinishLargeFileRequest`), `b2/writer.go`
+Sources: blazer [blazer compose](https://github.com/backblaze/blazer/blob/master/b2/compose.go) (`Compose`, `ComposePart.validate`, `parseComposeRange`,
+`validateComposeTotalSize`, `uploadComposePart`), [blazer base](https://github.com/backblaze/blazer/blob/master/base/base.go) (`CopyPart`), [blazer wire types](https://github.com/backblaze/blazer/blob/master/internal/b2types/b2types.go)
+(`CopyPartRequest`, `StartLargeFileRequest`, `FinishLargeFileRequest`), [blazer writer](https://github.com/backblaze/blazer/blob/master/b2/writer.go)
 (`uploadPartWithReupload`); Go SDK usage guide, "Compose a large file from uploaded and copied parts"; Core
 SDKs page §9 and the fact-sheet large-file limits.
 
@@ -62,7 +62,7 @@ SDKs page §9 and the fact-sheet large-file limits.
 - **R5.** A copy part MUST call `b2_copy_part` with JSON `sourceFileId`, `largeFileId`, `partNumber` and, when a
   range is given, `range` of the form `bytes=a-b` (inclusive); overlapping ranges across parts MUST be accepted.
   The response MUST be checked: `fileId == largeFileId`, `partNumber` matches, `0 < contentLength <=
-  5,000,000,000` and `contentSha1` non-empty (blazer `base/base.go` `CopyPart`), and, when a range was given,
+  5,000,000,000` and `contentSha1` non-empty (blazer [blazer base](https://github.com/backblaze/blazer/blob/master/base/base.go) `CopyPart`), and, when a range was given,
   `contentLength` MUST equal `b - a + 1`, else the compose fails (blazer `Compose`). — Verify:
   `copy_part_request_body_and_overlap` and `copy_part_inconsistent_response_fails`.
 - **R6.** An upload part MUST read exactly its declared size from the source (a short source fails the compose),
@@ -81,7 +81,7 @@ SDKs page §9 and the fact-sheet large-file limits.
   `b2_cancel_large_file` (body `{ "fileId": ... }`) on a fresh bounded context (30 seconds, independent of the
   caller's cancellation), and when cleanup also fails MUST return both errors (blazer `Compose` deferred
   cancel). On drop or panic, a drop guard MUST attempt to spawn cleanup on the captured runtime; shutdown can prevent it from running. Those paths cannot return a cleanup error. Document the limitation and test runtime shutdown as well as ordinary drop (recommendation; blazer is Go and cancels in a defer). — Verify: `compose_cancels_on_error`,
-  `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure`, `compose_cancels_on_drop`.
+  `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure`, `compose_cancels_on_drop`, `compose_cancels_on_panic`, and `compose_drop_during_runtime_shutdown`.
 - **R10.** Parts MUST be processed sequentially in input order in v1 (blazer `Compose` loop); there is no
   concurrency option. Finish MUST still order SHA-1s by part number. — Verify:
   `compose_parts_processed_sequentially` asserting one in-flight part at a time.

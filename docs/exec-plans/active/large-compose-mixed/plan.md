@@ -8,13 +8,16 @@ owner: team:applied-ai
 implements: docs/product-specs/features/large-compose-mixed/spec.md
 ---
 
-# Plan: Compose a large file from uploaded and copied parts (from intent.md and spec.md)
+# Plan: Compose a large file from uploaded and copied parts
+
+The intent and requirements are in `docs/product-specs/features/large-compose-mixed/intent.md` and `docs/product-specs/features/large-compose-mixed/spec.md`.
 
 Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), files-server-side-copy (`copy_part` primitive), large-multipart (part-upload path and `b2_start_large_file`/`b2_finish_large_file`/`b2_cancel_large_file`).
 
 ## Files that change
 
 - `src/files/compose.rs` (new): add a compose entry point and a bounded-memory part-upload path. A rewindable temporary-file body and shared renewable part endpoint must return the upload response SHA-1; the existing `large_upload.rs` bytes-based part sender does not satisfy this contract. Reuse appropriate start/finish and retry behavior without relying on that sender.
+- `src/files/mod.rs`: declare the compose module; `src/files/large_upload.rs`: expose the shared start and finish helpers to sibling modules without duplicating finish reconciliation. Compose uses its own shared part-endpoint and drop guard to meet its distinct streaming and cleanup contract.
 - `src/files/copy.rs`: reuse `copy_part` as specified in `files-server-side-copy` R8; do not alter it.
 - `tests/large_compose_mixed.rs` (new): offline tests against `MockTransport`, including a compile-fail doc test for R8.
 - `tests/fixtures/v4/`: start/copy-part/upload-part/finish/cancel bodies and responses.
@@ -41,7 +44,8 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), files-server-side-copy 
 ## Done — green condition (ALL hold before the next feature)
 
 - `make verify` green; paste output.
-- These tests pass and each FAILS when reverted: `compose_part_count_bounds`, `compose_part_size_bounds`, `compose_nonfinal_whole_copy_rejected`, `compose_final_unknown_copy_allowed`, `compose_total_bound_checked_overflow` (unit-test the total helper with near-`u64::MAX` inputs, and test the public layout with 2,001 valid parts totaling 10 TB + 1 byte), `compose_calls_in_expected_order`, `copy_part_request_body_and_overlap`, `copy_part_inconsistent_response_fails`, `upload_part_renews_url_on_failure`, `upload_part_short_source_fails`, `finish_sha1_array_ordered`, `finish_timeout_reconciles`, `compose_has_no_sse_c_option`, `compose_cancels_on_error`, `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure`, `compose_cancels_on_drop`, `compose_drop_during_runtime_shutdown`, `compose_parts_processed_sequentially`.
+- These tests pass and each FAILS when reverted: `compose_part_count_bounds`, `compose_part_size_bounds`, `compose_nonfinal_whole_copy_rejected`, `compose_final_unknown_copy_allowed`, `compose_total_bound_checked_overflow` (unit-test the total helper with near-`u64::MAX` inputs, and test the public layout with 2,001 valid parts totaling 10 TB + 1 byte), `compose_calls_in_expected_order`, `copy_part_request_body_and_overlap`, `copy_part_inconsistent_response_fails`, `upload_part_renews_url_on_failure`, `upload_part_short_source_fails`, `finish_sha1_array_ordered`, `finish_timeout_reconciles`, `compose_has_no_sse_c_option`, `compose_cancels_on_error`, `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure`, `compose_cancels_on_drop`, `compose_cancels_on_panic`, `compose_drop_during_runtime_shutdown`, `compose_parts_processed_sequentially`.
+- `compose_cancels_on_panic` injects a panic after start and verifies cancellation while the runtime is alive. `compose_drop_during_runtime_shutdown` drops outside a runtime context and checks no panic and bounded, nonblocking shutdown; per [Tokio Handle::spawn](https://docs.rs/tokio/latest/tokio/runtime/struct.Handle.html#method.spawn), it does not assert that cancellation ran after shutdown.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/large_compose_mixed.rs` filled; `cargo run` (simulator) reports `large-compose-mixed` PASS (not PENDING).
 
