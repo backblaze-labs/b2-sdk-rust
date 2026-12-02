@@ -78,7 +78,7 @@ Conflicting option values return `InvalidConfig`.
 - **R10.** Concurrency MUST be bounded by `concurrency` (default 4; a value below 1 returns `InvalidConfig`);
   setting the comparison mode or the concurrency twice to different values in one options value MUST return
   `InvalidConfig` from `sync`, before any I/O. — Verify: `concurrency_bounded_and_conflicting_options_rejected`.
-- **R11.** On a target other than Linux, macOS or Windows, `sync` MUST return `SyncError::Unsupported` naming the
+- **R11.** On a target other than Linux, macOS or Windows, `sync` MUST return `SyncError` with `ErrorKind::Unsupported` naming the
   OS/arch before walking local files or making any request, and the crate MUST still build there. — Verify: a
   `cfg`-gated unit test on the supported targets that the guard returns `Ok`, plus a compile check of the
   unsupported stub (`cargo check --target` for one unsupported target if installed; otherwise documented as not

@@ -19,6 +19,12 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `fil
 - `../rust-sdk-demo/src/capabilities/client_sync.rs`: fill the stub.
 - `.changes/unreleased/<fragment>.yaml`.
 
+## Public API and cancellation contract
+
+- Expose `async fn sync(client: &Client, bucket: &BucketId, prefix: &str, root: &Path, options: SyncOptions) -> Result<SyncResult, SyncError>`. `SyncError` owns the partial `SyncResult` and a crate `Error`; `result()` exposes the partial result and `kind()` delegates to `Error::kind()`. Add non-exhaustive `ErrorKind::Unsupported`, `ErrorKind::Cancelled`, and `ErrorKind::PartialFailure` variants. Invalid options use the existing `ErrorKind::InvalidConfig`; per-file errors retain their own `ErrorKind` and source. Listing failures preserve their underlying crate error and return an empty upload result.
+- Provide an SDK-owned, cloneable `SyncCancellation` handle accepted by `SyncOptions` (no Tokio types in public signatures). On cancellation, stop scheduling, abort and drain in-flight tasks, and return `ErrorKind::Cancelled` with completed results and no cancelled paths in `failed`. Dropping a non-resumable multipart upload invokes its existing drop cleanup; await explicit bounded cleanup where available. Completed remote writes are not rolled back. If the caller drops the sync future, no partial result can be returned; document that cleanup is best effort and requires the runtime to remain alive. Never promise cancellation of a request whose server-side outcome is unknown.
+- Build remote names from platform `Path` components, not textual backslash replacement. Add Unix tests proving a literal backslash is preserved or rejected according to file-name validation and `cfg(windows)` tests for Windows separators. Existing CI runs on Linux; report Windows execution as unverified unless a Windows runner is actually used.
+
 ## Order of work
 1. Options validation: conflicting compare mode or concurrency is `InvalidConfig` before any I/O; concurrency below 1 rejected (R10).
 2. Platform guard: `Unsupported` naming OS/arch before any filesystem or network access; crate builds everywhere (R11).
@@ -28,7 +34,8 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `fil
 6. Comparator table and upload metadata (`src_last_modified_millis`, SHA-1, `large_file_sha1`) (R2, R3, R7).
 7. Bounded-concurrency uploads via `Semaphore`; reopen and recheck each file, length and SHA-1 verification, cancel a started large file on failure; dry run issues no writes (R5, R6, R1).
 8. Collect `SyncResult` (sorted `uploaded`, `skipped`, `failed`, `bytes_uploaded`) and the aggregate error (R1, R6).
-9. Fill the demo stub and add the changie fragment.
+9. Add simulator-backed cancellation coverage for partial results, cancelled-path exclusion, and multipart cleanup; add a drop test and document its best-effort limitation.
+10. Fill the demo stub and add the changie fragment.
 
 ## Risks
 - Area 1 (destructive overwrite of a newer remote): dry run and docs are the safeguard (R5, R7).
@@ -38,7 +45,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `fil
 
 ## Done — green condition (ALL hold before the next feature)
 - `make verify` green; paste output.
-- These tests pass and each FAILS when reverted: `sync_uploads_new_and_changed_files`, `compare_modes_table_test`, `identical_files_are_skipped_with_no_upload_calls`, `cloud_only_objects_untouched`, `dry_run_makes_no_write_calls`, `failure_is_reported_in_failed_and_aggregate_error`, `file_changed_after_walk_is_failed_not_uploaded`, `remote_newer_is_still_overwritten_when_compare_says_differs`, `symlink_root_followed_inner_symlinks_ignored`, `file_root_is_rejected`, `windows_style_paths_map_to_slash_keys`, `prefix_gets_trailing_slash`, `overlong_name_is_failed_not_truncated`, `concurrency_bounded_and_conflicting_options_rejected`, `listing_error_aborts_without_uploads`, `no_per_object_info_calls`.
+- These tests pass and each FAILS when reverted: `sync_uploads_new_and_changed_files`, `compare_modes_table_test`, `identical_files_are_skipped_with_no_upload_calls`, `cloud_only_objects_untouched`, `dry_run_makes_no_write_calls`, `failure_is_reported_in_failed_and_aggregate_error`, `file_changed_after_walk_is_failed_not_uploaded`, `remote_newer_is_still_overwritten_when_compare_says_differs`, `symlink_root_followed_inner_symlinks_ignored`, `file_root_is_rejected`, `windows_style_paths_map_to_slash_keys`, `prefix_gets_trailing_slash`, `overlong_name_is_failed_not_truncated`, `concurrency_bounded_and_conflicting_options_rejected`, `listing_error_aborts_without_uploads`, `no_per_object_info_calls`, `sync_cancellation_returns_partial_result_and_cleans_up`, `sync_drop_cleans_up_started_upload`, `unix_literal_backslash_is_not_a_separator`, and the Windows-gated component test.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/client_sync.rs` filled; `cargo run` (simulator) reports `client-sync` PASS (not PENDING).
 
