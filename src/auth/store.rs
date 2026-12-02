@@ -150,6 +150,7 @@ impl SessionStore for InMemoryStore {
 /// It contains a bearer token, but never the application key; it is not encrypted at rest.
 /// On Unix the parent must have no group, other, or special permission bits.
 /// An existing session file must be exactly 0600. A bare filename uses the current directory.
+/// Use a trusted directory tree and clear inherited special bits before using an existing parent.
 /// On Windows mode bits do not enforce privacy; use a directory protected by an appropriate ACL.
 /// Corrupt or oversized data is `Invalid` and is treated as a cache miss by `Client::new`; I/O
 /// errors, including unsafe permissions, are returned. Concurrent processes use atomic replacement
@@ -373,8 +374,21 @@ fn create_private_parent(parent: &Path) -> std::io::Result<()> {
 fn restore_parent_mode(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+        let directory = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(path)?;
+        directory.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        let opened = directory.metadata()?;
+        let current = std::fs::symlink_metadata(path)?;
+        if !current.is_dir() || opened.dev() != current.dev() || opened.ino() != current.ino() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "session directory changed while restoring permissions",
+            ));
+        }
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -385,7 +399,7 @@ fn private_dir(path: &Path, create: bool) -> Result<bool, SessionStoreError> {
     if create {
         create_private_parent_if_missing(path)?;
     }
-    let meta = match std::fs::metadata(path) {
+    let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
@@ -851,6 +865,23 @@ mod tests {
             io_kind(store.load("test-key-id").unwrap_err()),
             std::io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_mode_restore_rejects_a_symlink_without_changing_its_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = private_temp_dir();
+        let directory = root.path().join("other-directory");
+        let link = root.path().join("linked-directory");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o750)).unwrap();
+        symlink(&directory, &link).unwrap();
+
+        assert!(super::restore_parent_mode(&link).is_err());
+        let mode = std::fs::metadata(directory).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o750);
     }
 
     #[cfg(unix)]
