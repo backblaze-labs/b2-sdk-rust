@@ -253,7 +253,14 @@ fn create_private_parent_if_missing(parent: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     match builder.create(parent) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
     }
@@ -397,6 +404,44 @@ mod tests {
         assert!(
             output.status.success() && stdout.contains("1 passed;"),
             "isolated umask check failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn created_session_parent_has_mode_0700_under_owner_mask() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD_DIR: &str = "B2_TEST_SESSION_PARENT_UMASK_DIR";
+        if let Some(path) = std::env::var_os(CHILD_DIR) {
+            let parent = std::path::Path::new(&path);
+            super::create_private_parent_if_missing(parent).unwrap();
+            assert_eq!(
+                std::fs::metadata(parent).unwrap().permissions().mode() & 0o7777,
+                0o700
+            );
+            return;
+        }
+
+        let dir = private_temp_dir();
+        let parent = dir.path().join("created-under-restrictive-umask");
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("umask 0200 && exec \"$@\"")
+            .arg("sh")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "auth::store::tests::created_session_parent_has_mode_0700_under_owner_mask",
+            ])
+            .env(CHILD_DIR, &parent)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
