@@ -26,8 +26,8 @@ const SUFFIX: &str = ".backblazeb2.com";
 
 /// Validates `url` against `policy`, returning the parsed [`Uri`] on success.
 ///
-/// On failure the returned [`crate::ErrorKind::InvalidUrlHost`] names only the offending scheme/host, never any
-/// credential, so it is safe to log.
+/// On failure the returned [`crate::ErrorKind::InvalidUrlHost`] reports a fixed reason without echoing URL text,
+/// so malformed or rejected endpoint credentials do not reach diagnostics.
 pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
     let uri: Uri = url
         .parse()
@@ -52,12 +52,7 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
 
     match uri.scheme_str() {
         Some("https") => {}
-        other => {
-            return Err(Error::invalid_url_host(format!(
-                "scheme must be https, got {}",
-                other.unwrap_or("(none)")
-            )));
-        }
+        _ => return Err(Error::invalid_url_host("scheme must be https")),
     }
     if let Some(port) = uri.port_u16()
         && port != 443
@@ -67,9 +62,9 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
         )));
     }
     if host != APEX && !host.ends_with(SUFFIX) {
-        return Err(Error::invalid_url_host(format!(
-            "host {host} is not a backblazeb2.com endpoint"
-        )));
+        return Err(Error::invalid_url_host(
+            "host is not a backblazeb2.com endpoint",
+        ));
     }
     Ok(uri)
 }

@@ -76,3 +76,13 @@ fn invalid_endpoint_errors_do_not_echo_credentials() {
         assert!(!format!("{error:?} {error}").contains("path-token-canary"));
     }
 }
+
+#[test]
+fn rejected_host_errors_do_not_echo_credentials() {
+    let error = b2_sdk::transport::host::validate(
+        "https://host-token-canary.invalid/path",
+        b2_sdk::transport::host::HostPolicy::Strict,
+    )
+    .unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("host-token-canary"));
+}
