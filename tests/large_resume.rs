@@ -165,10 +165,14 @@ impl b2_sdk::transport::HttpTransport for UnfinishedListing {
 async fn resume_multiple_unfinished_same_name_fails_cancels_none() {
     let sim = Simulator::new();
     let bucket = sim.seed("resume-duplicate");
-    let first_page =
-        serde_json::from_str(include_str!("fixtures/v4/resume/unfinished-page-1.json")).unwrap();
-    let second_page =
-        serde_json::from_str(include_str!("fixtures/v4/resume/unfinished-page-2.json")).unwrap();
+    let first_page = serde_json::from_str(include_str!(
+        "fixtures/synthetic/resume/unfinished-page-1.json"
+    ))
+    .unwrap();
+    let second_page = serde_json::from_str(include_str!(
+        "fixtures/synthetic/resume/unfinished-page-2.json"
+    ))
+    .unwrap();
     let transport = Arc::new(UnfinishedListing {
         sim: sim.clone(),
         pages: std::sync::Mutex::new(std::collections::VecDeque::from([first_page, second_page])),
@@ -1177,8 +1181,8 @@ impl b2_sdk::transport::HttpTransport for PagedParts {
             let start = input["startPartNumber"].as_u64().unwrap();
             self.part_requests.lock().unwrap().push(input);
             let page = match start {
-                1 => include_str!("fixtures/v4/resume/parts-page-1.json"),
-                1001 => include_str!("fixtures/v4/resume/parts-page-2.json"),
+                1 => include_str!("fixtures/synthetic/resume/parts-page-1.json"),
+                1001 => include_str!("fixtures/synthetic/resume/parts-page-2.json"),
                 _ => panic!("unexpected parts cursor {start}"),
             };
             Some(serde_json::from_str(page).unwrap())
