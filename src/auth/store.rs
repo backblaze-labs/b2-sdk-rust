@@ -148,9 +148,9 @@ impl SessionStore for InMemoryStore {
 
 /// File-backed authorization cache. The caller supplies the path and keeps its directory private.
 /// It contains a bearer token, but never the application key; it is not encrypted at rest.
-/// On Unix the parent must have no group, other, or special permission bits.
+/// On Unix the parent must have no group or other access bits.
 /// An existing session file must be exactly 0600. A bare filename uses the current directory.
-/// Use a trusted directory tree and clear inherited special bits before using an existing parent.
+/// Use a trusted directory tree. Existing parents may have special mode bits such as setgid.
 /// On Windows mode bits do not enforce privacy; use a directory protected by an appropriate ACL.
 /// Corrupt or oversized data is `Invalid` and is treated as a cache miss by `Client::new`; I/O
 /// errors, including unsafe permissions, are returned. Concurrent processes use atomic replacement
@@ -376,12 +376,20 @@ fn restore_parent_mode(path: &Path) -> std::io::Result<()> {
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-        let directory = std::fs::OpenOptions::new()
+        let opened = match std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(path)?;
-        directory.set_permissions(std::fs::Permissions::from_mode(0o700))?;
-        let opened = directory.metadata()?;
+            .open(path)
+        {
+            Ok(directory) => {
+                directory.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+                directory.metadata()?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                restore_unreadable_parent_mode(path)?
+            }
+            Err(error) => return Err(error),
+        };
         let current = std::fs::symlink_metadata(path)?;
         if !current.is_dir() || opened.dev() != current.dev() || opened.ino() != current.ino() {
             return Err(std::io::Error::new(
@@ -393,6 +401,43 @@ fn restore_parent_mode(path: &Path) -> std::io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn restore_unreadable_parent_mode(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    use rustix::fs::{AtFlags, Mode, OFlags, chmodat, open};
+
+    // O_PATH acquires a directory handle even when umask removed every owner bit. Use
+    // the verified procfs descriptor directory because fchmod cannot use an O_PATH fd.
+    let directory = open(
+        path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    chmodat(
+        rustix_linux_procfs::proc_self_fd()?,
+        rustix::path::DecInt::from_fd(&directory),
+        Mode::RWXU,
+        AtFlags::empty(),
+    )?;
+    std::fs::File::from(directory).metadata()
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn restore_unreadable_parent_mode(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    use rustix::fs::{AtFlags, CWD, Mode, chmodat};
+
+    let directory = std::fs::symlink_metadata(path)?;
+    if !directory.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "session parent is not a directory",
+        ));
+    }
+    // chmodat does not need permission to read the directory. Do not follow a
+    // symlink if the final path component changes between inspection and chmod.
+    chmodat(CWD, path, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(directory)
 }
 
 fn private_dir(path: &Path, create: bool) -> Result<bool, SessionStoreError> {
@@ -414,11 +459,11 @@ fn private_dir(path: &Path, create: bool) -> Result<bool, SessionStoreError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o7077 != 0 {
+        if meta.permissions().mode() & 0o077 != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!(
-                    "session directory {} must have no group, other, or special permission bits",
+                    "session directory {} must have no group or other access bits",
                     path.display()
                 ),
             )
@@ -882,6 +927,7 @@ mod tests {
         symlink(&directory, &link).unwrap();
 
         assert!(super::restore_parent_mode(&link).is_err());
+        assert!(super::restore_unreadable_parent_mode(&link).is_err());
         let mode = std::fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o750);
 
