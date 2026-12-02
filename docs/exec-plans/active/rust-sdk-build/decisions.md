@@ -200,3 +200,15 @@ exposure; it cannot prevent a credential being transmitted to a wrongly trusted 
 **SECURITY SIGN-OFF REQUIRED (#38): confirm that every accepted subdomain of
 `backblaze.com` and `backblazeb2.com` is controlled to the required trust level.**
 No domain, scheme, port, userinfo or redirect policy is changed by this audit.
+
+## Reference audit: governance-bypass logging (#54)
+
+D4 matches established SDK behavior. At blazer revision `cc4052204b1728ced3f93c9e512083383f984058`,
+`base/base.go:1486-1498` accepts a per-call optional bool for DeleteFileVersion;
+`:1502-1511` accepts a per-call bool for UpdateFileRetention. Neither operation
+emits a dedicated SDK audit event. Generic request diagnostics are not a durable
+audit log. Rust's `BypassGovernance` opt-in (`src/files/delete.rs:12-23`,
+`src/files/retention.rs:42-49`) is likewise per call and default-off. The SDK emits
+no bypass audit log; applications own durable audit logging. There is no Rust
+behavior divergence requiring a code change for #54. This settles SDK parity,
+without representing acceptance of an application's separate audit obligations.
