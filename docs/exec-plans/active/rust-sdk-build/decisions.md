@@ -212,3 +212,22 @@ audit log. Rust's `BypassGovernance` opt-in (`src/files/delete.rs:12-23`,
 no bypass audit log; applications own durable audit logging. There is no Rust
 behavior divergence requiring a code change for #54. This settles SDK parity,
 without representing acceptance of an application's separate audit obligations.
+
+## Reference audit: staged preview API contracts (#45 / #46)
+
+PR #47's intermediate name-download API rejects dot-segment names and accepts a
+loose bucket ID/name pair for authorized URLs. PR #65 supersedes both: raw name
+path segments are preserved, and the authorized URL accepts an opaque BucketRef
+(`src/files/download.rs:510-529`, `src/urls.rs:163-198`, `src/types/bucket.rs:74-116`).
+Blazer `cc4052204b1728ced3f93c9e512083383f984058` passes the escaped name through and binds the
+URL to its Bucket's name (`base/base.go:2118-2127`, `base/strings.go:22-24`).
+BucketRef is Rust's way to bind the token's bucket ID to that name; blazer's Go
+object API is the precedent, not an identical public signature.
+
+The crate remains `publish = false` and version `0.0.0`. Under the explicit
+release constraint that nothing is published until the entire stack lands,
+these temporary contracts never reach a published release. They do not block a
+staged bottom-up merge; a human reviewer must acknowledge the intermediate state
+and its later API change. Git users of intermediate commits can still observe it.
+No backport into #47 is proposed. D2 and D3 remain the final contracts, and live
+B2 confirmation of name handling remains a separate release verification task.
