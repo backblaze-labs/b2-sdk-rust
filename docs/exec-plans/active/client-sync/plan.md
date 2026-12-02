@@ -16,7 +16,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `fil
 ## Files that change
 - `src/sync/mod.rs` (new; not in the ARCHITECTURE module map, add it there): `sync`, `SyncOptions`, `SyncResult`, `SyncError`, `Comparator` (mod-time, size, SHA-1, none).
 - `src/sync/walk.rs`, `src/sync/platform.rs` (new): capability-relative traversal and reopen without symlink follow below the root; `cfg`-selected `Unsupported` stub for other targets.
-- `src/lib.rs`: re-export the sync surface. `Cargo.toml`: add capability-based filesystem dependencies for supported targets.
+- `src/lib.rs`: re-export the sync surface. `Cargo.toml`: add capability-based filesystem dependencies for supported targets. `src/types/ids.rs`: preserve and decode B2 `unverified:<sha1>` values without losing the unverified status.
 - `tests/client_sync.rs` (new): the spec's tests on the simulator.
 - `../rust-sdk-demo/src/capabilities/client_sync.rs`: fill the stub.
 - `.changes/unreleased/<fragment>.yaml`.
@@ -25,6 +25,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `fil
 
 - Expose `async fn sync(client: &Client, bucket: &BucketId, prefix: &str, root: &Path, options: SyncOptions) -> Result<SyncResult, SyncError>`. `SyncError` owns the partial `SyncResult` and a crate `Error`; `result()` exposes the partial result and `kind()` delegates to `Error::kind()`. Add non-exhaustive `ErrorKind::Unsupported`, `ErrorKind::Cancelled`, and `ErrorKind::PartialFailure` variants. Invalid options use the existing `ErrorKind::InvalidConfig`; per-file errors retain their own `ErrorKind` and source. Listing failures preserve their underlying crate error and return an empty upload result.
 - Provide an SDK-owned, cloneable `SyncCancellation` handle with `new()` and `cancel()`, accepted by `SyncOptions::cancellation(handle)` (no Tokio types in public signatures). Make public sync option and result types non-exhaustive; no upload-options passthrough is required by this feature. On cancellation, stop scheduling, abort and drain in-flight tasks, and return `ErrorKind::Cancelled` with completed results and no cancelled paths in `failed`. Dropping a non-resumable multipart upload invokes its existing drop cleanup; await explicit bounded cleanup where available. Completed remote writes are not rolled back. If the caller drops the sync future, no partial result can be returned; document that cleanup is best effort and requires the runtime to remain alive. Never promise cancellation of a request whose server-side outcome is unknown.
+- `SyncOptions::default()` selects `ModTime`, concurrency 4, no cancellation handle, and no dry run. Chain `.compare(Comparator::Sha1).dry_run(true).concurrency(1).cancellation(handle)` to select each option; conflicting duplicate values and zero concurrency return `InvalidConfig` from `sync` before I/O.
 - Build remote names from platform `Path` components, not textual backslash replacement. Add Unix tests proving a literal backslash is preserved or rejected according to file-name validation and `cfg(windows)` tests for Windows separators. Existing CI runs on Linux; report Windows execution as unverified unless a Windows runner is actually used.
 
 ## Order of work
@@ -32,7 +33,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `fil
 2. Platform guard: `Unsupported` naming OS/arch before any filesystem or network access; crate builds everywhere (R11).
 3. Resolve root (follow a symlinked root, reject a non-directory before any B2 request) and walk through directory handles without following inner symlinks, and reopen every path component without following symlinks (R8).
 4. Remote naming: `prefix + relative path`, `/` separators, trailing `/` on prefix, over-1,024-byte names are `failed` (R9).
-5. Phase 1 listing from the `files-list` info (no per-object fetch); a listing error aborts with no uploads (R12, R4).
+5. Phase 1 listing from the `files-list` info (no per-object fetch); accept the documented `unverified:<sha1>` wire form while preserving its status. A page or transport listing error aborts with no uploads (R12, R4).
 6. Comparator table and upload metadata (`src_last_modified_millis`, SHA-1, `large_file_sha1`) (R2, R3, R7).
 7. Bounded-concurrency uploads via `Semaphore`; reopen and recheck each file, length and SHA-1 verification, cancel a started large file on failure; dry run issues no writes (R5, R6, R1).
 8. Collect `SyncResult` (sorted `uploaded`, `skipped`, `failed`, `bytes_uploaded`) and the aggregate error (R1, R6).
@@ -48,6 +49,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `fil
 ## Done — green condition (ALL hold before the next feature)
 - `make verify` green; paste output.
 - These tests pass and each FAILS when reverted: `sync_uploads_new_and_changed_files`, `compare_modes_table_test`, `identical_files_are_skipped_with_no_upload_calls`, `cloud_only_objects_untouched`, `dry_run_makes_no_write_calls`, `failure_is_reported_in_failed_and_aggregate_error`, `file_changed_after_walk_is_failed_not_uploaded`, `remote_newer_is_still_overwritten_when_compare_says_differs`, `symlink_root_followed_inner_symlinks_ignored`, `file_root_is_rejected`, `windows_style_paths_map_to_slash_keys`, `prefix_gets_trailing_slash`, `overlong_name_is_failed_not_truncated`, `concurrency_bounded_and_conflicting_options_rejected`, `listing_error_aborts_without_uploads`, `no_per_object_info_calls`, `sync_cancellation_returns_partial_result_and_cleans_up`, `sync_drop_cleans_up_started_upload`, `unix_literal_backslash_is_not_a_separator`, and the Windows-gated component test.
+- A simulator-backed unverified-checksum listing test checks one matching entry and a second upload. A multipart source-mutation test checks zero finish calls, cancellation, and preservation of the prior destination version. `no_per_object_info_calls` compares simulator call counts and requires no `b2_get_file_info` calls during sync.
 - R11: a `cfg`-gated test asserts the supported-platform guard returns `Ok`; run `cargo check` for an unsupported target if installed, or explicitly report that it was not verifiable.
 - The Unix path-component test asserts that a literal backslash remains in one name component; the Windows-gated test asserts that two Windows components become `dir/file`. Both use platform path semantics as the oracle; a Linux run does not establish the Windows result. Non-UTF-8 path components fail that file.
 - A `.changes/unreleased` changie fragment added.

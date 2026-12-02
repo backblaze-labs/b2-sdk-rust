@@ -26,7 +26,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), files-server-side-copy 
 
 ## Order of work
 
-1. Local validation before any request: 2..=10,000 parts (R1); per-part rules (uploaded part positive known size at most 5,000,000,000 and at least 5,000,000 when non-final; copy part needs a source ID, ranges `bytes=a-b` with `a <= b`, length at most 5,000,000,000; non-final whole-file copy rejected, final unknown copy allowed) (R2); overflow-safe total at most 10,000,000,000,000 bytes (R3).
+1. Local validation before any request: 2..=10,000 parts (R1); per-part rules (uploaded part positive known size at most 5,000,000,000 and at least 5,000,000 when non-final; copy part needs a source ID, ranges `bytes=a-b` with `a <= b` and both endpoints fitting signed 63-bit bounds, length at most 5,000,000,000; non-final whole-file copy rejected, final unknown copy allowed) (R2); overflow-safe total at most 10,000,000,000,000 bytes (R3).
 2. `b2_start_large_file` once with `bucketId`, `fileName`, `contentType` (default `application/octet-stream`), `fileInfo` (`large_file_sha1`, `src_last_modified_millis`), optional retention and legal hold, and no `serverSideEncryption`; parts then processed in input order (R4, R10).
 3. Copy part via `copy_part` with response checks (`fileId == largeFileId`, matching `partNumber`, `0 < contentLength <= 5,000,000,000`, non-empty SHA-1, range length consistent); overlapping ranges accepted (R5).
 4. Upload part: read exactly the declared size, spool to a temp file while hashing, fetch the part URL once and reuse it, renew on retryable failure (up to 5 attempts) (R6).
@@ -52,7 +52,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), files-server-side-copy 
 
 ## If the green condition fails
 
-If not green after 3 attempts: file issue "large-compose-mixed: <blocker>", mark the stub Skipped with the link, continue.
+If not green after 3 attempts: file issue "large-compose-mixed: <blocker>", mark the stub Skipped with the link, and continue other work. Skipped is unfinished and cannot satisfy the feature Done condition or the master plan Goal.
 
 ## Conformance subchecks (Rust demo), TDD
 
