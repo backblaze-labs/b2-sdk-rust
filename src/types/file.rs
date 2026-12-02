@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// A file version, as returned by `b2_upload_file` and in listings.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// `Debug` redacts file info, which can contain SSE-C key labels; explicit fields and JSON retain it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct FileVersion {
@@ -51,4 +52,25 @@ pub struct ListFileNamesResponse {
     pub files: Vec<FileVersion>,
     /// Continuation name; `None` on the last page.
     pub next_file_name: Option<String>,
+}
+
+impl std::fmt::Debug for FileVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileVersion")
+            .field("account_id", &self.account_id)
+            .field("action", &self.action)
+            .field("bucket_id", &self.bucket_id)
+            .field("content_length", &self.content_length)
+            .field("content_md5", &self.content_md5)
+            .field("content_sha1", &self.content_sha1)
+            .field("content_type", &self.content_type)
+            .field("file_id", &self.file_id)
+            .field("file_info", &"[REDACTED]")
+            .field("file_name", &self.file_name)
+            .field("server_side_encryption", &self.server_side_encryption)
+            .field("file_retention", &self.file_retention)
+            .field("legal_hold", &self.legal_hold)
+            .field("upload_timestamp", &self.upload_timestamp)
+            .finish()
+    }
 }
