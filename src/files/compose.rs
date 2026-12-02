@@ -218,6 +218,8 @@ impl FilesClient {
             self.start_large_file(bucket, name, &upload_options).await?
         };
         let mut guard = CancelGuard {
+            #[cfg(all(test, feature = "simulator"))]
+            test_name: name.to_owned(),
             client: self.client.clone(),
             id: Some(id.clone()),
             runtime: tokio::runtime::Handle::current(),
@@ -284,13 +286,28 @@ struct PartEndpoint {
     token: crate::Secret<String>,
 }
 
+#[cfg(all(test, feature = "simulator"))]
+static TEST_GUARD_DROP: std::sync::Mutex<Option<(String, std::sync::mpsc::Sender<bool>)>> =
+    std::sync::Mutex::new(None);
+
 struct CancelGuard {
+    #[cfg(all(test, feature = "simulator"))]
+    test_name: String,
     client: crate::Client,
     id: Option<FileId>,
     runtime: tokio::runtime::Handle,
 }
 impl Drop for CancelGuard {
     fn drop(&mut self) {
+        #[cfg(all(test, feature = "simulator"))]
+        if let Some((_, sender)) = TEST_GUARD_DROP
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(name, _)| name == &self.test_name)
+        {
+            let _ = sender.send(self.id.is_some());
+        }
         if let Some(id) = self.id.take() {
             let client = self.client.clone();
             self.runtime.spawn(async move {
@@ -493,6 +510,66 @@ async fn send_upload(
 
 #[cfg(test)]
 mod layout_tests {
+    #[cfg(feature = "simulator")]
+    #[tokio::test]
+    async fn compose_disarms_cleanup_guard_on_success_and_explicit_error() {
+        use std::sync::Arc;
+        let sim = crate::transport::Simulator::new();
+        let bucket = sim.seed("compose-guard-observation");
+        let client = crate::Client::new(
+            "id",
+            "simulator-key",
+            crate::ClientOptions::new()
+                .transport(Arc::new(sim))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        *super::TEST_GUARD_DROP.lock().unwrap() = Some(("guard-success".into(), send.clone()));
+        let parts = vec![
+            super::ComposePart::upload(
+                Box::new(std::io::Cursor::new(vec![1; 5_000_000])),
+                5_000_000,
+            ),
+            super::ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
+        ];
+        client
+            .files()
+            .compose(
+                &bucket,
+                "guard-success",
+                parts,
+                super::ComposeOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !receive.try_recv().expect("success guard was not dropped"),
+            "success guard remained armed"
+        );
+        *super::TEST_GUARD_DROP.lock().unwrap() = Some(("guard-error".into(), send));
+        let parts = vec![
+            super::ComposePart::upload(Box::new(std::io::Cursor::new(vec![1])), 5_000_000),
+            super::ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
+        ];
+        client
+            .files()
+            .compose(
+                &bucket,
+                "guard-error",
+                parts,
+                super::ComposeOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !receive.try_recv().expect("error guard was not dropped"),
+            "error guard remained armed"
+        );
+        *super::TEST_GUARD_DROP.lock().unwrap() = None;
+    }
     #[test]
     fn compose_part_count_bounds() {
         let part = || {
