@@ -9,11 +9,9 @@ implements: docs/product-specs/features/client-sync/intent.md
 ---
 
 # Spec: Sync a local directory to a bucket prefix
-From: intent.md (Felipe Fumero). Status: ready for review.
+From: `docs/product-specs/features/client-sync/intent.md` (Felipe Fumero). Status: ready for review.
 Covers capability: `client.sync`.
-Parity target: blazer `b2/sync/sync.go` (`Sync`, `CompareMode`, `shouldTransfer`, `Result`, `uploadFile`,
-`openWalkedFile`), `b2/sync/open_other.go` / `open_unix.go` / `open_windows.go` (`checkSyncPlatform`), `b2/writer.go`
-(`src_last_modified_millis`, `large_file_sha1`) and `b2/b2.go` (`Attrs` parsing). Items marked "recommendation"
+Parity target: blazer [sync](https://github.com/backblaze/blazer/blob/master/b2/sync/sync.go) (`Sync`, `CompareMode`, `shouldTransfer`, `Result`, `uploadFile`, `openWalkedFile`), its [platform guard](https://github.com/backblaze/blazer/blob/master/b2/sync/open_other.go), [Unix](https://github.com/backblaze/blazer/blob/master/b2/sync/open_unix.go) and [Windows](https://github.com/backblaze/blazer/blob/master/b2/sync/open_windows.go) open implementations, [writer](https://github.com/backblaze/blazer/blob/master/b2/writer.go) (`src_last_modified_millis`, `large_file_sha1`) and [B2 client](https://github.com/backblaze/blazer/blob/master/b2/b2.go) (`Attrs` parsing). Items marked "recommendation"
 have no blazer counterpart.
 
 ## What it does
@@ -92,7 +90,7 @@ Conflicting option values return `InvalidConfig`.
 `sync` is a composition layer in `src/sync/` over the public `files()` listing and upload APIs; it adds no wire
 types. Phase 1 lists the destination prefix into a name-keyed map (using `files-list` cursor semantics), keeping
 `contentLength`, `contentSha1`/`large_file_sha1` and `src_last_modified_millis`. Phase 2 resolves the root, walks it
-with `walkdir` (no symlink follow below the root) and, per regular file, builds a local record (size, mtime, SHA-1
+using capability-relative directory handles (no symlink follow below the root) and, per regular file, builds a local record (size, mtime, SHA-1
 in `Sha1` mode) and decides upload or skip via a `Comparator` enum. Phase 3 uploads through a
 `tokio::sync::Semaphore` of `concurrency` permits; each upload reopens the file, rechecks it is the same regular
 file as the walk, and fails on a length or SHA-1 mismatch; files above the part-size threshold take the multipart
