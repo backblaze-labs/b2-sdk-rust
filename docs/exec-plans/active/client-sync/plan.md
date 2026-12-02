@@ -8,7 +8,9 @@ owner: team:applied-ai
 implements: docs/product-specs/features/client-sync/spec.md
 ---
 
-# Plan: Sync a local directory to a bucket prefix (from intent.md and spec.md)
+# Plan: Sync a local directory to a bucket prefix
+
+The requirements and intent are in `docs/product-specs/features/client-sync/spec.md` and `docs/product-specs/features/client-sync/intent.md`.
 Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), `files-upload` and `files-list` (and `large-multipart` above the part-size threshold).
 
 ## Files that change
