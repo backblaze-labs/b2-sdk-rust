@@ -231,3 +231,12 @@ staged bottom-up merge; a human reviewer must acknowledge the intermediate state
 and its later API change. Git users of intermediate commits can still observe it.
 No backport into #47 is proposed. D2 and D3 remain the final contracts, and live
 B2 confirmation of name handling remains a separate release verification task.
+
+**Acceptance for staged review.** The superseding behavior is in #65 commit
+`71c50c8015b7df03feaffdbd6c6d7faf0fa452e6` (`src/files/download.rs:431-439`,
+`src/urls.rs:57-67`) and commit
+`272d08a55af5e4c29968597d7fd177bc9d7faf35` (`src/types/bucket.rs:63-89`,
+`src/urls.rs:128-156`). #47's temporary contracts are intentional and pre-release
+only: the crate is version `0.0.0` with `publish = false`, and nothing built on
+#47 alone publishes. A reviewer approving #47 explicitly accepts those
+intermediate contracts, not the final API; #65 supplies the superseding behavior.
