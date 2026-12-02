@@ -244,6 +244,13 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   live B2 was not exercised in this run. spec: `large-resume`;
   tests: `resume_off_starts_new_large_file`, `resume_paginates_list_parts`,
   `resume_uploads_only_missing_and_finishes_ordered`, `resume_rejects_lock_mismatch`.
+- Local-directory sync never deletes remote-only names. It compares source modification time in
+  whole milliseconds by default; other modes compare size or SHA-1, or skip existing names. A dry run
+  sends no writes. Per-file errors retain partial results, and cooperative cancellation awaits bounded
+  multipart cleanup; dropping the future can only schedule best-effort cleanup. Source paths are
+  reopened relative to an anchored directory without following inner symlinks. spec: `client-sync`;
+  tests: `sync_uploads_new_and_changed_files`, `sync_upload_concurrency_is_bounded`,
+  `cooperative_cancellation_waits_for_multipart_cleanup`.
 - Compose (mixed uploaded and ranged-copy parts): known sizes total at most 10 TB; copied ranges may
   overlap; a non-final copied part needs a range, and only the final part may copy a whole source. An
   uploaded part is spooled to a temp file, so disk bounds it. spec: `large-compose-mixed`; tests:

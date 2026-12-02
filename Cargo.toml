@@ -34,13 +34,17 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 hmac = { version = "0.12.1", optional = true }
 sha2 = { version = "0.10.9", optional = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+cap-std = { version = "4.0.3", optional = true }
+cap-fs-ext = { version = "4.0.3", optional = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [features]
 default = ["reqwest-backend"]
 # Preview APIs for keys, file operations, and download authorization.
-unstable-data-plane = ["dep:hmac", "dep:sha2"]
+unstable-data-plane = ["dep:hmac", "dep:sha2", "dep:cap-std", "dep:cap-fs-ext"]
 # In-crate offline test backend (`transport::Simulator`). Always compiled for the crate's own tests.
 simulator = []
 # The default `reqwest` + `rustls` HTTP backend. Drop it to supply a custom `HttpTransport`.

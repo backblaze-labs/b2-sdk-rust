@@ -53,6 +53,7 @@ seam, to B2. Login runs on the side and supplies the token and endpoints every r
 | `src/encryption.rs` | SSE-B2 and SSE-C helpers (key wrapping, MD5, headers). |
 | `src/object_lock.rs` | Per-file retention and legal hold. |
 | `src/notifications.rs` | Bucket notification rules and webhook signature verification. |
+| `src/sync/` | One-way local-directory synchronization, source identity checks, and cancellation. |
 | `tests/fixtures/v4/` | Verbatim B2 v4 JSON fixtures; the guardrail that stops v2/v3 shapes being invented. |
 
 ## Dependency rules
@@ -67,7 +68,7 @@ seam, to B2. Login runs on the side and supplies the token and endpoints every r
 - A module above may be a single file or a directory as the feature's spec dictates (`buckets.rs` or
   `buckets/` with `cors.rs`, `lifecycle.rs`, …; `retry.rs` or `retry/`). Features add modules the table
   does not list — `src/codec.rs` (the `X-Bz-File-Name` / `X-Bz-Info-*` percent-encoding), `src/urls.rs`
-  (native download URLs and download authorization), `src/progress.rs`, `src/sync/` (deferred) — each
+  (native download URLs and download authorization), `src/progress.rs` — each
   introduced by its feature's plan.
 
 ## Test seam

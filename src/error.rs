@@ -54,6 +54,12 @@ pub enum ErrorKind {
     StreamIo,
     /// A non-replayable upload failed and its source cannot be retried.
     NonReplayableUpload,
+    /// The requested operation is unsupported on this platform.
+    Unsupported,
+    /// A cooperative operation was cancelled.
+    Cancelled,
+    /// An operation completed with one or more individual failures.
+    PartialFailure,
 }
 
 /// The heap-allocated body of an [`Error`]. Private: the public surface is the accessors.
@@ -166,6 +172,14 @@ impl Error {
     /// Attaches the underlying cause for the [`source`](StdError::source) chain (R4).
     pub(crate) fn with_source(mut self, source: BoxError) -> Self {
         self.0.source = Some(source);
+        self
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn with_cleanup_failure(mut self) -> Self {
+        self.0
+            .message
+            .push_str("; multipart cleanup failed or timed out");
         self
     }
 
@@ -530,7 +544,10 @@ impl Error {
             | ErrorKind::ObjectLockUnreadable
             | ErrorKind::Serialization
             | ErrorKind::StreamIo
-            | ErrorKind::NonReplayableUpload => false,
+            | ErrorKind::NonReplayableUpload
+            | ErrorKind::Unsupported
+            | ErrorKind::Cancelled
+            | ErrorKind::PartialFailure => false,
         }
     }
 
@@ -618,6 +635,9 @@ impl fmt::Display for Error {
             ErrorKind::NonReplayableUpload => {
                 write!(f, "non-replayable upload error: {}", self.0.message)
             }
+            ErrorKind::Unsupported => write!(f, "unsupported operation: {}", self.0.message),
+            ErrorKind::Cancelled => write!(f, "cancelled: {}", self.0.message),
+            ErrorKind::PartialFailure => write!(f, "partial failure: {}", self.0.message),
         }
     }
 }

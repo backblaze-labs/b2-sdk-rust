@@ -353,6 +353,60 @@ fn checked_stream(
     ))
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct CleanupState {
+    pending: usize,
+    failed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CleanupTracker(std::sync::Arc<tokio::sync::watch::Sender<CleanupState>>);
+impl Default for CleanupTracker {
+    fn default() -> Self {
+        let (sender, _) = tokio::sync::watch::channel(CleanupState::default());
+        Self(std::sync::Arc::new(sender))
+    }
+}
+impl CleanupTracker {
+    pub(super) fn start(&self) -> CleanupCompletion {
+        self.0.send_modify(|state| state.pending += 1);
+        CleanupCompletion {
+            tracker: self.clone(),
+            failed: true,
+        }
+    }
+    pub(crate) async fn wait(&self) -> bool {
+        let mut receiver = self.0.subscribe();
+        loop {
+            let state = *receiver.borrow_and_update();
+            if state.pending == 0 {
+                return state.failed;
+            }
+            if receiver.changed().await.is_err() {
+                return true;
+            }
+        }
+    }
+}
+
+pub(super) struct CleanupCompletion {
+    tracker: CleanupTracker,
+    failed: bool,
+}
+impl CleanupCompletion {
+    pub(super) fn complete(mut self, failed: bool) {
+        self.failed = failed;
+    }
+}
+impl Drop for CleanupCompletion {
+    fn drop(&mut self) {
+        self.tracker.0.send_modify(|state| {
+            state.pending -= 1;
+            state.failed |= self.failed;
+        });
+    }
+}
+
 /// Options for a file upload.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -370,6 +424,8 @@ pub struct UploadOptions {
     pub(super) resume: bool,
     pub(super) progress_callback: Option<crate::progress::Callback>,
     pub(super) progress_meter: Option<crate::progress::Meter>,
+    pub(super) cleanup_tracker: Option<CleanupTracker>,
+    pub(super) cancel_signal: Option<tokio::sync::watch::Receiver<bool>>,
 }
 impl Default for UploadOptions {
     fn default() -> Self {
@@ -387,10 +443,20 @@ impl Default for UploadOptions {
             resume: false,
             progress_callback: None,
             progress_meter: None,
+            cleanup_tracker: None,
+            cancel_signal: None,
         }
     }
 }
 impl UploadOptions {
+    pub(crate) fn cleanup_tracker(mut self, tracker: CleanupTracker) -> Self {
+        self.cleanup_tracker = Some(tracker);
+        self
+    }
+    pub(crate) fn cancel_signal(mut self, signal: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.cancel_signal = Some(signal);
+        self
+    }
     /// Attach an optional per-transfer progress callback. `total` is `-1` when unknown.
     /// Updates may coalesce. A terminal callback also occurs on error and does not imply success;
     /// inspect the upload result. Callback panics are caught when panics unwind and disable future callbacks, including terminal delivery.

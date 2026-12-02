@@ -27,6 +27,8 @@ pub mod notifications;
 mod progress;
 pub mod retry;
 pub mod secret;
+#[cfg(feature = "unstable-data-plane")]
+pub mod sync;
 pub mod transport;
 pub mod types;
 #[cfg(feature = "unstable-data-plane")]
@@ -42,6 +44,10 @@ pub use files::upload::{
     UploadBody, UploadFile, UploadOptions, UploadResult, UploadStream, UploadVerification,
 };
 pub use secret::Secret;
+#[cfg(feature = "unstable-data-plane")]
+pub use sync::{
+    Comparator, SyncCancellation, SyncError, SyncFileFailure, SyncOptions, SyncResult, sync,
+};
 pub use types::CoreError;
 #[cfg(feature = "unstable-data-plane")]
 pub use urls::{AuthorizedUrl, DownloadToken, UrlClient};

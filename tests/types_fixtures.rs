@@ -209,3 +209,18 @@ fn r2_none_is_distinct_from_a_digest() {
         ContentSha1::HexDigitsAtEnd
     );
 }
+
+#[test]
+fn unverified_sha1_round_trips_without_claiming_verified() {
+    let digest = Sha1Digest::from_hex("a9993e364706816aba3e25717850c26c9cd0d89d").unwrap();
+    let wire = "unverified:a9993e364706816aba3e25717850c26c9cd0d89d";
+    assert_eq!(
+        ContentSha1::parse(wire).unwrap(),
+        ContentSha1::Unverified(digest)
+    );
+    assert_eq!(
+        serde_json::to_string(&ContentSha1::Unverified(digest)).unwrap(),
+        format!("\"{wire}\"")
+    );
+    assert!(ContentSha1::parse("unverified:not-a-digest").is_err());
+}

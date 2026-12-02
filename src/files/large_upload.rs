@@ -100,11 +100,23 @@ async fn next_source_chunk(
     }
 }
 
+async fn wait_for_cancel(mut signal: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *signal.borrow_and_update() {
+            return;
+        }
+        if signal.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 struct CancelOnDrop {
     client: crate::Client,
     id: Option<FileId>,
     runtime: Option<tokio::runtime::Handle>,
     tasks: Option<tokio::task::JoinSet<Result<(), Error>>>,
+    cleanup_tracker: Option<crate::files::upload::CleanupTracker>,
 }
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -114,14 +126,29 @@ impl Drop for CancelOnDrop {
         }
         if let (Some(id), Some(handle)) = (self.id.take(), self.runtime.as_ref()) {
             let client = self.client.clone();
+            let completion = self.cleanup_tracker.as_ref().map(|tracker| tracker.start());
             handle.spawn(async move {
-                if let Some(tasks) = tasks.as_mut() {
-                    while tasks.join_next().await.is_some() {}
+                let cleanup = async {
+                    if let Some(tasks) = tasks.as_mut() {
+                        while tasks.join_next().await.is_some() {}
+                    }
+                    let body = serde_json::json!({"fileId": id}).to_string();
+                    client
+                        .send_api("b2_cancel_large_file", Bytes::from(body))
+                        .await
+                };
+                if let Some(completion) = completion {
+                    let failed =
+                        match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup)
+                            .await
+                        {
+                            Ok(Ok(response)) => !response.status().is_success(),
+                            _ => true,
+                        };
+                    completion.complete(failed);
+                } else {
+                    let _ = cleanup.await;
                 }
-                let body = serde_json::json!({"fileId": id}).to_string();
-                let _ = client
-                    .send_api("b2_cancel_large_file", Bytes::from(body))
-                    .await;
             });
         }
     }
@@ -408,6 +435,7 @@ impl FilesClient {
             && existing
                 .as_ref()
                 .is_none_or(|(_, _, stored, _)| stored.is_some());
+        let mut start_completion = None;
         let (id, secure_headers) = if let Some((id, _, _, _)) = &existing {
             (
                 id.clone(),
@@ -418,14 +446,87 @@ impl FilesClient {
                     .transpose()?,
             )
         } else {
-            self.start_large_file(bucket, name, &options).await?
+            let completion = options
+                .cleanup_tracker
+                .as_ref()
+                .map(|tracker| tracker.start());
+            let started = if let Some(signal) = options.cancel_signal.clone() {
+                let mut request = Box::pin(self.start_large_file(bucket, name, &options));
+                tokio::select! {
+                    biased;
+                    result = &mut request => result,
+                    _ = wait_for_cancel(signal) => match tokio::time::timeout(std::time::Duration::from_secs(30), &mut request).await {
+                        Ok(result) => result,
+                        Err(_) => Err(Error::new(crate::ErrorKind::Timeout, "multipart start timed out; its outcome is unknown")),
+                    },
+                }
+            } else {
+                self.start_large_file(bucket, name, &options).await
+            };
+            match started {
+                Ok(value) => {
+                    start_completion = completion;
+                    value
+                }
+                Err(error) => {
+                    if let Some(completion) = completion {
+                        completion.complete(true);
+                    }
+                    if options
+                        .cancel_signal
+                        .as_ref()
+                        .is_some_and(|signal| *signal.borrow())
+                    {
+                        return Err(Error::new(
+                            crate::ErrorKind::Cancelled,
+                            "sync cancelled; multipart start outcome is unknown",
+                        ));
+                    }
+                    return Err(error);
+                }
+            }
         };
         let mut guard = CancelOnDrop {
             client: self.client.clone(),
             id: (!options.resume).then(|| id.clone()),
             runtime: tokio::runtime::Handle::try_current().ok(),
             tasks: Some(tokio::task::JoinSet::new()),
+            cleanup_tracker: options.cleanup_tracker.clone(),
         };
+        if let Some(completion) = start_completion {
+            completion.complete(false);
+        }
+        if options
+            .cancel_signal
+            .as_ref()
+            .is_some_and(|signal| *signal.borrow())
+        {
+            if !options.resume {
+                let completion = options
+                    .cleanup_tracker
+                    .as_ref()
+                    .map(|tracker| tracker.start());
+                let cancel = serde_json::json!({"fileId":id}).to_string();
+                let failed = match tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    self.client
+                        .send_api("b2_cancel_large_file", Bytes::from(cancel)),
+                )
+                .await
+                {
+                    Ok(Ok(response)) => !response.status().is_success(),
+                    _ => true,
+                };
+                guard.id = None;
+                if let Some(completion) = completion {
+                    completion.complete(failed);
+                }
+            }
+            return Err(Error::new(
+                crate::ErrorKind::Cancelled,
+                "sync cancelled during multipart start",
+            ));
+        }
         let result = self
             .send_large_parts(
                 &id,
@@ -446,14 +547,30 @@ impl FilesClient {
             )
             .await;
         if result.is_err() {
+            let mut cleanup_failed = false;
             if !options.resume {
                 let cancel = serde_json::json!({"fileId":id}).to_string();
-                let _ = self
+                let cleanup = self
                     .client
-                    .send_api("b2_cancel_large_file", Bytes::from(cancel))
-                    .await;
+                    .send_api("b2_cancel_large_file", Bytes::from(cancel));
+                if options.cleanup_tracker.is_some() {
+                    cleanup_failed =
+                        match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup)
+                            .await
+                        {
+                            Ok(Ok(response)) => !response.status().is_success(),
+                            _ => true,
+                        };
+                } else {
+                    let _ = cleanup.await;
+                }
             }
             guard.id = None;
+            let result = if cleanup_failed {
+                result.map_err(Error::with_cleanup_failure)
+            } else {
+                result
+            };
             return result
                 .map(|version| UploadResult::new(version, UploadVerification::Unavailable));
         }
@@ -970,6 +1087,7 @@ impl FilesClient {
             id: (!options.resume).then(|| id.clone()),
             runtime: tokio::runtime::Handle::try_current().ok(),
             tasks: Some(tokio::task::JoinSet::new()),
+            cleanup_tracker: options.cleanup_tracker.clone(),
         };
         let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(options.concurrency));
         let tasks = guard.tasks.as_mut().expect("multipart task set exists");

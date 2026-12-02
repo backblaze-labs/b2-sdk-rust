@@ -309,6 +309,31 @@ impl FilesClient {
         versions: bool,
     ) -> Result<impl futures_util::Stream<Item = Result<FileEntry, Error>> + Send + 'static, Error>
     {
+        self.list_with_parser(bucket, options, versions, parse_entry)
+    }
+
+    pub(crate) fn list_names_for_sync(
+        &self,
+        bucket: &BucketId,
+        options: ListOptions,
+    ) -> Result<
+        impl futures_util::Stream<Item = Result<SyncListedEntry, Error>> + Send + 'static,
+        Error,
+    > {
+        self.list_with_parser(bucket, options, false, parse_sync_entry)
+    }
+
+    fn list_with_parser<T, F>(
+        &self,
+        bucket: &BucketId,
+        options: ListOptions,
+        versions: bool,
+        parser: F,
+    ) -> Result<impl futures_util::Stream<Item = Result<T, Error>> + Send + 'static, Error>
+    where
+        T: Send + 'static,
+        F: Fn(serde_json::Value) -> Result<T, Error> + Copy + Send + 'static,
+    {
         let size = options.page_size.unwrap_or(1000);
         if size == 0 {
             return Err(Error::invalid_config("file page size must be positive"));
@@ -322,62 +347,87 @@ impl FilesClient {
             cursor_name: None,
             cursor_id: None,
         };
-        Ok(crate::listing::paginate(state, |mut state| async move {
-            let mut body =
-                serde_json::json!({"bucketId": state.bucket, "maxFileCount": state.size});
-            if let Some(prefix) = &state.options.prefix {
-                body["prefix"] = prefix.as_str().into();
-            }
-            if let Some(delimiter) = &state.options.delimiter {
-                body["delimiter"] = delimiter.as_str().into();
-            }
-            if let Some(name) = &state.cursor_name {
-                body["startFileName"] = name.as_str().into();
-            }
-            if let Some(id) = &state.cursor_id {
-                body["startFileId"] = id.as_str().into();
-            }
-            let encoded = serde_json::to_vec(&body)
-                .map_err(|_| Error::serialization("encoding file listing request"))?;
-            let endpoint = if state.versions {
-                "b2_list_file_versions"
-            } else {
-                "b2_list_file_names"
-            };
-            let response = state
-                .client
-                .send_api(endpoint, Bytes::from(encoded))
-                .await?;
-            if !response.status().is_success() {
-                return Err(Error::from_api_response(&response));
-            }
-            let page: Page = serde_json::from_slice(response.body())
-                .map_err(|_| Error::serialization("parsing file listing response"))?;
-            let next_name = page.next_file_name.filter(|s| !s.is_empty());
-            let next_id = if state.versions {
-                page.next_file_id.filter(|s| !s.is_empty())
-            } else {
-                None
-            };
-            if page.files.is_empty()
-                && next_name.is_some()
-                && next_name == state.cursor_name
-                && next_id == state.cursor_id
-            {
-                return Err(Error::serialization("file listing cursor did not advance"));
-            }
-            let done = next_name.is_none();
-            state.cursor_name = next_name;
-            state.cursor_id = next_id;
-            let entries = page
-                .files
-                .into_iter()
-                .map(parse_entry)
-                .collect::<Result<_, _>>()?;
-            Ok((state, entries, done))
-        }))
+        Ok(crate::listing::paginate(
+            state,
+            move |mut state| async move {
+                let mut body =
+                    serde_json::json!({"bucketId": state.bucket, "maxFileCount": state.size});
+                if let Some(prefix) = &state.options.prefix {
+                    body["prefix"] = prefix.as_str().into();
+                }
+                if let Some(delimiter) = &state.options.delimiter {
+                    body["delimiter"] = delimiter.as_str().into();
+                }
+                if let Some(name) = &state.cursor_name {
+                    body["startFileName"] = name.as_str().into();
+                }
+                if let Some(id) = &state.cursor_id {
+                    body["startFileId"] = id.as_str().into();
+                }
+                let encoded = serde_json::to_vec(&body)
+                    .map_err(|_| Error::serialization("encoding file listing request"))?;
+                let endpoint = if state.versions {
+                    "b2_list_file_versions"
+                } else {
+                    "b2_list_file_names"
+                };
+                let response = state
+                    .client
+                    .send_api(endpoint, Bytes::from(encoded))
+                    .await?;
+                if !response.status().is_success() {
+                    return Err(Error::from_api_response(&response));
+                }
+                let page: Page = serde_json::from_slice(response.body())
+                    .map_err(|_| Error::serialization("parsing file listing response"))?;
+                let next_name = page.next_file_name.filter(|s| !s.is_empty());
+                let next_id = if state.versions {
+                    page.next_file_id.filter(|s| !s.is_empty())
+                } else {
+                    None
+                };
+                if page.files.is_empty()
+                    && next_name.is_some()
+                    && next_name == state.cursor_name
+                    && next_id == state.cursor_id
+                {
+                    return Err(Error::serialization("file listing cursor did not advance"));
+                }
+                let done = next_name.is_none();
+                state.cursor_name = next_name;
+                state.cursor_id = next_id;
+                let entries = page
+                    .files
+                    .into_iter()
+                    .map(parser)
+                    .collect::<Result<_, _>>()?;
+                Ok((state, entries, done))
+            },
+        ))
     }
 }
+pub(crate) enum SyncListedEntry {
+    File(Box<FileVersion>),
+    Unreadable { name: String, error: Error },
+}
+
+fn parse_sync_entry(value: serde_json::Value) -> Result<SyncListedEntry, Error> {
+    let name = value
+        .get("fileName")
+        .and_then(serde_json::Value::as_str)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| Error::serialization("file listing entry lacks file name"))?
+        .to_owned();
+    match parse_entry(value) {
+        Ok(FileEntry::File(file)) => Ok(SyncListedEntry::File(Box::new(file))),
+        Ok(_) => Ok(SyncListedEntry::Unreadable {
+            name,
+            error: Error::serialization("unexpected entry in sync destination listing"),
+        }),
+        Err(error) => Ok(SyncListedEntry::Unreadable { name, error }),
+    }
+}
+
 fn parse_entry(value: serde_json::Value) -> Result<FileEntry, Error> {
     let action = value
         .get("action")
