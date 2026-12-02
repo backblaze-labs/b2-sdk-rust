@@ -260,11 +260,16 @@ struct WalkItem {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn walk_files(root: &cap_std::fs::Dir) -> std::io::Result<Vec<WalkItem>> {
+fn walk_files(
+    root: &cap_std::fs::Dir,
+    cancellation: &SyncCancellation,
+) -> std::io::Result<Vec<WalkItem>> {
     use cap_fs_ext::DirExt;
+    check_blocking_cancellation(cancellation)?;
     let mut pending = vec![(root.try_clone()?, std::path::PathBuf::new())];
     let mut found = Vec::new();
     while let Some((dir, parent)) = pending.pop() {
+        check_blocking_cancellation(cancellation)?;
         let entries = match dir.entries() {
             Ok(entries) => entries,
             Err(error) if !parent.as_os_str().is_empty() => {
@@ -277,9 +282,24 @@ fn walk_files(root: &cap_std::fs::Dir) -> std::io::Result<Vec<WalkItem>> {
             Err(error) => return Err(error),
         };
         for entry in entries {
+            check_blocking_cancellation(cancellation)?;
             let entry = entry?;
             let name = entry.file_name();
             let relative = parent.join(&name);
+            #[cfg(all(test, feature = "simulator"))]
+            let walk_pause = TEST_WALK_PAUSE.lock().unwrap().clone();
+            #[cfg(all(test, feature = "simulator"))]
+            if let Some(hook) = walk_pause.filter(|hook| hook.relative == relative) {
+                hook.started.notify_one();
+                let (lock, condition) = &*hook.release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = condition.wait(released).unwrap();
+                }
+                hook.finished
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            check_blocking_cancellation(cancellation)?;
             let kind = match entry.file_type() {
                 Ok(kind) => kind,
                 Err(error) => {
@@ -313,25 +333,43 @@ fn walk_files(root: &cap_std::fs::Dir) -> std::io::Result<Vec<WalkItem>> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn hash_opened(
-    root: &cap_std::fs::Dir,
-    relative: &std::path::Path,
-    snapshot: &FileSnapshot,
-) -> std::io::Result<crate::types::Sha1Digest> {
-    use sha1::{Digest, Sha1};
-    use std::io::Read;
-    let mut file = safe_open_anchored(root, relative)?;
-    if !snapshot.matches(&file)? {
+fn check_blocking_cancellation(cancellation: &SyncCancellation) -> std::io::Result<()> {
+    if cancellation.is_cancelled() {
         return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "sync source changed after walk",
+            std::io::ErrorKind::Interrupted,
+            "sync cancelled",
         ));
     }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+async fn run_cancellable_blocking<T: Send + 'static>(
+    cancellation: &SyncCancellation,
+    work: impl FnOnce(&SyncCancellation) -> T + Send + 'static,
+) -> Result<Result<T, tokio::task::JoinError>, ()> {
+    let worker_cancel = cancellation.clone();
+    let mut task = tokio::task::spawn_blocking(move || work(&worker_cancel));
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => { let _ = task.await; Err(()) },
+        result = &mut task => Ok(result),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn hash_reader(
+    mut reader: impl std::io::Read,
+    length: u64,
+    cancellation: &SyncCancellation,
+) -> std::io::Result<crate::types::Sha1Digest> {
+    use sha1::{Digest, Sha1};
     let mut hasher = Sha1::new();
     let mut total = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buffer)?;
+        check_blocking_cancellation(cancellation)?;
+        let n = reader.read(&mut buffer)?;
         if n == 0 {
             break;
         }
@@ -341,7 +379,7 @@ fn hash_opened(
                 "sync source length overflow",
             )
         })?;
-        if total > snapshot.size {
+        if total > length {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "sync source grew",
@@ -349,13 +387,78 @@ fn hash_opened(
         }
         hasher.update(&buffer[..n]);
     }
-    if total != snapshot.size || !snapshot.matches(&file)? {
+    check_blocking_cancellation(cancellation)?;
+    if total != length {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "sync source changed while hashing",
         ));
     }
     Ok(crate::types::Sha1Digest(hasher.finalize().into()))
+}
+
+#[cfg(all(
+    test,
+    feature = "simulator",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+// Tests pause real filesystem work so cancellation and handle draining can be observed.
+#[derive(Clone)]
+struct TestFsPause {
+    relative: std::path::PathBuf,
+    started: std::sync::Arc<tokio::sync::Notify>,
+    release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+#[cfg(all(
+    test,
+    feature = "simulator",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+static TEST_HASH_PAUSE: std::sync::Mutex<Option<TestFsPause>> = std::sync::Mutex::new(None);
+#[cfg(all(
+    test,
+    feature = "simulator",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+static TEST_WALK_PAUSE: std::sync::Mutex<Option<TestFsPause>> = std::sync::Mutex::new(None);
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn hash_opened(
+    root: &cap_std::fs::Dir,
+    relative: &std::path::Path,
+    snapshot: &FileSnapshot,
+    cancellation: &SyncCancellation,
+) -> std::io::Result<crate::types::Sha1Digest> {
+    check_blocking_cancellation(cancellation)?;
+    let mut file = safe_open_anchored(root, relative)?;
+    if !snapshot.matches(&file)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "sync source changed after walk",
+        ));
+    }
+    #[cfg(all(test, feature = "simulator"))]
+    let hash_pause = TEST_HASH_PAUSE.lock().unwrap().clone();
+    #[cfg(all(test, feature = "simulator"))]
+    if let Some(hook) = hash_pause.filter(|hook| hook.relative == relative) {
+        hook.started.notify_one();
+        let (lock, condition) = &*hook.release;
+        let mut released = lock.lock().unwrap();
+        while !*released {
+            released = condition.wait(released).unwrap();
+        }
+        hook.finished
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let digest = hash_reader(&mut file, snapshot.size, cancellation)?;
+    if !snapshot.matches(&file)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "sync source changed while hashing",
+        ));
+    }
+    Ok(digest)
 }
 
 /// An individual local path that could not be synchronized.
@@ -477,7 +580,9 @@ fn platform_guard() -> Result<(), crate::Error> {
 /// A differing local file replaces the current remote version even if the remote version is newer.
 /// A dry run reports planned uploads without sending writes. Callers should retain a clone of a
 /// [`SyncCancellation`] handle and call `cancel` to receive partial results on cancellation.
-/// Cancellation waits for an in-flight multipart start and bounded cleanup. If a start response is
+/// Cancellation waits for active directory walks and hashing to stop; a filesystem call already
+/// in progress must return before it can stop. It also waits for an in-flight multipart start and
+/// bounded cleanup. If a start response is
 /// lost or cleanup fails, the cancellation error reports that the remote outcome may be unknown.
 /// Dropping this future cannot return partial results; cleanup of started multipart uploads is
 /// best effort and requires the runtime to remain alive. Windows execution requires a Windows host.
@@ -726,15 +831,25 @@ async fn sync_platform(
         }
     }
     let walker_root = root.clone();
-    let walker = tokio::task::spawn_blocking(move || walk_files(&walker_root));
-    let entries = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => return Err(SyncError::new(cancel_error(), result)),
-        entries = walker => match entries {
-            Ok(Ok(entries)) => entries,
-            Ok(Err(error)) => return Err(SyncError::new(io_error("walking sync root failed", error), result)),
-            Err(error) => return Err(SyncError::new(io_error("walking sync root failed", std::io::Error::other(error)), result)),
-        },
+    let entries = match run_cancellable_blocking(&cancellation, move |cancel| {
+        walk_files(&walker_root, cancel)
+    })
+    .await
+    {
+        Err(()) => return Err(SyncError::new(cancel_error(), result)),
+        Ok(Ok(Ok(entries))) => entries,
+        Ok(Ok(Err(error))) => {
+            return Err(SyncError::new(
+                io_error("walking sync root failed", error),
+                result,
+            ));
+        }
+        Ok(Err(error)) => {
+            return Err(SyncError::new(
+                io_error("walking sync root failed", std::io::Error::other(error)),
+                result,
+            ));
+        }
     };
     let mut planned = Vec::new();
     for entry in entries {
@@ -795,13 +910,13 @@ async fn sync_platform(
             let hash_root = root.clone();
             let hash_relative = relative.clone();
             let hash_snapshot = snapshot.clone();
-            let hashing = tokio::task::spawn_blocking(move || {
-                hash_opened(&hash_root, &hash_relative, &hash_snapshot)
-            });
-            let value = tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return Err(SyncError::new(cancel_error(), result)),
-                value = hashing => value,
+            let value = match run_cancellable_blocking(&cancellation, move |cancel| {
+                hash_opened(&hash_root, &hash_relative, &hash_snapshot, cancel)
+            })
+            .await
+            {
+                Ok(value) => value,
+                Err(()) => return Err(SyncError::new(cancel_error(), result)),
             };
             match value {
                 Ok(Ok(value)) => digest = Some(value),
@@ -897,13 +1012,13 @@ async fn sync_platform(
             let hash_root = root.clone();
             let hash_relative = relative.clone();
             let hash_snapshot = snapshot.clone();
-            let hashing = tokio::task::spawn_blocking(move || {
-                hash_opened(&hash_root, &hash_relative, &hash_snapshot)
-            });
-            let value = tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return Err(SyncError::new(cancel_error(), result)),
-                value = hashing => value,
+            let value = match run_cancellable_blocking(&cancellation, move |cancel| {
+                hash_opened(&hash_root, &hash_relative, &hash_snapshot, cancel)
+            })
+            .await
+            {
+                Ok(value) => value,
+                Err(()) => return Err(SyncError::new(cancel_error(), result)),
             };
             match value {
                 Ok(Ok(value)) => digest = Some(value),
@@ -1067,6 +1182,220 @@ fn dry_run_source_check(
 mod tests {
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn cancellation_stops_and_drains_blocking_hash() {
+        use std::io::Read;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        struct GatedReader {
+            started: Arc<tokio::sync::Notify>,
+            release: std::sync::mpsc::Receiver<()>,
+            reads: Arc<AtomicUsize>,
+            dropped: Arc<AtomicBool>,
+        }
+        impl Read for GatedReader {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                self.started.notify_one();
+                self.release.recv().unwrap();
+                output[0] = 1;
+                Ok(1)
+            }
+        }
+        impl Drop for GatedReader {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+        let token = SyncCancellation::new();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (release, receive) = std::sync::mpsc::channel();
+        let worker = GatedReader {
+            started: started.clone(),
+            release: receive,
+            reads: reads.clone(),
+            dropped: dropped.clone(),
+        };
+        let for_task = token.clone();
+        let job = tokio::spawn(async move {
+            run_cancellable_blocking(&for_task, move |cancel| hash_reader(worker, 10, cancel)).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        token.cancel();
+        tokio::task::yield_now().await;
+        assert!(
+            !job.is_finished(),
+            "sync returned while blocking read was still in progress"
+        );
+        release.send(()).unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), job)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "hash continued reading after cancellation"
+        );
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "reader remained alive after return"
+        );
+    }
+
+    #[cfg(all(
+        feature = "simulator",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    #[tokio::test]
+    async fn sync_waits_for_active_hash_on_cancellation() {
+        use std::sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        let sim = crate::transport::Simulator::new();
+        let bucket = sim.seed("sync-blocking-drain");
+        let client = crate::Client::new(
+            "id",
+            "simulator-key",
+            crate::ClientOptions::new()
+                .transport(Arc::new(sim.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let filename = std::path::PathBuf::from("sync-cancellation-hash-sentinel");
+        std::fs::write(root.path().join(&filename), b"data").unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let finished = Arc::new(AtomicBool::new(false));
+        *TEST_HASH_PAUSE.lock().unwrap() = Some(TestFsPause {
+            relative: filename,
+            started: started.clone(),
+            release: release.clone(),
+            finished: finished.clone(),
+        });
+        let cancellation = SyncCancellation::new();
+        let options = SyncOptions::default()
+            .compare(Comparator::Sha1)
+            .cancellation(cancellation.clone());
+        let path = root.path().to_owned();
+        let mut job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        cancellation.cancel();
+        let returned_early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut job)
+            .await
+            .is_ok();
+        let (lock, signal) = &*release;
+        *lock.lock().unwrap() = true;
+        signal.notify_all();
+        assert!(
+            !returned_early,
+            "sync returned before its blocking hash exited"
+        );
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Cancelled);
+        assert!(finished.load(Ordering::SeqCst));
+        assert_eq!(sim.calls().get("b2_upload_file"), None);
+        *TEST_HASH_PAUSE.lock().unwrap() = None;
+    }
+
+    #[cfg(all(
+        feature = "simulator",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    #[tokio::test]
+    async fn sync_waits_for_active_walk_on_cancellation() {
+        use std::sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        let sim = crate::transport::Simulator::new();
+        let bucket = sim.seed("sync-walk-drain");
+        let client = crate::Client::new(
+            "id",
+            "simulator-key",
+            crate::ClientOptions::new()
+                .transport(Arc::new(sim.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let filename = std::path::PathBuf::from("sync-cancellation-walk-sentinel");
+        std::fs::write(root.path().join(&filename), b"data").unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let finished = Arc::new(AtomicBool::new(false));
+        *TEST_WALK_PAUSE.lock().unwrap() = Some(TestFsPause {
+            relative: filename,
+            started: started.clone(),
+            release: release.clone(),
+            finished: finished.clone(),
+        });
+        let cancellation = SyncCancellation::new();
+        let options = SyncOptions::default().cancellation(cancellation.clone());
+        let path = root.path().to_owned();
+        let mut job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        cancellation.cancel();
+        let returned_early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut job)
+            .await
+            .is_ok();
+        let (lock, signal) = &*release;
+        *lock.lock().unwrap() = true;
+        signal.notify_all();
+        assert!(
+            !returned_early,
+            "sync returned before its blocking walk exited"
+        );
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Cancelled);
+        assert!(finished.load(Ordering::SeqCst));
+        assert_eq!(sim.calls().get("b2_upload_file"), None);
+        *TEST_WALK_PAUSE.lock().unwrap() = None;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn cancelled_walk_stops_before_enumerating() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("file"), b"data").unwrap();
+        let anchor =
+            cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
+        let token = SyncCancellation::new();
+        token.cancel();
+        assert_eq!(
+            walk_files(&anchor, &token).err().unwrap().kind(),
+            std::io::ErrorKind::Interrupted
+        );
+    }
+
     #[test]
     fn remote_names_join_components_and_enforce_byte_limit() {
         use std::path::Path;
@@ -1200,7 +1529,7 @@ mod tests {
         let relative = std::path::PathBuf::from("file");
         let file = safe_open_anchored(&anchor, &relative).unwrap();
         let snapshot = snapshot_file(&file).unwrap();
-        let digest = hash_opened(&anchor, &relative, &snapshot).unwrap();
+        let digest = hash_opened(&anchor, &relative, &snapshot, &SyncCancellation::new()).unwrap();
         let body = SyncBody {
             root: anchor,
             relative,
@@ -1229,14 +1558,27 @@ mod tests {
         let first = safe_open_anchored(&anchor, std::path::Path::new("file")).unwrap();
         let snapshot = snapshot_file(&first).unwrap();
         assert_eq!(
-            hash_opened(&anchor, std::path::Path::new("file"), &snapshot)
-                .unwrap()
-                .to_string(),
+            hash_opened(
+                &anchor,
+                std::path::Path::new("file"),
+                &snapshot,
+                &SyncCancellation::new()
+            )
+            .unwrap()
+            .to_string(),
             "a9993e364706816aba3e25717850c26c9cd0d89d"
         );
         std::fs::write(root.path().join("replacement"), b"xyz").unwrap();
         std::fs::rename(root.path().join("replacement"), root.path().join("file")).unwrap();
-        assert!(hash_opened(&anchor, std::path::Path::new("file"), &snapshot).is_err());
+        assert!(
+            hash_opened(
+                &anchor,
+                std::path::Path::new("file"),
+                &snapshot,
+                &SyncCancellation::new()
+            )
+            .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -1253,7 +1595,7 @@ mod tests {
         symlink(root.path().join("top"), root.path().join("link")).unwrap();
         let anchor =
             cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
-        let items = walk_files(&anchor).unwrap();
+        let items = walk_files(&anchor, &SyncCancellation::new()).unwrap();
         let names: Vec<_> = items
             .into_iter()
             .map(|item| {

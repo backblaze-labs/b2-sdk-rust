@@ -36,6 +36,7 @@ object whose `src_last_modified_millis` is not a number fails only that file. A 
 `/` added if missing. Check both `failed` and the returned error; a failure is not a skip. Supported on Linux,
 macOS and Windows; other targets return an `Unsupported` error before any filesystem or network access. A cancelled
 call returns the partial result and the cancellation error, with cancelled files not listed in `failed`.
+Cancellation waits for active walks and hashes to stop; a filesystem call already in progress must return first.
 If an in-flight upload is aborted, a multipart start response is lost, or cleanup fails, the error reports that the remote outcome may be unknown.
 Conflicting option values return `InvalidConfig`.
 
