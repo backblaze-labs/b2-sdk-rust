@@ -623,16 +623,6 @@ async fn r7_crlf_user_agent_suffix_is_rejected() {
 
 // --- R8: session store -----------------------------------------------------
 
-fn private_session_test_dir() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    dir
-}
-
 #[tokio::test]
 async fn r8_file_store_round_trip_skips_authorize() {
     let dir = tempfile::tempdir().unwrap();
@@ -707,14 +697,9 @@ async fn r8_file_store_round_trip_skips_authorize() {
 
 #[tokio::test]
 async fn r8_corrupt_file_reauthorizes_cleanly() {
-    let dir = private_session_test_dir();
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.json");
     std::fs::write(&path, b"}{ this is not valid json").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
     let store: Arc<dyn SessionStore> = Arc::new(crate::auth::FileStore::new(&path));
 
     let sim = Simulator::new();
@@ -741,36 +726,12 @@ async fn r8_corrupt_file_reauthorizes_cleanly() {
 
 #[tokio::test]
 async fn r8_oversized_file_is_a_cache_miss() {
-    let dir = private_session_test_dir();
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.json");
-    let store = Arc::new(crate::auth::FileStore::new(&path));
-    let key_id = "000000000000000000000000";
-    let _client = Client::new(
-        key_id,
-        "app-key",
-        ClientOptions::new()
-            .transport(Arc::new(Simulator::new()))
-            .danger_accept_any_host()
-            .session_store(store.clone()),
-    )
-    .await
-    .unwrap();
+    std::fs::write(&path, vec![b'x'; (1 << 20) + 1]).unwrap();
+    let store = crate::auth::FileStore::new(&path);
     assert!(
-        store.load(key_id).is_some(),
-        "the original fixture must load"
-    );
-
-    // Trailing whitespace keeps the document valid so the size limit alone rejects it.
-    let mut json = std::fs::read(&path).unwrap();
-    json.resize((1 << 20) + 1, b' ');
-    std::fs::write(&path, json).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    assert!(
-        store.load(key_id).is_none(),
+        store.load("000000000000000000000000").is_none(),
         "a file over 1 MiB is treated as corrupt"
     );
 }

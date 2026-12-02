@@ -5,6 +5,8 @@
 //! document. The application key is **never** stored — only the token and endpoints, exactly the
 //! fields blazer's `AuthData` persists. A corrupt, oversized (> 1 MiB) or key-mismatched file is a
 //! cache miss, not an error, so construction falls back to a fresh authorize.
+//! On Unix, existing FileStore parent directories must have no group, other, or special
+//! permission bits. An unsafe parent disables best-effort persistence, so new clients reauthorize.
 
 use crate::types::auth::Allowed;
 use crate::types::{AccountId, B2TimestampMillis};
@@ -110,6 +112,9 @@ impl SessionStore for InMemoryStore {
 
 /// A file-backed store. Writes a JSON document atomically with a private parent directory (0700) and
 /// a private file (0600) on Unix. Reuses a session only for the same key ID with all fields present.
+/// Existing Unix parents must already have no group, other, or special permission bits.
+/// With an unsafe parent, best-effort saves silently discard the error and loads miss.
+/// A bare filename such as `session.json` uses the current directory as its parent.
 #[derive(Debug)]
 pub struct FileStore {
     path: PathBuf,
@@ -245,8 +250,11 @@ fn create_private_parent_if_missing(parent: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    create_private_parent(parent)
+}
+
+fn create_private_parent(parent: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -262,6 +270,14 @@ fn create_private_parent_if_missing(parent: &Path) -> std::io::Result<()> {
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let ancestor = parent
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            create_private_parent_if_missing(ancestor)?;
+            create_private_parent(parent)
+        }
         Err(error) => Err(error),
     }
 }
@@ -492,6 +508,27 @@ mod tests {
             std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
             0o755
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn racing_parent_creation_preserves_existing_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_temp_dir();
+        let parent = dir.path().join("concurrently-created");
+        // Simulate another process creating the final component after the metadata check.
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::create_private_parent(&parent).unwrap();
+        assert_eq!(
+            std::fs::metadata(&parent).unwrap().permissions().mode() & 0o7777,
+            0o755
+        );
+        assert_eq!(
+            super::validate_private_parent(&parent).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(!parent.join("session.json").exists());
     }
 
     #[cfg(unix)]
