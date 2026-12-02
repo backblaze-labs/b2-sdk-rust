@@ -1611,6 +1611,36 @@ async fn short_body_eof_resumes_by_id() {
 }
 
 #[test]
+fn range_docs_describe_past_end_behavior() {
+    let source = include_str!("../src/files/download.rs");
+    let range_docs = source
+        .split("pub fn range(")
+        .next()
+        .unwrap()
+        .rsplit("impl DownloadOptions")
+        .next()
+        .unwrap();
+    let download_docs = source
+        .split("pub async fn download_content(")
+        .next()
+        .unwrap()
+        .rsplit("    /// Download")
+        .next()
+        .unwrap();
+    for docs in [range_docs, download_docs] {
+        assert!(docs.contains("416"), "missing HTTP 416 behavior");
+        assert!(
+            docs.contains("empty stream"),
+            "missing empty stream behavior"
+        );
+        assert!(
+            docs.contains("verification unavailable"),
+            "missing verification outcome"
+        );
+    }
+}
+
+#[test]
 fn range_options_docs_describe_negative_zero_offset() {
     let source = include_str!("../src/files/download.rs");
     let docs = source

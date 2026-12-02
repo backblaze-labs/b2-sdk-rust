@@ -61,6 +61,7 @@ impl DownloadOptions {
     /// Select an offset and length; zero returns no bytes and a negative length means the remainder.
     /// Download operations reject a negative offset with `InvalidConfig`,
     /// including when the length is zero; this builder does not validate it.
+    /// A 416 response to the first request yields an empty stream with verification unavailable.
     pub fn range(mut self, offset: i64, length: i64) -> Self {
         self.offset = offset;
         self.length = length;
@@ -512,6 +513,7 @@ impl FilesClient {
     /// Names are sent with their path segments intact, including `.` and `..`. Some external
     /// [URL parsers normalize dot segments](https://url.spec.whatwg.org/#path-state); use a
     /// raw-path-preserving client when sending native URLs separately.
+    /// A 416 response to the first request yields an empty stream with verification unavailable.
     pub async fn download_content(
         &self,
         bucket: &BucketName,
