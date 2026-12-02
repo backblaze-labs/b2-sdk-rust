@@ -263,11 +263,7 @@ impl Stream for ParallelDownload {
                 if let Some(guard) = &self.progress {
                     guard.reporter().add(bytes.len() as u64);
                 }
-                if self.finished {
-                    self.poll_terminal(cx, Some(Ok(bytes)))
-                } else {
-                    Poll::Ready(Some(Ok(bytes)))
-                }
+                Poll::Ready(Some(Ok(bytes)))
             }
             Poll::Ready(terminal) => self.poll_terminal(cx, terminal),
         }

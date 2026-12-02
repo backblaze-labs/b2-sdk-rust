@@ -1,6 +1,7 @@
 kind: Changed
 body: >-
-  **Breaking:** Post-connect reqwest failures now report ErrorKind::Timeout instead of
-  ErrorKind::Transport and are not retried for non-idempotent calls. The request may already
-  have reached B2, so replay could duplicate the operation. Custom transports can report
-  the same classification with TransportError::outcome_unknown.
+  **Breaking:** The earlier Wave 2 transport change classifies post-connect reqwest failures
+  from buffered requests and streaming uploads, including response-body read failures on
+  those paths, as ErrorKind::Timeout instead of ErrorKind::Transport. Non-idempotent calls
+  do not retry these errors because the request may already have reached B2. Custom
+  transports can signal the same classification with TransportError::outcome_unknown.
