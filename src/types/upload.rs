@@ -31,7 +31,7 @@ impl std::fmt::Debug for UploadUrlResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UploadUrlResponse")
             .field("bucket_id", &self.bucket_id)
-            .field("upload_url", &"[REDACTED]")
+            .field("upload_url", &crate::secret::redact_url(&self.upload_url))
             .field("authorization_token", &self.authorization_token)
             .finish()
     }

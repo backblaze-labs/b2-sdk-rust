@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 const MAX_BYTES: u64 = 1 << 20;
 
 /// A persisted session snapshot. Carries the token and endpoints, never the application key.
+/// `Debug` redacts the token and query credentials in signed endpoint URLs; persistence and explicit fields retain raw values.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredSession {
@@ -54,10 +55,13 @@ impl fmt::Debug for StoredSession {
         f.debug_struct("StoredSession")
             .field("application_key_id", &self.application_key_id)
             .field("account_id", &self.account_id)
-            .field("authorization_token", &"<redacted>")
-            .field("api_url", &self.api_url)
-            .field("download_url", &self.download_url)
-            .field("s3_api_url", &self.s3_api_url)
+            .field("authorization_token", &"[REDACTED]")
+            .field("api_url", &crate::secret::redact_url(&self.api_url))
+            .field(
+                "download_url",
+                &crate::secret::redact_url(&self.download_url),
+            )
+            .field("s3_api_url", &crate::secret::redact_url(&self.s3_api_url))
             .field("recommended_part_size", &self.recommended_part_size)
             .field(
                 "absolute_minimum_part_size",

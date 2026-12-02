@@ -351,19 +351,23 @@ impl ReqwestTransport {
             .send()
             .await
             .map_err(|e| {
-                if e.is_connect() {
-                    TransportError::new("connecting request failed")
+                let connection_failure = e.is_connect();
+                let details = format!("sending request: {:?}", redact_error_url(e));
+                if connection_failure {
+                    TransportError::new(details)
                 } else {
-                    TransportError::outcome_unknown("sending request failed")
+                    TransportError::outcome_unknown(details)
                 }
             })?;
 
         let status = resp.status();
         let headers = resp.headers().clone();
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|_| TransportError::outcome_unknown("reading response body failed"))?;
+        let body = resp.bytes().await.map_err(|e| {
+            TransportError::outcome_unknown(format!(
+                "reading response body: {:?}",
+                redact_error_url(e)
+            ))
+        })?;
 
         let mut out = Response::new(body);
         *out.status_mut() = status;
@@ -393,6 +397,19 @@ impl HttpTransport for ReqwestTransport {
     ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
         Box::pin(self.send_stream(request))
     }
+}
+
+fn redact_error_url(mut error: reqwest::Error) -> reqwest::Error {
+    if let Some(url) = error.url_mut() {
+        let clean = crate::secret::redact_url(url.as_str());
+        if let std::borrow::Cow::Owned(clean) = clean {
+            match clean.parse() {
+                Ok(clean) => *url = clean,
+                Err(_) => return error.without_url(),
+            }
+        }
+    }
+    error
 }
 
 #[cfg(test)]

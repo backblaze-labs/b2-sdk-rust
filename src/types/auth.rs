@@ -4,7 +4,10 @@ use super::{AccountId, B2TimestampMillis, BucketId, Capability};
 use serde::{Deserialize, Serialize};
 
 /// The `b2_authorize_account` response.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// `Debug` redacts the authorization token. The public field and JSON serialization
+/// retain the raw credential; expose either only at an intentional request boundary.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct AuthorizeAccountResponse {
@@ -23,12 +26,12 @@ pub struct AuthorizeAccountResponse {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ApiInfo {
-    /// The Storage (Native) API details.
+    /// The Storage (Native) API details. Endpoint URLs are redacted in `Debug`.
     pub storage_api: StorageApi,
 }
 
 /// `apiInfo.storageApi`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct StorageApi {
@@ -72,4 +75,39 @@ pub struct AllowedBucket {
     pub id: BucketId,
     /// The bucket name; `None` when the bucket has been deleted.
     pub name: Option<String>,
+}
+
+impl std::fmt::Debug for AuthorizeAccountResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthorizeAccountResponse")
+            .field("account_id", &self.account_id)
+            .field("authorization_token", &"[REDACTED]")
+            .field(
+                "application_key_expiration_timestamp",
+                &self.application_key_expiration_timestamp,
+            )
+            .field("api_info", &self.api_info)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for StorageApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageApi")
+            .field("storage_api", &self.storage_api)
+            .field("api_url", &crate::secret::redact_url(&self.api_url))
+            .field(
+                "download_url",
+                &crate::secret::redact_url(&self.download_url),
+            )
+            .field("s3_api_url", &crate::secret::redact_url(&self.s3_api_url))
+            .field("recommended_part_size", &self.recommended_part_size)
+            .field(
+                "absolute_minimum_part_size",
+                &self.absolute_minimum_part_size,
+            )
+            .field("capabilities", &self.capabilities)
+            .field("allowed", &self.allowed)
+            .finish()
+    }
 }

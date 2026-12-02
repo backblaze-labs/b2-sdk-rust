@@ -627,15 +627,16 @@ async fn upload_transport_error_does_not_expose_token() {
 }
 
 #[test]
-fn upload_endpoint_debug_hides_the_url() {
+fn upload_endpoint_debug_hides_query_credentials_and_preserves_path() {
     let response: b2_sdk::types::upload::UploadUrlResponse =
         serde_json::from_value(serde_json::json!({
             "bucketId":"4a48fe8875c6214145260818",
-            "uploadUrl":"https://pod-000-1000-00.backblaze.com/upload/url-secret-canary",
+            "uploadUrl":"https://pod-000-1000-00.backblaze.com/upload?Authorization=url-secret-canary",
             "authorizationToken":"upload-token-canary"
         }))
         .unwrap();
     let debug = format!("{response:?}");
+    assert!(debug.contains("pod-000-1000-00.backblaze.com/upload"));
     assert!(!debug.contains("url-secret-canary"));
     assert!(!debug.contains("upload-token-canary"));
 }
