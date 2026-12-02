@@ -3,9 +3,9 @@
 //! Answers a subset of `/b2api/v4/` and v3 key creation from in-memory state. Not for production use.
 //!
 //! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
-//! capabilities, cryptographic encryption, Object Lock deletion, replication, CORS and lifecycle are
-//! stored or ignored, never enforced. Retention and legal-hold updates are modeled per version.
-//! Retention updates enforce transition rules. SSE-B2 mode and algorithm metadata and customer-key
+//! capabilities, cryptographic encryption, upload-time Object Lock, replication, CORS and lifecycle
+//! are stored or ignored, never enforced. Retention and legal-hold updates and protected deletion
+//! are modeled per version. Retention updates enforce transition rules. SSE-B2 mode and algorithm metadata and customer-key
 //! checksums are validated and bucket defaults are inherited, but data is not encrypted.
 //! Synthetic download grants enforce bucket, prefix and expiry without real cryptographic signatures.
 //! Notification rules are stored and validated; webhooks are never delivered.
@@ -2067,6 +2067,41 @@ fn delete_file_version(st: &mut State, req: &Request<Bytes>) -> Handled {
         if let Some(i) = files.iter().position(|f| f.version.file_id.as_str() == id) {
             if files[i].version.file_name != name {
                 return Err(bad_request("fileName does not match fileId"));
+            }
+            let version = &files[i].version;
+            if version
+                .legal_hold
+                .as_deref()
+                .and_then(|value| value.value.as_ref())
+                .and_then(Value::as_str)
+                == Some("on")
+            {
+                return Err(bad_request("legal hold prevents deletion"));
+            }
+            if let Some(retention) = version
+                .file_retention
+                .as_deref()
+                .and_then(|value| value.value.as_ref())
+            {
+                let mode = retention.get("mode").and_then(Value::as_str);
+                let until = retention
+                    .get("retainUntilTimestamp")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis();
+                if u128::from(until) > now {
+                    if mode == Some("compliance") {
+                        return Err(bad_request("compliance retention prevents deletion"));
+                    }
+                    if mode == Some("governance")
+                        && v.get("bypassGovernance").and_then(Value::as_bool) != Some(true)
+                    {
+                        return Err(err(401, "access_denied", "governance bypass required"));
+                    }
+                }
             }
             files.remove(i);
             return ok_json(&json!({"fileId": id, "fileName": name}));

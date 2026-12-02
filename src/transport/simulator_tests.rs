@@ -1992,3 +1992,131 @@ async fn simulator_legal_hold_rejects_invalid_bucket_values_and_hide_markers() {
     assert_eq!(denied.status(), 405);
     assert_eq!(code(&denied), "method_not_allowed");
 }
+#[tokio::test]
+async fn simulator_delete_enforces_governance_compliance_and_legal_hold() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("lock-deletion");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let gov = json_of(&upload(&sim, &bucket, "governance", b"g").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let compliance = json_of(&upload(&sim, &bucket, "compliance", b"c").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let held = json_of(&upload(&sim, &bucket, "held", b"h").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (id, name, mode) in [
+        (&gov, "governance", "governance"),
+        (&compliance, "compliance", "compliance"),
+        (&held, "held", "governance"),
+    ] {
+        let response = api(&sim,"b2_update_file_retention",json!({"fileId":id,"fileName":name,"fileRetention":{"mode":mode,"retainUntilTimestamp":4102444800000_i64},"bypassGovernance":false})).await;
+        assert_eq!(response.status(), 200);
+    }
+    let hold = api(
+        &sim,
+        "b2_update_file_legal_hold",
+        json!({"fileId":held,"fileName":"held","legalHold":"on"}),
+    )
+    .await;
+    assert_eq!(hold.status(), 200);
+    let denied = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId":gov,"fileName":"governance"}),
+    )
+    .await;
+    assert_eq!(denied.status(), 401);
+    assert_eq!(code(&denied), "access_denied");
+    for (id, name) in [(&compliance, "compliance"), (&held, "held")] {
+        let denied = api(
+            &sim,
+            "b2_delete_file_version",
+            json!({"fileId":id,"fileName":name,"bypassGovernance":true}),
+        )
+        .await;
+        assert_eq!(denied.status(), 400);
+        let error = json_of(&denied);
+        assert_eq!(error["status"], 400);
+        assert_eq!(error["code"], "bad_request");
+        let expected_message = if name == "compliance" {
+            "compliance retention prevents deletion"
+        } else {
+            "legal hold prevents deletion"
+        };
+        assert_eq!(error["message"], expected_message);
+        assert_eq!(
+            api(&sim, "b2_get_file_info", json!({"fileId":id}))
+                .await
+                .status(),
+            200
+        );
+    }
+    let off = api(
+        &sim,
+        "b2_update_file_legal_hold",
+        json!({"fileId":held,"fileName":"held","legalHold":"off"}),
+    )
+    .await;
+    assert_eq!(off.status(), 200);
+    let held_delete = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId":held,"fileName":"held","bypassGovernance":true}),
+    )
+    .await;
+    assert_eq!(held_delete.status(), 200);
+    let allowed = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId":gov,"fileName":"governance","bypassGovernance":true}),
+    )
+    .await;
+    assert_eq!(allowed.status(), 200);
+    assert_eq!(
+        api(&sim, "b2_get_file_info", json!({"fileId":gov}))
+            .await
+            .status(),
+        404
+    );
+}
+
+#[tokio::test]
+async fn simulator_delete_allows_expired_compliance_without_bypass() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("expired-delete");
+    let id = json_of(&upload(&sim, &bucket, "expired", b"data").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    {
+        let mut st = sim.lock();
+        st.files.get_mut(bucket.as_str()).unwrap()[0]
+            .version
+            .file_retention = Some(Box::new(crate::types::bucket::ReadAuthorized {
+            is_client_authorized_to_read: true,
+            value: Some(json!({"mode":"compliance","retainUntilTimestamp":1})),
+        }));
+    }
+    let deleted = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId":id,"fileName":"expired"}),
+    )
+    .await;
+    assert_eq!(deleted.status(), 200);
+}
