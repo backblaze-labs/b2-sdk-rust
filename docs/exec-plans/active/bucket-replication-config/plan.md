@@ -58,3 +58,17 @@ This capability's **Done** condition is extended: `cargo run` in simulator mode 
 **every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
 Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
 remain the offline gate.
+
+## Constructors, hidden state and test boundaries
+
+Provide documented public constructors and setters for each non-exhaustive input type. A new rule
+is enabled with priority 128, empty prefix and `includeExistingFiles = false`; response parsing still
+accepts an omitted priority as zero. Preserve existing raw JSON input and response paths and expose
+a typed accessor distinguishing absent, hidden and visible configurations.
+
+For a partial update, query `b2_list_buckets` with `bucketId` (the existing `get` method takes a
+name), then merge. An absent envelope or authorized null value is an empty configuration and may
+be initialized; an unauthorized envelope or failed read is unreadable and prevents the update. Add
+`bucket_replication_config_r6_partial_update_on_unset_config_sends_supplied_side` for both absent
+and authorized-null cases, asserting the supplied side and exactly one update. Hidden-state tests
+assert zero updates; merge tests verify the untouched side and caller-supplied revision separately.

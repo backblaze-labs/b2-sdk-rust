@@ -38,7 +38,7 @@ blazer (`Reveal` returns nil); a name with no versions yields a classified not-f
 blazer. Reveal is not atomic: a
 concurrent upload or hide between the read and the delete can change the newest version, so the delete
 targets the marker's file ID (and name). Treating a vanished marker as already revealed is a
-recommendation: blazer `Reveal` returns the delete error unchanged. A hide marker under
+recommendation: blazer `Reveal` returns the delete error unchanged. B2's delete endpoint reports a missing version as HTTP 400 with code `file_not_present`; treat that specific response as a vanished marker, not every HTTP 400. A hide marker under
 Object Lock is a normal version; deleting it needs the same capabilities as any version (see
 `files-delete-version`); blazer is silent on lock behavior for markers. Reveal never passes the governance
 bypass flag (blazer `Reveal` calls `obj.Delete(ctx)` with no options).
@@ -76,8 +76,7 @@ bypass flag (blazer `Reveal` calls `obj.Delete(ctx)` with no options).
 
 `Files::hide(BucketId, name)` is one POST over the authorized session. `Files::reveal(BucketId, name)`
 composes two existing calls: a bounded read via the `files-list` version path to find the newest version of
-the exact name, then `Files::delete_version` from `files-delete-version` on the marker's `fileId`, with no
-bypass flag. The marker is recognized by the `FileEntry::HideMarker` variant from `files-list`, never by
+the exact name, then an internal `b2_delete_file_version` request on the marker's `fileId`, with no bypass flag. The separately scheduled `files-delete-version` feature may later expose the primitive publicly. The marker is recognized by the `FileEntry::HideMarker` variant from `files-list`, never by
 string comparison in this module. The returned `Revealed` enum has `Removed` and `NotHidden`; an absent name is `Err(NotFound)`.
 
 ## How each constraint in the intent is met

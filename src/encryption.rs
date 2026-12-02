@@ -10,15 +10,111 @@ use std::fmt;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
+/// Explicit server-side encryption requested for a transfer.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum EncryptionRequest {
+    /// Backblaze-managed AES256 encryption.
+    SseB2,
+    /// Customer-managed AES256 encryption.
+    SseC(SseCustomerKey),
+}
+
+/// Marker for Backblaze-managed AES256 encryption.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SseB2;
+impl From<SseB2> for EncryptionRequest {
+    fn from(_: SseB2) -> Self {
+        Self::SseB2
+    }
+}
+impl From<SseCustomerKey> for EncryptionRequest {
+    fn from(key: SseCustomerKey) -> Self {
+        Self::SseC(key)
+    }
+}
+
+/// A caller-chosen, non-secret label for a customer-managed key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyId(String);
+impl KeyId {
+    /// Validate a nonempty label without control characters. Pairing it with a key also rejects
+    /// labels containing the key or its protocol checksum, including their usual encodings.
+    pub fn new(value: impl Into<String>) -> Result<Self, Error> {
+        let value = value.into();
+        if value.is_empty() || value.chars().any(char::is_control) {
+            return Err(Error::invalid_config("invalid SSE-C key ID"));
+        }
+        Ok(Self(value))
+    }
+    /// Return the caller-chosen label.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A 32-byte customer-managed SSE-C key. This type does not serialize or display the key.
 #[derive(Clone)]
-pub struct SseCustomerKey(Arc<SecretBox<[u8; 32]>>);
+pub struct SseCustomerKey(Arc<SecretBox<[u8; 32]>>, Option<KeyId>);
 
 impl SseCustomerKey {
     /// Wrap a 32-byte key. B2 does not retain the key; callers must preserve it securely.
     pub fn new(key: [u8; 32]) -> Self {
         let key = Zeroizing::new(key);
-        Self(Arc::new(SecretBox::new(Box::new(*key))))
+        Self(Arc::new(SecretBox::new(Box::new(*key))), None)
+    }
+
+    /// Attach a caller-assigned label that contains neither the key nor its protocol checksum,
+    /// including raw bytes and their common base64 and hexadecimal encodings.
+    pub fn with_key_id(mut self, id: KeyId) -> Result<Self, Error> {
+        let key = self.0.expose_secret();
+        let digest = Zeroizing::new(Md5::digest(key).to_vec());
+        let key_b64 = Zeroizing::new(STANDARD.encode(key));
+        let digest_b64 = Zeroizing::new(STANDARD.encode(digest.as_slice()));
+        let hex = |bytes: &[u8]| -> Zeroizing<String> {
+            let mut out = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+            use std::fmt::Write;
+            for byte in bytes {
+                let _ = write!(&mut *out, "{byte:02x}");
+            }
+            out
+        };
+        let key_hex = hex(key);
+        let digest_hex = hex(&digest);
+        let mut normalized_b64 = Zeroizing::new(String::with_capacity(id.as_str().len()));
+        for character in id.as_str().chars() {
+            normalized_b64.push(match character {
+                '-' => '+',
+                '_' => '/',
+                other => other,
+            });
+        }
+        let mut lowercase = Zeroizing::new(String::with_capacity(id.as_str().len()));
+        lowercase.extend(
+            id.as_str()
+                .chars()
+                .map(|character| character.to_ascii_lowercase()),
+        );
+        if id
+            .as_str()
+            .as_bytes()
+            .windows(key.len())
+            .any(|window| window == key)
+            || normalized_b64.contains(key_b64.trim_end_matches('='))
+            || normalized_b64.contains(digest_b64.trim_end_matches('='))
+            || lowercase.contains(key_hex.as_str())
+            || lowercase.contains(digest_hex.as_str())
+        {
+            return Err(Error::invalid_config(
+                "SSE-C key ID must not contain key material",
+            ));
+        }
+        self.1 = Some(id);
+        Ok(self)
+    }
+
+    pub(crate) fn key_id(&self) -> Option<&str> {
+        self.1.as_ref().map(KeyId::as_str)
     }
 
     pub(crate) fn headers(&self) -> Result<http::HeaderMap, Error> {

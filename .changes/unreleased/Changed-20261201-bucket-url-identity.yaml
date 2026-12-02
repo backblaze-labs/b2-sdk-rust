@@ -1,0 +1,3 @@
+kind: Changed
+body: "**Breaking:** Authorized download URLs now take a BucketRef instead of separate bucket ID and name. Obtain it with Bucket::bucket_ref or Client::allowed_bucket_ref."
+time: 2026-12-01T12:00:00-06:00

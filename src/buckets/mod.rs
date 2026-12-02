@@ -5,6 +5,30 @@
 //! `accountId` comes from the session. Update serialization is the data-loss hot spot: `None`
 //! omits a key (keep), `Some(empty)` sends `{}` / `[]` (clear) (R5, R6).
 
+/// Default Object Lock retention settings (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod default_lock;
+
+/// Typed CORS rules (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod cors;
+
+/// Bucket notification rules (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod notifications;
+
+/// Typed replication configuration (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod replication;
+
+/// Merge-safe replication setup helpers (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod replication_helper;
+
+/// Typed lifecycle rules (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod lifecycle;
+
 use crate::client::Client;
 use crate::error::Error;
 use crate::types::bucket::ListBucketsResponse;
@@ -16,6 +40,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub use crate::types::bucket::Bucket;
+
+fn file_lock_not_enabled(value: &Option<bool>) -> bool {
+    *value != Some(true)
+}
 
 /// Parameters for [`BucketsClient::create`]. Unset optional fields are omitted from the request.
 /// Build with `..Default::default()` so new fields do not break callers.
@@ -33,12 +61,12 @@ pub struct BucketCreate {
     /// CORS rules (untyped until the CORS feature owns them).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cors_rules: Option<Vec<Value>>,
-    /// Whether to enable Object Lock on the new bucket.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Whether to enable Object Lock on the new bucket. False is omitted, not a disable request.
+    #[serde(skip_serializing_if = "file_lock_not_enabled")]
     pub file_lock_enabled: Option<bool>,
-    /// Default server-side encryption (untyped).
+    /// Default server-side encryption, when explicitly set.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_server_side_encryption: Option<Value>,
+    pub default_server_side_encryption: Option<crate::types::DefaultServerSideEncryption>,
     /// Replication configuration (untyped).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replication_configuration: Option<Value>,
@@ -61,6 +89,24 @@ pub struct BucketUpdate {
     /// Replacement lifecycle rules; an empty list clears them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle_rules: Option<Vec<Value>>,
+    /// Replication settings; omitted leaves the current configuration unchanged.
+    #[cfg(feature = "unstable-data-plane")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replication_configuration: Option<Value>,
+    /// Request Object Lock enablement; false is omitted and cannot disable Object Lock.
+    /// Enabling reads the bucket first and requires `listBuckets` and `readBucketRetentions`.
+    /// If `ifRevisionIs` was not supplied, the SDK pins the observed revision, so a concurrent
+    /// update can cause a conflict instead of last-writer-wins.
+    #[cfg(feature = "unstable-data-plane")]
+    #[serde(skip_serializing_if = "file_lock_not_enabled")]
+    pub file_lock_enabled: Option<bool>,
+    /// Keep, set or clear the bucket's default retention.
+    #[cfg(feature = "unstable-data-plane")]
+    #[serde(skip_serializing_if = "default_lock::RetentionUpdate::is_keep")]
+    pub default_retention: default_lock::RetentionUpdate,
+    /// Set the bucket's default server-side encryption; omission preserves it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_server_side_encryption: Option<crate::types::DefaultServerSideEncryption>,
     /// Optimistic lock: the update fails with a conflict unless the bucket is at this revision.
     /// Pass `bucket.revision` to mirror blazer's always-send behavior.
     #[serde(rename = "ifRevisionIs", skip_serializing_if = "Option::is_none")]
@@ -160,6 +206,12 @@ impl BucketsClient {
     /// `attrs` are not applied, which `existed` reports. A `duplicate_bucket_name` 409 from a race
     /// with another creator is surfaced, not retried.
     pub async fn create(&self, name: &str, attrs: BucketCreate) -> Result<CreatedBucket, Error> {
+        #[cfg(feature = "unstable-data-plane")]
+        cors::validate_rules(attrs.cors_rules.as_deref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        lifecycle::validate_rules(attrs.lifecycle_rules.as_deref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        replication::validate_configuration(attrs.replication_configuration.as_ref())?;
         let filter = BucketFilter {
             bucket_name: Some(name.to_string()),
             ..Default::default()
@@ -178,7 +230,8 @@ impl BucketsClient {
         let account_id = self.client.account_id();
         let mut create = attrs;
         create.bucket_type.get_or_insert(BucketType::AllPrivate);
-        let bucket = self
+        #[allow(unused_mut)]
+        let mut bucket: Bucket = self
             .call(
                 "b2_create_bucket",
                 &CreateBody {
@@ -188,6 +241,8 @@ impl BucketsClient {
                 },
             )
             .await?;
+        #[cfg(feature = "unstable-data-plane")]
+        bucket.capture_identity();
         Ok(CreatedBucket {
             bucket,
             existed: false,
@@ -217,7 +272,13 @@ impl BucketsClient {
                     },
                 )
                 .await?;
-            return Ok(resp.buckets);
+            #[allow(unused_mut)]
+            let mut buckets = resp.buckets;
+            #[cfg(feature = "unstable-data-plane")]
+            for bucket in &mut buckets {
+                bucket.capture_identity();
+            }
+            return Ok(buckets);
         };
         let mut out = Vec::new();
         for entry in allowed.iter().filter(|e| e.name.is_some()) {
@@ -232,7 +293,13 @@ impl BucketsClient {
                     },
                 )
                 .await?;
-            out.extend(resp.buckets);
+            #[allow(unused_mut)]
+            let mut buckets = resp.buckets;
+            #[cfg(feature = "unstable-data-plane")]
+            for bucket in &mut buckets {
+                bucket.capture_identity();
+            }
+            out.extend(buckets);
         }
         Ok(out)
     }
@@ -253,24 +320,49 @@ impl BucketsClient {
             })
     }
 
-    /// Updates a bucket, sending only the fields set in `update`. Last-writer-wins unless
-    /// `update.if_revision_is` is set, in which case a stale revision fails with
-    /// [`Error::is_conflict`] and is not retried.
+    /// Updates a bucket, sending only the fields set in `update`.
+    ///
+    /// Enabling Object Lock reads the bucket first, requiring `listBuckets` and
+    /// `readBucketRetentions`. A partial replication update also reads it first, requiring
+    /// `listBuckets` and `readBucketReplications`. If the caller did not set `ifRevisionIs`,
+    /// these read-modify-write paths pin the observed revision to avoid overwriting concurrent
+    /// changes. If the read fails, the typed unreadable error retains the original error as its
+    /// source; downcast `std::error::Error::source()` to `Error` to inspect its status and retry
+    /// classification. The outer unreadable error itself is not retryable. A stale revision fails with
+    /// [`Error::is_conflict`] and is not retried. Other
+    /// updates use last-writer-wins unless the caller supplies a revision.
     pub async fn update(
         &self,
         bucket_id: &BucketId,
-        update: BucketUpdate,
+        #[allow(unused_mut)] mut update: BucketUpdate,
     ) -> Result<Bucket, Error> {
+        #[cfg(feature = "unstable-data-plane")]
+        cors::validate_rules(update.cors_rules.as_deref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        lifecycle::validate_rules(update.lifecycle_rules.as_deref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        replication::validate_configuration(update.replication_configuration.as_ref())?;
+        #[cfg(feature = "unstable-data-plane")]
+        default_lock::validate_update(&update.default_retention)?;
+        #[cfg(feature = "unstable-data-plane")]
+        self.merge_replication(bucket_id, &mut update).await?;
+        #[cfg(feature = "unstable-data-plane")]
+        self.prepare_file_lock(bucket_id, &mut update).await?;
         let account_id = self.client.account_id();
-        self.call(
-            "b2_update_bucket",
-            &UpdateBody {
-                account_id: &account_id,
-                bucket_id,
-                update: &update,
-            },
-        )
-        .await
+        #[allow(unused_mut)]
+        let mut bucket: Bucket = self
+            .call(
+                "b2_update_bucket",
+                &UpdateBody {
+                    account_id: &account_id,
+                    bucket_id,
+                    update: &update,
+                },
+            )
+            .await?;
+        #[cfg(feature = "unstable-data-plane")]
+        bucket.capture_identity();
+        Ok(bucket)
     }
 
     /// Deletes an empty bucket. Irreversible, and there is no confirmation. A non-empty bucket

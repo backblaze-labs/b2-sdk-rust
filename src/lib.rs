@@ -20,16 +20,34 @@ pub mod files;
 pub mod keys;
 #[cfg(feature = "unstable-data-plane")]
 mod listing;
+/// Inbound event notification verification and parsing (preview).
+#[cfg(feature = "unstable-data-plane")]
+pub mod notifications;
+#[cfg(feature = "unstable-data-plane")]
+mod progress;
 pub mod retry;
 pub mod secret;
+#[cfg(feature = "unstable-data-plane")]
+pub mod sync;
 pub mod transport;
 pub mod types;
 #[cfg(feature = "unstable-data-plane")]
 pub mod urls;
 
-pub use client::{Client, ClientOptions};
+pub use auth::FileSessionStore;
+pub use client::{
+    Client, ClientOptions, PersistenceOperation, PersistenceWarning, PersistenceWarnings,
+};
 pub use error::{Error, ErrorKind};
+#[cfg(feature = "unstable-data-plane")]
+pub use files::upload::{
+    UploadBody, UploadFile, UploadOptions, UploadResult, UploadStream, UploadVerification,
+};
 pub use secret::Secret;
+#[cfg(feature = "unstable-data-plane")]
+pub use sync::{
+    Comparator, SyncCancellation, SyncError, SyncFileFailure, SyncOptions, SyncResult, sync,
+};
 pub use types::CoreError;
 #[cfg(feature = "unstable-data-plane")]
 pub use urls::{AuthorizedUrl, DownloadToken, UrlClient};

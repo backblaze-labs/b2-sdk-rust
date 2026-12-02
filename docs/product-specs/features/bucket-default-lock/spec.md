@@ -19,7 +19,7 @@ Sends `fileLockEnabled` on create and update, sends `defaultRetention` (`mode`, 
 Does not set retention or legal hold on a file (`lock-per-file-retention`, `lock-legal-hold`); does not request governance bypass (`lock-bypass-governance`); does not disable Object Lock once enabled; no encryption defaults (`enc-sse-b2`).
 
 ## Limits & caveats
-Default retention applies only to files uploaded after it is set, and a per-file retention given at upload overrides it. Compliance retention cannot be shortened or removed by anyone, so a mistaken compliance default on a long period is not recoverable by the SDK. Setting default retention requires Object Lock to be enabled on the bucket and the `writeBucketRetentions` capability (blazer `b2/b2.go:326-327`). Object Lock cannot be enabled on a restricted bucket (for example snapshot) or one with a source replication configuration (`b2/b2.go:337-338`). The simulator does not enforce retention.
+Default retention applies only to files uploaded after it is set, and a per-file retention given at upload overrides it. Compliance retention cannot be shortened or removed by anyone, so a mistaken compliance default on a long period is not recoverable by the SDK. Setting default retention requires Object Lock to be enabled on the bucket and the `writeBucketRetentions` capability (blazer `b2/b2.go:326-327`). Object Lock cannot be enabled on a restricted bucket (for example snapshot) or one with a source replication configuration (`b2/b2.go:337-338`). The simulator applies default retention at upload and copy; its 365-day year convention follows the sibling simulator and is not live-verified.
 
 Sources: Core SDKs page §9 (defaults); the Blazer usage guide ("Work with buckets" and the matching
 reference rows); the B2 Native API v4 bucket endpoints. Where the usage guide and the Core SDKs page
@@ -40,7 +40,7 @@ anything blazer does not define is labeled "recommendation (blazer silent)".
 
 ## Design
 
-`src/buckets/lock.rs` defines `DefaultRetention` (`mode: RetentionMode`, `period: RetentionPeriod`), an extensible `RetentionMode`, and `RetentionPeriod` with a `Days(u32)` / `Years(u32)` unit enum; `RetentionMode` is shared with the file-level lock specs through `core-types`. `BucketCreate` gains `file_lock_enabled` only; `BucketUpdate` gains `file_lock_enabled` and `default_retention` (an update enum of `Keep` (default), `Set(DefaultRetention)`, `Clear`). Validation is a pure function in `build()`.
+`src/buckets/lock.rs` defines `DefaultRetention` (`mode: RetentionMode`, `period: RetentionPeriod`), an extensible `RetentionMode`, and `RetentionPeriod` with a `Days(u32)` / `Years(u32)` unit enum; `RetentionMode` is shared with the file-level lock specs through `core-types`. `BucketCreate` gains `file_lock_enabled` only; `BucketUpdate` gains `file_lock_enabled` and `default_retention` (an update enum of `Keep` (default), `Set(DefaultRetention)`, `Clear`). Validation occurs in the typed constructor and before bucket requests. Existing raw response fields remain available alongside a typed accessor. A request to enable Object Lock reads the bucket by ID; if the envelope is hidden or the read fails, it returns a typed unreadable-state error and sends no update. The update carries the read revision unless the caller supplied one. Public optional enable flags treat false as omitted and cannot send a disable request. The service owns the upper retention bound, including conversion of years.
 
 ## How each constraint in the intent is met
 

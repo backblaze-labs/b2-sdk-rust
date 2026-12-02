@@ -32,7 +32,10 @@ impl HttpTransport for Mock {
             } else {
                 fixture.to_owned()
             };
-            Response::new(Bytes::from(fixture))
+            let mut fixture: serde_json::Value = serde_json::from_str(&fixture).unwrap();
+            fixture["apiInfo"]["storageApi"]["allowed"]["buckets"] =
+                serde_json::json!([{ "id": "bucket-id", "name": "test-bucket" }]);
+            Response::new(Bytes::from(fixture.to_string()))
         } else {
             self.calls.lock().unwrap().push((
                 path,
@@ -62,6 +65,9 @@ async fn setup() -> (Client, Arc<Mock>) {
 }
 fn bucket() -> BucketName {
     BucketName::new("test-bucket").unwrap()
+}
+fn bound_bucket(client: &Client) -> b2_sdk::types::bucket::BucketRef {
+    client.allowed_bucket_ref(&bucket_id()).unwrap()
 }
 fn bucket_id() -> BucketId {
     BucketId::new("bucket-id").unwrap()
@@ -165,8 +171,7 @@ async fn auth_url_includes_token_and_disposition() {
     let url = client
         .urls()
         .auth_url(
-            &bucket_id(),
-            &bucket(),
+            &bound_bucket(&client),
             "a b+c/é.txt",
             Duration::from_secs(60),
             Some("attachment; filename=a b.txt"),
@@ -183,13 +188,7 @@ async fn auth_url_includes_token_and_disposition() {
     );
     let url = client
         .urls()
-        .auth_url(
-            &bucket_id(),
-            &bucket(),
-            "name",
-            Duration::from_secs(1),
-            None,
-        )
+        .auth_url(&bound_bucket(&client), "name", Duration::from_secs(1), None)
         .await
         .unwrap();
     assert_eq!(
@@ -204,8 +203,7 @@ async fn auth_url_rejects_crlf_disposition() {
         let err = client
             .urls()
             .auth_url(
-                &bucket_id(),
-                &bucket(),
+                &bound_bucket(&client),
                 "name",
                 Duration::from_secs(1),
                 Some(value),
@@ -226,13 +224,7 @@ async fn download_token_and_authorized_url_canary_not_leaked() {
         .unwrap();
     let url = client
         .urls()
-        .auth_url(
-            &bucket_id(),
-            &bucket(),
-            "name",
-            Duration::from_secs(1),
-            None,
-        )
+        .auth_url(&bound_bucket(&client), "name", Duration::from_secs(1), None)
         .await
         .unwrap();
     for rendered in [
@@ -319,13 +311,7 @@ async fn built_urls_never_contain_session_token() {
     let by_id = client.urls().download_url_by_id("id").unwrap();
     let authorized = client
         .urls()
-        .auth_url(
-            &bucket_id(),
-            &bucket(),
-            "name",
-            Duration::from_secs(1),
-            None,
-        )
+        .auth_url(&bound_bucket(&client), "name", Duration::from_secs(1), None)
         .await
         .unwrap();
     for value in [&plain, &by_id, authorized.expose()] {
@@ -342,13 +328,7 @@ async fn authorized_url_uses_host_from_refreshed_session() {
     ));
     let url = client
         .urls()
-        .auth_url(
-            &bucket_id(),
-            &bucket(),
-            "name",
-            Duration::from_secs(1),
-            None,
-        )
+        .auth_url(&bound_bucket(&client), "name", Duration::from_secs(1), None)
         .await
         .unwrap();
     assert!(url.expose().starts_with("https://f001.backblazeb2.com/"));
@@ -358,32 +338,51 @@ async fn authorized_url_uses_host_from_refreshed_session() {
 #[test]
 fn authorized_url_spec_describes_both_bucket_identifiers() {
     let spec = include_str!("../docs/product-specs/features/urls-native-download/spec.md");
-    assert!(spec.contains("urls().auth_url(bucket_id, bucket_name, name, ttl, disposition)"));
-    assert!(spec.contains("ID and name of the same bucket"));
+    assert!(spec.contains("urls().auth_url(bucket, name, ttl, disposition)"));
+    assert!(spec.contains("matched ID and name of the same bucket"));
 }
 
 #[tokio::test]
-async fn dot_segments_are_rejected_before_issuing_credentials() {
+async fn dot_segments_preserve_bucket_and_authorized_prefix() {
     let (client, mock) = setup().await;
     for name in [".", "..", "../private-bucket/secret.txt", "a/./b", "a/../b"] {
+        let url = client.urls().download_url(&bucket(), name).unwrap();
         assert_eq!(
-            client
-                .urls()
-                .download_url(&bucket(), name)
-                .unwrap_err()
-                .kind(),
-            ErrorKind::InvalidConfig
+            url,
+            format!("https://f000.backblazeb2.com/file/test-bucket/{name}")
+        );
+        let authorized = client
+            .urls()
+            .auth_url(&bound_bucket(&client), name, Duration::from_secs(1), None)
+            .await
+            .unwrap();
+        assert!(
+            authorized
+                .expose()
+                .starts_with(&format!("{url}?Authorization="))
         );
         assert_eq!(
-            client
-                .urls()
-                .auth_url(&bucket_id(), &bucket(), name, Duration::from_secs(1), None)
-                .await
-                .unwrap_err()
-                .kind(),
-            ErrorKind::InvalidConfig
+            mock.calls.lock().unwrap().last().unwrap().2["fileNamePrefix"],
+            name
+        );
+    }
+    assert_eq!(mock.calls.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn native_download_url_preserves_dot_segments_and_encoding() {
+    let (client, mock) = setup().await;
+    for (name, encoded) in [
+        ("a/../b", "a/../b"),
+        ("./x", "./x"),
+        ("a//b", "a//b"),
+        ("a b/é", "a%20b/%C3%A9"),
+    ] {
+        let url = client.urls().download_url(&bucket(), name).unwrap();
+        assert_eq!(
+            url,
+            format!("https://f000.backblazeb2.com/file/test-bucket/{encoded}")
         );
     }
     assert!(mock.calls.lock().unwrap().is_empty());
-    assert!(client.urls().download_url(&bucket(), "a/.../b.txt").is_ok());
 }

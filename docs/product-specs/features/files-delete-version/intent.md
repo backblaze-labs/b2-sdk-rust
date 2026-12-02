@@ -20,7 +20,7 @@ unverified live in blazer by policy). Callers need a single delete that makes th
 surfaces the lock refusal clearly. The Go SDK has `Object.Delete` with `b2.BypassGovernance()`.
 
 ## Proposed outcome
-`files().delete_version(file_name, file_id, options)` deletes one version and returns the deleted
+`files().delete_version(file_id, file_name, options)` deletes one version and returns the deleted
 `fileId` and `fileName`. `options` carries an opt-in `bypass_governance` flag, off by default. A lock
 refusal is returned as a distinct, classified error.
 
@@ -38,7 +38,7 @@ refusal is returned as a distinct, classified error.
 - Unit-testable offline.
 
 ## Open questions
-- Whether to accept a typed file handle or a name plus ID pair. Resolved in the spec: a `FileName` plus
+- Whether to accept a typed file handle or a name plus ID pair. Resolved in the spec: a non-empty name plus
   `FileId` pair (blazer sends both, `b2types.DeleteFileVersionRequest`).
 - Whether deleting an already-deleted version is success or error. Resolved in the spec: classified
   not-found error (recommendation, blazer silent).

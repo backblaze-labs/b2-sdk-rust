@@ -20,6 +20,7 @@ pub struct DownloadOptions {
     sse_customer_key: Option<crate::encryption::SseCustomerKey>,
     allow_resume: bool,
     attempt_budget: u32,
+    progress_callback: Option<crate::progress::Callback>,
 }
 impl Default for DownloadOptions {
     fn default() -> Self {
@@ -29,10 +30,19 @@ impl Default for DownloadOptions {
             sse_customer_key: None,
             allow_resume: true,
             attempt_budget: 20,
+            progress_callback: None,
         }
     }
 }
 impl DownloadOptions {
+    /// Attach an optional progress callback. The total is `-1` until it can be determined.
+    /// Updates can coalesce, and a terminal callback does not imply a successful transfer;
+    /// inspect the returned result. Callback panics are caught when panics unwind and disable future callbacks, including terminal delivery.
+    /// The process panic hook may still run; forced cancellation delivers the terminal callback asynchronously.
+    pub fn progress(mut self, callback: impl Fn(u64, i64) + Send + Sync + 'static) -> Self {
+        self.progress_callback = Some(crate::progress::Callback::new(callback));
+        self
+    }
     /// Supply the customer-managed key for an SSE-C encrypted object.
     pub fn sse_customer_key(mut self, key: crate::encryption::SseCustomerKey) -> Self {
         self.sse_customer_key = Some(key);
@@ -51,6 +61,7 @@ impl DownloadOptions {
     /// Select an offset and length; zero returns no bytes and a negative length means the remainder.
     /// Download operations reject a negative offset with `InvalidConfig`,
     /// including when the length is zero; this builder does not validate it.
+    /// A 416 response to the first request yields an empty stream with verification unavailable.
     pub fn range(mut self, offset: i64, length: i64) -> Self {
         self.offset = offset;
         self.length = length;
@@ -205,6 +216,9 @@ pub struct DownloadReader {
     allow_resume: bool,
     resume: Option<ResumeFuture>,
     read_buffer: Bytes,
+    progress: Option<crate::progress::ProgressGuard>,
+    progress_finish: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    progress_terminal: Option<Option<Result<Bytes, Error>>>,
 }
 impl DownloadReader {
     /// Return the response metadata.
@@ -319,9 +333,11 @@ impl DownloadReader {
         None
     }
 }
-impl Stream for DownloadReader {
-    type Item = Result<Bytes, Error>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+impl DownloadReader {
+    fn poll_unmetered(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Error>>> {
         loop {
             if !self.read_buffer.is_empty() {
                 let buffered = std::mem::take(&mut self.read_buffer);
@@ -400,6 +416,59 @@ impl Stream for DownloadReader {
     }
 }
 
+impl DownloadReader {
+    fn count_delivered(&self, bytes: usize) {
+        if let Some(guard) = &self.progress {
+            guard.reporter().add(bytes as u64);
+        }
+    }
+    fn poll_terminal(
+        &mut self,
+        cx: &mut Context<'_>,
+        terminal: Option<Result<Bytes, Error>>,
+    ) -> Poll<Option<Result<Bytes, Error>>> {
+        if self.progress_terminal.is_none() {
+            if let Some(mut guard) = self.progress.take() {
+                self.progress_terminal = Some(terminal);
+                self.progress_finish = Some(Box::pin(async move {
+                    guard.finish().await;
+                }));
+            } else {
+                return Poll::Ready(terminal);
+            }
+        }
+        match self
+            .progress_finish
+            .as_mut()
+            .expect("progress finish exists")
+            .as_mut()
+            .poll(cx)
+        {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(()) => {
+                self.progress_finish = None;
+                Poll::Ready(self.progress_terminal.take().expect("terminal exists"))
+            }
+        }
+    }
+}
+impl Stream for DownloadReader {
+    type Item = Result<Bytes, Error>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.progress_terminal.is_some() {
+            return self.poll_terminal(cx, None);
+        }
+        match self.as_mut().poll_unmetered(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(bytes))) => {
+                self.count_delivered(bytes.len());
+                Poll::Ready(Some(Ok(bytes)))
+            }
+            Poll::Ready(terminal) => self.poll_terminal(cx, terminal),
+        }
+    }
+}
+
 impl tokio::io::AsyncRead for DownloadReader {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -410,7 +479,16 @@ impl tokio::io::AsyncRead for DownloadReader {
             return Poll::Ready(Ok(()));
         }
         loop {
-            match Stream::poll_next(self.as_mut(), cx) {
+            let result = if self.progress_terminal.is_some() {
+                self.poll_terminal(cx, None)
+            } else {
+                match self.as_mut().poll_unmetered(cx) {
+                    Poll::Ready(Some(Ok(bytes))) => Poll::Ready(Some(Ok(bytes))),
+                    Poll::Ready(terminal) => self.poll_terminal(cx, terminal),
+                    Poll::Pending => Poll::Pending,
+                }
+            };
+            match result {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => return Poll::Ready(Ok(())),
                 Poll::Ready(Some(Err(error))) => {
@@ -421,6 +499,7 @@ impl tokio::io::AsyncRead for DownloadReader {
                     let count = bytes.len().min(buf.remaining());
                     buf.put_slice(&bytes[..count]);
                     self.read_buffer = bytes.slice(count..);
+                    self.count_delivered(count);
                     return Poll::Ready(Ok(()));
                 }
             }
@@ -431,9 +510,10 @@ impl tokio::io::AsyncRead for DownloadReader {
 impl FilesClient {
     /// Download the visible version of a file by bucket and name.
     ///
-    /// Names containing a `.` or `..` path segment are rejected because URL parsers normalize
-    /// those segments and can target a different object or bucket. See the
-    /// [WHATWG URL path parser](https://url.spec.whatwg.org/#path-state).
+    /// Names are sent with their path segments intact, including `.` and `..`. Some external
+    /// [URL parsers normalize dot segments](https://url.spec.whatwg.org/#path-state); use a
+    /// raw-path-preserving client when sending native URLs separately.
+    /// A 416 response to the first request yields an empty stream with verification unavailable.
     pub async fn download_content(
         &self,
         bucket: &BucketName,
@@ -475,7 +555,98 @@ impl FilesClient {
             .await
     }
 
+    /// Read download metadata by file ID without transferring its content.
+    /// Pass the original customer key for an SSE-C file.
+    pub async fn head_by_id(
+        &self,
+        file_id: &FileId,
+        customer_key: Option<crate::encryption::SseCustomerKey>,
+    ) -> Result<DownloadMetadata, Error> {
+        let encoded = crate::codec::encode_info(file_id.as_str()).replace("%20", "+");
+        let path = format!("/b2api/v4/b2_download_file_by_id?fileId={encoded}");
+        self.head_from_path(&path, Some(file_id.clone()), customer_key)
+            .await
+    }
+
+    /// Read download metadata by bucket and name without transferring its content.
+    /// Pass the original customer key for an SSE-C file.
+    pub async fn head_by_name(
+        &self,
+        bucket: &BucketName,
+        name: &str,
+        customer_key: Option<crate::encryption::SseCustomerKey>,
+    ) -> Result<DownloadMetadata, Error> {
+        let encoded = crate::codec::encode_download_name(name)?;
+        let path = format!(
+            "/file/{}/{encoded}",
+            crate::codec::encode_info(bucket.as_str())
+        );
+        self.head_from_path(&path, None, customer_key).await
+    }
+
+    async fn head_from_path(
+        &self,
+        path: &str,
+        expected_id: Option<FileId>,
+        customer_key: Option<crate::encryption::SseCustomerKey>,
+    ) -> Result<DownloadMetadata, Error> {
+        let headers = customer_key.as_ref().map(|key| key.headers()).transpose()?;
+        let (response, _) = self
+            .client
+            .download_with_method(http::Method::HEAD, path, None, 20, headers.as_ref())
+            .await;
+        let response = response?;
+        if !response.status().is_success() {
+            return Err(self
+                .client
+                .download_error(response, path, headers.as_ref())
+                .await);
+        }
+        let id = if let Some(id) = expected_id {
+            id
+        } else {
+            let value = response
+                .headers()
+                .get("x-bz-file-id")
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| Error::serialization("download metadata has no file ID"))?;
+            FileId::new(value)
+                .map_err(|_| Error::serialization("invalid download metadata file ID"))?
+        };
+        super::parallel::head_metadata(response.headers(), id)
+    }
+
     async fn download_from_path(
+        &self,
+        path: Result<String, Error>,
+        mut options: DownloadOptions,
+        pinned_id: Option<FileId>,
+    ) -> Result<DownloadReader, Error> {
+        let mut guard =
+            crate::progress::ProgressGuard::optional(options.progress_callback.take(), -1)?;
+        match self
+            .download_from_path_inner(path, options, pinned_id)
+            .await
+        {
+            Ok(mut reader) => {
+                if let Some(guard) = &guard {
+                    guard
+                        .reporter()
+                        .set_total(i64::try_from(reader.metadata.content_length).unwrap_or(-1));
+                }
+                reader.progress = guard;
+                Ok(reader)
+            }
+            Err(error) => {
+                if let Some(guard) = &mut guard {
+                    guard.finish().await;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn download_from_path_inner(
         &self,
         path: Result<String, Error>,
         options: DownloadOptions,
@@ -513,6 +684,9 @@ impl FilesClient {
                 allow_resume: false,
                 resume: None,
                 read_buffer: Bytes::new(),
+                progress: None,
+                progress_finish: None,
+                progress_terminal: None,
             });
         }
         let range = if options.length < 0 {
@@ -578,6 +752,9 @@ impl FilesClient {
                 allow_resume: false,
                 resume: None,
                 read_buffer: Bytes::new(),
+                progress: None,
+                progress_finish: None,
+                progress_terminal: None,
             });
         }
         if !matches!(
@@ -685,6 +862,9 @@ impl FilesClient {
             allow_resume: options.allow_resume,
             resume: None,
             read_buffer: Bytes::new(),
+            progress: None,
+            progress_finish: None,
+            progress_terminal: None,
         })
     }
 }

@@ -8,4 +8,7 @@ mod session;
 pub mod store;
 
 pub use session::AuthSession;
-pub use store::{FileStore, InMemoryStore, SessionStore, StoredSession};
+pub use store::{FileStore, InMemoryStore, SessionStore, SessionStoreError, StoredSession};
+
+/// Descriptive alias for the file-backed session store.
+pub type FileSessionStore = FileStore;

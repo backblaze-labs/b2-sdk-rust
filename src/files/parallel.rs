@@ -61,6 +61,7 @@ pub struct ParallelDownloadOptions {
     chunk_size: u64,
     concurrency: usize,
     sse_customer_key: Option<SseCustomerKey>,
+    progress_callback: Option<crate::progress::Callback>,
 }
 impl Default for ParallelDownloadOptions {
     fn default() -> Self {
@@ -68,10 +69,18 @@ impl Default for ParallelDownloadOptions {
             chunk_size: 10_000_000,
             concurrency: 4,
             sse_customer_key: None,
+            progress_callback: None,
         }
     }
 }
 impl ParallelDownloadOptions {
+    /// Attach a per-transfer progress callback. Updates can coalesce; a terminal callback can
+    /// accompany an error and does not imply success. Panics are caught when they unwind and disable future callbacks, including terminal delivery.
+    /// The process panic hook may still run; forced cancellation delivers the terminal callback asynchronously.
+    pub fn progress(mut self, callback: impl Fn(u64, i64) + Send + Sync + 'static) -> Self {
+        self.progress_callback = Some(crate::progress::Callback::new(callback));
+        self
+    }
     /// Set the chunk size in bytes; zero is invalid.
     pub fn chunk_size(mut self, size: u64) -> Self {
         self.chunk_size = size;
@@ -109,6 +118,9 @@ pub struct ParallelDownload {
     expected_sha1: Option<String>,
     verification: Verification,
     finished: bool,
+    progress: Option<crate::progress::ProgressGuard>,
+    progress_finish: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    progress_terminal: Option<Option<Result<Bytes, Error>>>,
 }
 impl ParallelDownload {
     /// Metadata for the pinned version.
@@ -139,9 +151,11 @@ impl ParallelDownload {
         }
     }
 }
-impl Stream for ParallelDownload {
-    type Item = Result<Bytes, Error>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+impl ParallelDownload {
+    fn poll_unmetered(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Error>>> {
         loop {
             if self.finished {
                 return Poll::Ready(None);
@@ -198,6 +212,56 @@ impl Stream for ParallelDownload {
                 }
                 Poll::Pending => return Poll::Pending,
             }
+        }
+    }
+}
+
+impl ParallelDownload {
+    fn poll_terminal(
+        &mut self,
+        cx: &mut Context<'_>,
+        terminal: Option<Result<Bytes, Error>>,
+    ) -> Poll<Option<Result<Bytes, Error>>> {
+        if self.progress_terminal.is_none() {
+            if let Some(mut guard) = self.progress.take() {
+                self.progress_terminal = Some(terminal);
+                self.progress_finish = Some(Box::pin(async move {
+                    guard.finish().await;
+                }));
+            } else {
+                return Poll::Ready(terminal);
+            }
+        }
+        match self
+            .progress_finish
+            .as_mut()
+            .expect("progress finish exists")
+            .as_mut()
+            .poll(cx)
+        {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(()) => {
+                self.progress_finish = None;
+                Poll::Ready(self.progress_terminal.take().expect("terminal exists"))
+            }
+        }
+    }
+}
+impl Stream for ParallelDownload {
+    type Item = Result<Bytes, Error>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.progress_terminal.is_some() {
+            return self.poll_terminal(cx, None);
+        }
+        match self.as_mut().poll_unmetered(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(bytes))) => {
+                if let Some(guard) = &self.progress {
+                    guard.reporter().add(bytes.len() as u64);
+                }
+                Poll::Ready(Some(Ok(bytes)))
+            }
+            Poll::Ready(terminal) => self.poll_terminal(cx, terminal),
         }
     }
 }
@@ -275,7 +339,10 @@ fn checksum(metadata: &DownloadMetadata) -> Option<String> {
         .map(|v| v.to_ascii_lowercase())
 }
 
-fn head_metadata(headers: &http::HeaderMap, id: FileId) -> Result<DownloadMetadata, Error> {
+pub(crate) fn head_metadata(
+    headers: &http::HeaderMap,
+    id: FileId,
+) -> Result<DownloadMetadata, Error> {
     let length = headers
         .get(http::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -318,6 +385,32 @@ impl FilesClient {
     /// Download one version concurrently in bounded, ordered chunks.
     /// Dropping the stream drops all in-flight request futures; callers may apply their own deadline.
     pub async fn parallel_download(
+        &self,
+        target: ParallelDownloadTarget,
+        mut options: ParallelDownloadOptions,
+    ) -> Result<ParallelDownload, Error> {
+        let mut guard =
+            crate::progress::ProgressGuard::optional(options.progress_callback.take(), -1)?;
+        match self.parallel_download_inner(target, options).await {
+            Ok(mut stream) => {
+                if let Some(guard) = &guard {
+                    guard
+                        .reporter()
+                        .set_total(i64::try_from(stream.metadata.content_length).unwrap_or(-1));
+                }
+                stream.progress = guard;
+                Ok(stream)
+            }
+            Err(error) => {
+                if let Some(guard) = &mut guard {
+                    guard.finish().await;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn parallel_download_inner(
         &self,
         target: ParallelDownloadTarget,
         options: ParallelDownloadOptions,
@@ -430,6 +523,9 @@ impl FilesClient {
             expected_sha1,
             verification: Verification::Pending,
             finished: false,
+            progress: None,
+            progress_finish: None,
+            progress_terminal: None,
         })
     }
 }

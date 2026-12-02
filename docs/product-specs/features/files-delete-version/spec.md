@@ -32,7 +32,7 @@ refused by B2 even with the flag, and the SDK MUST report that refusal rather th
 `bypassGovernance`, are both surfaced as B2's `401` with code `access_denied` (blazer live check, `docs/delete-options.md`,
 2026-11-10, verified for the governance case; the missing-capability code is not shown by blazer and is a
 recommendation to treat it as the same class). The 401 is an authorization refusal and MUST NOT trigger a
-token refresh, which applies only to the expired-token codes. Compliance and legal-hold refusal codes are
+token refresh. The shared gate also refreshes unknown 401 codes, but never `access_denied` or `unauthorized`. Compliance and legal-hold refusal codes are
 UNVERIFIED by blazer (it forbids creating compliance data in live tests): the SDK passes the server error
 through classified and never alters the request. Prefix cleanup is the
 caller's loop: enumerate versions with `files-list`, skip `Folder` entries (virtual, not stored), and delete
@@ -43,9 +43,9 @@ wire field is `bypassGovernance`, omitted when false (blazer `omitempty`).
 
 ## Requirements
 
-- **R1.** `delete_version(name, id, options)` MUST send `b2_delete_file_version` with `fileName` and
+- **R1.** `delete_version(id, name, options)` MUST send `b2_delete_file_version` with `fileName` and
   `fileId` and return the deleted `fileId` and `fileName`. — Verify: `delete_sends_name_and_id` against a
-  verbatim v4 fixture.
+  synthetic v4-shaped response.
 - **R2.** `bypassGovernance` MUST be omitted by default and sent as `true` only when the caller opts in.
   — Verify: `bypass_off_by_default_on_when_set` asserts both request bodies.
 - **R3.** A governance-retained version deleted without bypass MUST return a distinct classified
@@ -63,23 +63,25 @@ wire field is `bypassGovernance`, omitted when false (blazer `omitempty`).
   — Verify: `empty_name_or_id_rejected_sends_nothing`.
 - **R7.** Deleting a non-existent version MUST return a classified not-found error, not success. —
   Verify: `delete_missing_version_not_found`.
-- **R8.** An expired-token 401 (code `expired_auth_token`/`bad_auth_token` only, never `access_denied`)
-  MUST refresh once through the shared gate and retry the delete; a 5xx retry is safe because a repeated
-  delete yields not-found rather than a second deletion (recommendation, blazer silent), and that
-  not-found is surfaced classified, so a caller that retried may treat it as already deleted. — Verify: `delete_refreshes_once_on_expired_token` and `delete_retry_after_503_then_not_found`.
+- **R8.** An expired-token 401 (code `expired_auth_token`/`bad_auth_token`, never `access_denied`)
+  MUST refresh once through the shared gate and retry the delete. The shared non-idempotent policy
+  retries 408, 429, 503 and pre-transmission failures, but not 500, 502, 504 or unknown-outcome
+  timeouts. A retry that finds the version already deleted surfaces B2 HTTP 400 `file_not_present`
+  as not found ([B2 delete API](https://www.backblaze.com/apidocs/b2-delete-file-version)). — Verify: `delete_refreshes_once_on_expired_token` and `delete_retry_after_503_then_not_found`.
 - **R9.** The API MUST NOT expose any helper that deletes more than one version per call. — Verify:
-  a public-API surface test (`cargo public-api` snapshot) asserts only `delete_version` exists.
+  a public-API surface test (`cargo public-api` snapshot) asserts no multi-version delete helper exists.
 - **R10.** Futures MUST be `Send` and options `#[non_exhaustive]`. — Verify: compile-time `assert_send`
   test inside `tokio::spawn`.
 
 ## Design
 
-`Files::delete_version(FileName, FileId, DeleteOptions)` is one POST over the authorized session.
-`DeleteOptions` is a `#[non_exhaustive]` builder with `bypass_governance(bool)`, defaulting to false;
-`FileName`/`FileId` come from `core-types` and reject empty values at construction. The error classifier
+`FilesClient::delete_version(&FileId, &str, DeleteVersionOptions)` sends one POST over the authorized session.
+`DeleteVersionOptions` is a `#[non_exhaustive]` builder whose `with_bypass_governance(BypassGovernance)`
+explicitly opts in; the default omits the flag. The typed marker makes destructive bypass conspicuous;
+Python uses a bool. `FileId` rejects an empty ID at construction, and the method rejects an empty name. The error classifier
 from `foundation/errors-retries` maps a 401 `access_denied` from this operation to a dedicated accessor
 (`is_lock_refusal`, a recommendation; blazer has none) so callers and the retry executor can distinguish it
-from transient failures and from an expired token. The accessor cannot tell a retention refusal from a
+from transient failures and from an expired token. Nonempty names are passed to B2 for any further validation. The accessor cannot tell a retention refusal from a
 missing capability; callers needing that read the preserved server message. `files-hide`'s reveal reuses
 this method on a marker without bypass.
 
@@ -95,7 +97,7 @@ this method on a marker without bypass.
 
 ## Open questions from the intent
 
-- Input shape: resolved — a `FileName` plus `FileId` pair; handle types are not required. (R1, R6)
+- Input shape: resolved — a non-empty name plus a `FileId` pair; handle types are not required. (R1, R6)
 - Already-deleted version: resolved — classified not-found error; recommendation, blazer silent. (R7)
 - Lock refusal status: resolved — 401 `access_denied` for governance without bypass, verified live in
   blazer; compliance/legal-hold code stays UNVERIFIED. (R3, R4)

@@ -113,6 +113,8 @@ all in-flight futures synchronously. Retries use `foundation/errors-retries` per
 
 ## Open questions from the intent
 
+- Dot-segment names: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D2.
+
 All resolved (see the intent for sources):
 
 - Unordered output: ordered only in v1. (R5)

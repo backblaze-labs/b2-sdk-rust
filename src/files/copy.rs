@@ -22,6 +22,9 @@ impl CopyRange {
         }
         Ok(Self { start, end })
     }
+    pub(super) fn bounds(self) -> (u64, u64) {
+        (self.start, self.end)
+    }
     fn wire(self) -> String {
         format!("bytes={}-{}", self.start, self.end)
     }
@@ -74,11 +77,28 @@ pub struct CopyOptions {
     metadata: CopyMetadata,
     source_sse: Option<CopyKey>,
     destination_sse: Option<CopyKey>,
+    destination_sse_b2: bool,
 }
 #[derive(Debug, Clone)]
 struct CopyKey {
     key: SseCustomerKey,
     id: Option<String>,
+}
+impl CopyKey {
+    fn effective_id(&self) -> Result<Option<&str>, Error> {
+        let on_key = self.key.key_id();
+        let legacy = self.id.as_deref();
+        if let (Some(on_key), Some(legacy)) = (on_key, legacy)
+            && on_key != legacy
+        {
+            return Err(Error::invalid_config("conflicting SSE-C key IDs"));
+        }
+        if let Some(legacy) = legacy {
+            let id = crate::encryption::KeyId::new(legacy)?;
+            self.key.clone().with_key_id(id)?;
+        }
+        Ok(on_key.or(legacy))
+    }
 }
 impl CopyOptions {
     /// Copy only this inclusive range.
@@ -92,11 +112,18 @@ impl CopyOptions {
         self
     }
     /// Supply the source SSE-C key and its optional file-info key ID.
+    /// If both the key and this argument carry an ID, they must match.
     pub fn source_sse(mut self, key: SseCustomerKey, key_id: Option<String>) -> Self {
         self.source_sse = Some(CopyKey { key, id: key_id });
         self
     }
+    /// Encrypt the destination with Backblaze-managed AES256 encryption.
+    pub fn destination_sse_b2(mut self) -> Self {
+        self.destination_sse_b2 = true;
+        self
+    }
     /// Supply the destination SSE-C key and its optional file-info key ID.
+    /// If both the key and this argument carry an ID, they must match.
     pub fn destination_sse(mut self, key: SseCustomerKey, key_id: Option<String>) -> Self {
         self.destination_sse = Some(CopyKey { key, id: key_id });
         self
@@ -172,6 +199,23 @@ impl FilesClient {
         if name.is_empty() || name.len() > 1024 {
             return Err(Error::invalid_config("invalid destination file name"));
         }
+        if options.destination_sse_b2 && options.destination_sse.is_some() {
+            return Err(Error::invalid_config(
+                "SSE-B2 and SSE-C cannot both encrypt the destination",
+            ));
+        }
+        let source_id = options
+            .source_sse
+            .as_ref()
+            .map(CopyKey::effective_id)
+            .transpose()?
+            .flatten();
+        let destination_id = options
+            .destination_sse
+            .as_ref()
+            .map(CopyKey::effective_id)
+            .transpose()?
+            .flatten();
         let has_key = options.source_sse.is_some() || options.destination_sse.is_some();
         let mut secret_headers = http::HeaderMap::new();
         for key in [
@@ -185,15 +229,9 @@ impl FilesClient {
                 secret_headers.append(name, value.clone());
             }
         }
-        let destination_id = options
-            .destination_sse
-            .as_ref()
-            .and_then(|key| key.id.as_deref());
         let rewrite = options.destination_sse.is_some()
-            || options
-                .source_sse
-                .as_ref()
-                .is_some_and(|key| key.id.is_some());
+            || source_id.is_some()
+            || (options.destination_sse_b2 && options.source_sse.is_some());
         let mut metadata = options.metadata;
         if rewrite && matches!(metadata, CopyMetadata::Copy) {
             let source_info = self
@@ -222,7 +260,10 @@ impl FilesClient {
                     info,
                 };
             }
-        } else if rewrite && let CopyMetadata::Replace { ref mut info, .. } = metadata {
+        } else if rewrite
+            && !(options.destination_sse_b2 && options.source_sse.is_some())
+            && let CopyMetadata::Replace { ref mut info, .. } = metadata
+        {
             rewrite_key_id(info, destination_id, true)?;
         }
         let mut body = serde_json::json!({"sourceFileId": source, "destinationBucketId": destination, "fileName": name});
@@ -231,6 +272,10 @@ impl FilesClient {
         }
         if let Some(key) = &options.destination_sse {
             body["destinationServerSideEncryption"] = encryption_body(&key.key)?;
+        }
+        if options.destination_sse_b2 {
+            body["destinationServerSideEncryption"] =
+                serde_json::json!({"mode":"SSE-B2","algorithm":"AES256"});
         }
         if let Some(range) = options.range {
             body["range"] = range.wire().into();

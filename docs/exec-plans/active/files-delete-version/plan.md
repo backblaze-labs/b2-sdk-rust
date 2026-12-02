@@ -12,25 +12,25 @@ implements: docs/product-specs/features/files-delete-version/spec.md
 Wave: 3. Depends on: foundation (Wave 0).
 
 ## Files that change
-- `src/files/` (`Files::delete_version`, `DeleteOptions` builder)
-- `src/error.rs` (`is_lock_refusal` accessor classifying 401 `access_denied` for this operation; this is a foundation file, add only the accessor and its test)
-- `src/retry.rs` (only to ensure a 401 `access_denied` is neither refreshed nor retried; the refresh gate applies to `expired_auth_token`/`bad_auth_token` only)
-- `src/types/` (`FileName`, `FileId` rejecting empty values at construction, if not already present)
+- `src/files/` (`FilesClient::delete_version`, `DeleteVersionOptions` builder)
+- `src/error.rs` (`is_lock_refusal` accessor classifying 401 `access_denied` for this operation; also extend `is_not_found` to recognize B2 HTTP 400 `file_not_present`)
+- `src/retry.rs` (only to ensure a 401 `access_denied` is neither refreshed nor retried; the shared refresh gate excludes `access_denied` and `unauthorized`)
+- `src/types/` (`FileId` rejecting empty values at construction; empty names rejected by the method)
 - `tests/files_delete_version.rs`
-- `tests/fixtures/v4/` (verbatim `b2_delete_file_version` response; scripted `access_denied`, not-found and compliance-refusal error bodies)
+- `tests/files_delete_version.rs` uses synthetic success and scripted error responses; compliance/legal-hold codes need human confirmation (#51)
 - `../rust-sdk-demo/src/capabilities/files_delete_version.rs`
 - `.changes/unreleased/` (changie fragment)
 
 ## Order of work
-1. Add fixtures and a failing `delete_sends_name_and_id` (R1).
-2. Implement `delete_version(name, id, options)`: POST `b2_delete_file_version` with `fileName` and `fileId`, returning the deleted `fileId` and `fileName` (R1).
-3. `DeleteOptions` `#[non_exhaustive]` builder with `bypass_governance(bool)` defaulting to false; omit `bypassGovernance` unless set (R2). Test: `bypass_off_by_default_on_when_set` (both bodies).
+1. Add fixtures and a failing `delete_sends_name_and_id` against a synthetic response (R1).
+2. Implement `delete_version(id, name, options)`: POST `b2_delete_file_version` with `fileName` and `fileId`, returning the deleted `fileId` and `fileName` (R1).
+3. `DeleteVersionOptions` `#[non_exhaustive]` builder with `with_bypass_governance(BypassGovernance)` omitted by default; omit `bypassGovernance` unless set (R2). Test: `bypass_off_by_default_on_when_set` (both bodies).
 4. Reject an empty `fileName` or `fileId` locally with zero requests (R6). Test: `empty_name_or_id_rejected_sends_nothing`.
 5. Classify 401 `access_denied` as a lock refusal: no token refresh, no retry, mock records one request (R3). Test: `governance_refusal_classified_not_retried`.
 6. Compliance or legal-hold refusal with bypass set surfaces as the server's classified error and the request is never altered (R4); a bypass without the capability surfaces the authorization error unchanged, not retried or refreshed (R5). Tests: `compliance_refusal_with_bypass_surfaced` (scripted fixture, the code is UNVERIFIED by blazer, say so in the test comment), `bypass_without_capability_surfaces_unauthorized`.
-7. Not-found on a missing version is a classified error, never success (R7). Test: `delete_missing_version_not_found`.
-8. Expired-token 401 refreshes once and retries; a 503 retry is safe, a repeated delete yields classified not-found (R8). Tests: `delete_refreshes_once_on_expired_token`, `delete_retry_after_503_then_not_found`.
-9. Public-API surface test (`cargo public-api` snapshot, or an equivalent check if the tool is unavailable, report which) asserts only `delete_version` exists and no bulk helper (R9); compile-time `assert_send` test inside `tokio::spawn` (R10).
+7. B2 HTTP 400 `file_not_present` on a missing version is classified as not found, never success (R7). Test: `delete_missing_version_not_found`.
+8. Expired-token 401 refreshes once and retries; the shared non-idempotent policy retries 408/429/503 and pre-transmission failures, but not 500/502/504 or unknown-outcome timeouts; a repeated delete yields classified not-found (R8). Tests: `delete_refreshes_once_on_expired_token`, `delete_retry_after_503_then_not_found`.
+9. Public-API surface test (`cargo public-api` snapshot, or an equivalent check if the tool is unavailable, report which) asserts no multi-version delete helper exists (R9); compile-time `assert_send` test inside `tokio::spawn` (R10).
 10. Rustdoc stating deletion is permanent and that compliance retention and legal hold cannot be bypassed; changie fragment; fill the demo stub. Note for `files-hide`: its `reveal` calls this method without bypass.
 
 ## Risks

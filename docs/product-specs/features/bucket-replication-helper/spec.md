@@ -42,7 +42,7 @@ requirement); anything blazer does not define is labeled "recommendation (blazer
 
 ## Design
 
-`src/buckets/replication_helper.rs` provides `setup_replication` and `replication_status` as `async fn`s taking two `Bucket` handles (each backed by its own `Client`, so cross-account works). The merge is a pure function over `ReplicationConfiguration` values from `bucket-replication-config` and is the main unit-test target (names, priority and conflict rules mirror blazer `b2/replication.go`); the async part only reads, calls the pure merge, and writes. Sequential awaits enforce the destination-first order; there is no concurrency between the two updates.
+`src/buckets/replication_helper.rs` provides `setup_replication` as an `async fn` receiving the source and destination `BucketsClient` contexts and their bucket IDs, plus both key IDs and rule options; it returns both resulting configurations in `ReplicationSetup`. `replication_status` receives a `BucketsClient` and bucket ID. The contexts may use different accounts. Each write uses the revision from the helper's initial read so an intervening change produces a conflict rather than being lost. The merge is a pure function over `ReplicationConfiguration` values from `bucket-replication-config` and is the main unit-test target (names, priority and conflict rules mirror blazer `b2/replication.go`); the async part only reads, calls the pure merge, and writes. Sequential awaits enforce the destination-first order; there is no concurrency between the two updates.
 
 ## How each constraint in the intent is met
 

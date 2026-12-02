@@ -27,11 +27,11 @@ Wave: 0. Depends on: core-types + transport-auth.
 5. Simple upload and by-name/by-ID download (GET, HEAD) with SHA-1 and `hex_digits_at_end` checks, header round-trip, historical versions (R2).
 6. Multipart: start, part URL, upload part, finish, cancel; limits (1 to 10,000, >=2 parts, 5,000,000-byte non-final, hash match); ranged download with 206/416 (R3).
 7. Listing: lexicographic names, versions newest first, `maxFileCount`/`prefix`/`delimiter`/cursors, null `nextFileName` on last page; `b2_get_file_info`, `b2_delete_file_version` (R4).
-8. Fallback: 501 `unsupported_operation` naming the endpoint for the unsupported list and every other v4 endpoint, recorded in `calls()`; non-v4 paths 404 `not_found` (R5).
+8. Fallback: 501 `unsupported_operation` naming an endpoint the simulator does not implement, recorded in `calls()`; non-v4 paths 404 `not_found` (R5). As each newly required endpoint is implemented, update the simulator spec and the named unsupported-endpoint cases to reflect that endpoint while preserving the unknown-operation fallback test.
 9. `seed`, `buckets`, `calls` inspection API (R7).
 10. `with_failures` scripted failures (endpoint, status, body, Nth call), counted in `calls()` (R8).
 11. Fixture-parse test with the SDK's own wire types (R9); 16-task concurrency test (R10).
-12. Wire the demo as above; `make verify` (also with `--all-features`); changie fragment.
+12. Add explicit simulator demo subchecks for authorization, upload/download, range, version listing, errors, failure scripts and shared state; assert observable results and report PASS only if every subcheck succeeds. Run `make verify` (also with `--all-features`); add the changie fragment.
 
 ## Risks
 - Area 1 (lenient simulator hides bugs): R5, R6, R9; keep live verification in CI.
@@ -54,5 +54,8 @@ Wave: 0. Depends on: core-types + transport-auth.
   - R11: `bucket_error_responses_match_b2_shape`.
 - A `.changes/unreleased` changie fragment is added.
 - After Wave 0, the demo's `Cargo.toml` `b2-sdk` dependency is enabled and `DemoCtx` builds a simulator-backed `Client`; the demo compiles.
-- The demo stub for `client.simulator` is Skipped: it is the backend that every other demo capability runs on, so it is proven by the tests above + make verify.
+- The demo capability `../rust-sdk-demo/src/capabilities/client_simulator.rs` exercises independently named simulator conformance cases and reports `client-simulator` PASS in simulator mode.
+
+## If the green condition fails
+
 If not green after 3 focused attempts: file an issue "client-simulator: <blocker>" with the failing output and continue (Wave 0 blocks the demo and every later wave, so flag it prominently).
