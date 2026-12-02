@@ -277,6 +277,8 @@ fn private_file_mode(_metadata: &std::fs::Metadata) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::SessionStore;
     use super::{FileStore, StoredSession};
     use crate::types::{AccountId, auth::Allowed};
 
@@ -345,6 +347,44 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn temporary_session_file_has_mode_0600_under_owner_mask() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD_DIR: &str = "B2_TEST_SESSION_UMASK_DIR";
+        if let Some(parent) = std::env::var_os(CHILD_DIR) {
+            let temp = super::create_private_temp_file(std::path::Path::new(&parent)).unwrap();
+            assert_eq!(
+                temp.as_file().metadata().unwrap().permissions().mode() & 0o7777,
+                0o600,
+                "the empty temp file must already have mode 0600"
+            );
+            return;
+        }
+
+        // A child process isolates the umask from every other test thread.
+        let dir = private_temp_dir();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("umask 0200 && exec \"$@\"")
+            .arg("sh")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "auth::store::tests::temporary_session_file_has_mode_0600_under_owner_mask",
+            ])
+            .env(CHILD_DIR, dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "isolated umask check failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn file_store_save_load_round_trip() {
         let dir = private_temp_dir();
@@ -391,6 +431,70 @@ mod tests {
             std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
             0o755
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permissive_parent_disables_best_effort_persistence() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = private_temp_dir();
+        let path = dir.path().join("session.json");
+        let store = FileStore::new(&path);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        store.save(&session());
+        assert!(!path.exists(), "best-effort save must not write the cache");
+        assert!(store.load("test-key-id").is_none());
+
+        // An already cached session must also be ignored if the directory becomes permissive.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        store.save(&session());
+        assert!(store.load("test-key-id").is_some());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(store.load("test-key-id").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_with_special_mode_bits_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = private_temp_dir();
+        for bit in [0o1000, 0o2000, 0o4000] {
+            let mode = 0o700 | bit;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o7777,
+                mode
+            );
+            assert_eq!(
+                super::validate_private_parent(dir.path())
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "parent mode {mode:#o} must be rejected"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_file_with_special_mode_bits_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = private_temp_dir();
+        let path = dir.path().join("session.json");
+        FileStore::new(&path).try_save(&session()).unwrap();
+        for bit in [0o1000, 0o2000, 0o4000] {
+            let mode = 0o600 | bit;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let metadata = std::fs::metadata(&path).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o7777, mode);
+            assert!(
+                !super::private_file_mode(&metadata),
+                "file mode {mode:#o} must be rejected"
+            );
+        }
     }
 
     #[cfg(unix)]
