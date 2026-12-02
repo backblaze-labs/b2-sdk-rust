@@ -1489,6 +1489,8 @@ async fn fresh_single_pass_resume_failure_cancels_and_can_be_retried() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert!(!error.to_string().contains("unfinished file ID"));
+    assert!(!error.to_string().contains("cleanup failed"));
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
@@ -1503,6 +1505,118 @@ async fn fresh_single_pass_resume_failure_cancels_and_can_be_retried() {
         .unwrap();
     assert_eq!(result.content_length, 5_000_001);
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+}
+
+#[derive(Debug)]
+struct StallCancel {
+    sim: Simulator,
+    cancellations: std::sync::atomic::AtomicUsize,
+}
+impl b2_sdk::transport::HttpTransport for StallCancel {
+    fn execute(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        if request.uri().path().ends_with("b2_cancel_large_file") {
+            self.cancellations
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Box::pin(std::future::pending());
+        }
+        b2_sdk::transport::HttpTransport::execute(&self.sim, request)
+    }
+    fn execute_upload(
+        &self,
+        request: http::Request<b2_sdk::transport::RequestBody>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        b2_sdk::transport::HttpTransport::execute_upload(&self.sim, request)
+    }
+}
+
+async fn assert_cancel_timeout_reports_orphan(unknown: bool) {
+    let sim = Simulator::new();
+    let bucket = sim.seed(if unknown {
+        "resume-unknown-timeout"
+    } else {
+        "resume-known-timeout"
+    });
+    let transport = Arc::new(StallCancel {
+        sim: sim.clone(),
+        cancellations: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(transport.clone())
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let options = UploadOptions::default()
+        .part_size(5_000_000)
+        .concurrency(1)
+        .resume(true);
+    let start = tokio::time::Instant::now();
+    let error = if unknown {
+        client
+            .files()
+            .upload(
+                &bucket,
+                "target",
+                b2_sdk::UploadStream::new(failing_unknown_stream()),
+                options,
+            )
+            .await
+            .unwrap_err()
+    } else {
+        client
+            .files()
+            .upload(&bucket, "target", FailingSinglePass, options)
+            .await
+            .unwrap_err()
+    };
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert_eq!(start.elapsed(), std::time::Duration::from_secs(30));
+    assert_eq!(
+        transport
+            .cancellations
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    let response = client
+        .send_api(
+            "b2_list_unfinished_large_files",
+            Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
+        )
+        .await
+        .unwrap();
+    let page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    let id = page["files"][0]["fileId"]
+        .as_str()
+        .expect("orphan remains visible");
+    assert!(error.to_string().contains("cleanup failed"));
+    assert!(
+        error.to_string().contains(id),
+        "timeout must identify orphan {id}: {error}"
+    );
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fresh_known_single_pass_cancel_timeout_reports_orphan_id() {
+    assert_cancel_timeout_reports_orphan(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fresh_unknown_single_pass_cancel_timeout_reports_orphan_id() {
+    assert_cancel_timeout_reports_orphan(true).await;
 }
 
 #[tokio::test]
@@ -1797,6 +1911,8 @@ async fn fresh_unknown_single_pass_resume_failure_cancels() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert!(!error.to_string().contains("unfinished file ID"));
+    assert!(!error.to_string().contains("cleanup failed"));
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
