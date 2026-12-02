@@ -14,7 +14,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), files-server-side-copy 
 
 ## Files that change
 
-- `src/files/upload.rs`: reuse the large-file part-upload path from `large-multipart`; add a compose entry point (or a new `compose` submodule beside it) without changing the shared primitives' interfaces.
+- `src/files/compose.rs` (new): add a compose entry point and a bounded-memory part-upload path. A rewindable temporary-file body and shared renewable part endpoint must return the upload response SHA-1; the existing `large_upload.rs` bytes-based part sender does not satisfy this contract. Reuse appropriate start/finish and retry behavior without relying on that sender.
 - `src/files/copy.rs`: reuse `copy_part` as specified in `files-server-side-copy` R8; do not alter it.
 - `tests/large_compose_mixed.rs` (new): offline tests against `MockTransport`, including a compile-fail doc test for R8.
 - `tests/fixtures/v4/`: start/copy-part/upload-part/finish/cancel bodies and responses.
@@ -29,7 +29,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), files-server-side-copy 
 4. Upload part: read exactly the declared size, spool to a temp file while hashing, fetch the part URL once and reuse it, renew on retryable failure (up to 5 attempts) (R6).
 5. `b2_finish_large_file` with SHA-1s ordered by part number; timeout then 400 reconciles via `b2_get_file_info` (R7).
 6. No SSE-C parameter anywhere on the `compose` surface, with a compile-fail doc test (R8).
-7. Cancellation: on error, caller cancel, drop or panic call `b2_cancel_large_file` on a fresh 30-second context; return both errors when cleanup also fails (R9).
+7. On explicit errors or cooperative caller cancellation, await `b2_cancel_large_file` with a fresh 30-second timeout and return both errors if cleanup fails. On drop or panic, a guard spawns best-effort cleanup on the captured runtime; it cannot report a cleanup error or guarantee execution once the runtime shuts down. Document this limitation on the public API and test both a live runtime and shutdown without promising cleanup after shutdown (R9).
 8. Sequential processing assertion, one in-flight part at a time (R10).
 9. Add the changie fragment; fill the demo stub; run the green condition below.
 
@@ -41,7 +41,7 @@ Wave: 4 (after Wave 3). Depends on: foundation (Wave 0), files-server-side-copy 
 ## Done — green condition (ALL hold before the next feature)
 
 - `make verify` green; paste output.
-- These tests pass and each FAILS when reverted: `compose_part_count_bounds`, `compose_part_size_bounds`, `compose_nonfinal_whole_copy_rejected`, `compose_final_unknown_copy_allowed`, `compose_total_bound_checked_overflow`, `compose_calls_in_expected_order`, `copy_part_request_body_and_overlap`, `copy_part_inconsistent_response_fails`, `upload_part_renews_url_on_failure`, `upload_part_short_source_fails`, `finish_sha1_array_ordered`, `finish_timeout_reconciles`, `compose_has_no_sse_c_option`, `compose_cancels_on_error`, `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure`, `compose_cancels_on_drop`, `compose_parts_processed_sequentially`.
+- These tests pass and each FAILS when reverted: `compose_part_count_bounds`, `compose_part_size_bounds`, `compose_nonfinal_whole_copy_rejected`, `compose_final_unknown_copy_allowed`, `compose_total_bound_checked_overflow` (unit-test the total helper with near-`u64::MAX` inputs, and test the public layout with 2,001 valid parts totaling 10 TB + 1 byte), `compose_calls_in_expected_order`, `copy_part_request_body_and_overlap`, `copy_part_inconsistent_response_fails`, `upload_part_renews_url_on_failure`, `upload_part_short_source_fails`, `finish_sha1_array_ordered`, `finish_timeout_reconciles`, `compose_has_no_sse_c_option`, `compose_cancels_on_error`, `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure`, `compose_cancels_on_drop`, `compose_drop_during_runtime_shutdown`, `compose_parts_processed_sequentially`.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/large_compose_mixed.rs` filled; `cargo run` (simulator) reports `large-compose-mixed` PASS (not PENDING).
 

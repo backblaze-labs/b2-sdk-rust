@@ -15,8 +15,8 @@ Covers capability: `large.compose_mixed`.
 ## What it does
 Validates an ordered part list, calls `b2_start_large_file`, fills each part number in order with
 `b2_copy_part` (server-side, optional inclusive byte range) or `b2_upload_part` (caller bytes with SHA-1), then
-calls `b2_finish_large_file` with the ordered part SHA-1 array. On any failure or cancellation it calls
-`b2_cancel_large_file` so no unfinished output is left.
+calls `b2_finish_large_file` with the ordered part SHA-1 array. On an observed failure or cooperative cancellation it attempts and awaits `b2_cancel_large_file`.
+On drop or panic, cleanup is best effort and requires a runtime that remains alive.
 
 ## What it does not do
 No SSE-C option (none in the high-level API; the output uses the bucket default encryption), no resume of an
@@ -80,8 +80,7 @@ SDKs page §9 and the fact-sheet large-file limits.
 - **R9.** After the large file has started, on any error or caller cancellation the SDK MUST call
   `b2_cancel_large_file` (body `{ "fileId": ... }`) on a fresh bounded context (30 seconds, independent of the
   caller's cancellation), and when cleanup also fails MUST return both errors (blazer `Compose` deferred
-  cancel). The cancel MUST also run when the compose future is dropped or panics (drop guard; recommendation,
-  blazer is Go and cancels in a defer). — Verify: `compose_cancels_on_error`,
+  cancel). On drop or panic, a drop guard MUST attempt to spawn cleanup on the captured runtime; shutdown can prevent it from running. Those paths cannot return a cleanup error. Document the limitation and test runtime shutdown as well as ordinary drop (recommendation; blazer is Go and cancels in a defer). — Verify: `compose_cancels_on_error`,
   `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure`, `compose_cancels_on_drop`.
 - **R10.** Parts MUST be processed sequentially in input order in v1 (blazer `Compose` loop); there is no
   concurrency option. Finish MUST still order SHA-1s by part number. — Verify:
