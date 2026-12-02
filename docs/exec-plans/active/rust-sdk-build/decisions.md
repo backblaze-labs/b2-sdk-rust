@@ -187,7 +187,7 @@ Reference revision: [blazer cc405220](https://github.com/Backblaze/blazer/tree/c
 Rust's resolved implementation validates adopted upload and part-upload URLs against
 `backblaze.com` / `backblazeb2.com` (apex and subdomains), HTTPS, port 443, no userinfo
 (`src/transport/host.rs:23-76`), before sending upload credentials
-(`src/files/upload.rs:835-849`, `src/files/large_upload.rs:1243-1258`).
+(`src/files/upload.rs:835-849`, `src/files/large_upload.rs:1257-1267`).
 Redirects are disabled (`src/transport/reqwest_backend.rs:151`).
 
 This is stricter than blazer's endpoint adoption: `base/base.go:1331-1349` and
