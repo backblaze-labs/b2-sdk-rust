@@ -33,8 +33,7 @@ use std::task::{Context, Poll};
 pub enum ParallelDownloadTarget {
     /// Resolve the currently visible version from its bucket and name.
     ///
-    /// Names with `.` or `..` path segments are rejected with `InvalidConfig`, matching
-    /// [`FilesClient::download_content`].
+    /// The initial name request preserves path segments, as in [`FilesClient::download_content`].
     Name {
         /// Bucket name.
         bucket: BucketName,
@@ -127,9 +126,33 @@ impl ParallelDownload {
     pub fn metadata(&self) -> &DownloadMetadata {
         &self.metadata
     }
-    /// Whether the completed stream's checksum was verified.
+    /// Checksum status, resolved before the final chunk is returned.
+    ///
+    /// A mismatch returns an error in place of the final chunk. Earlier chunks may have
+    /// been delivered, so discard the partial download on error. Empty files are checked
+    /// during setup. Without a usable checksum the status resolves to `Unavailable`.
     pub fn verification(&self) -> Verification {
         self.verification
+    }
+
+    fn finish_verification(&mut self) -> Result<(), Error> {
+        self.finished = true;
+        self.verification = match &self.expected_sha1 {
+            None => Verification::Unavailable,
+            Some(expected) => {
+                let actual: String = std::mem::take(&mut self.hash)
+                    .finalize()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                if actual != *expected {
+                    self.verification = Verification::Failed;
+                    return Err(Error::checksum_mismatch("download SHA-1 mismatch"));
+                }
+                Verification::Verified
+            }
+        };
+        Ok(())
     }
 
     fn schedule(&mut self) {
@@ -165,29 +188,10 @@ impl ParallelDownload {
             if let Some(bytes) = self.ready.remove(&next) {
                 self.next_to_emit += 1;
                 self.hash.update(&bytes);
-                return Poll::Ready(Some(Ok(bytes)));
-            }
-            if self.next_to_emit == self.count {
-                self.finished = true;
-                if let Some(expected) = &self.expected_sha1 {
-                    let actual: String = self
-                        .hash
-                        .clone()
-                        .finalize()
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect();
-                    if actual != *expected {
-                        self.verification = Verification::Failed;
-                        return Poll::Ready(Some(Err(Error::checksum_mismatch(
-                            "download SHA-1 mismatch",
-                        ))));
-                    }
-                    self.verification = Verification::Verified;
-                } else {
-                    self.verification = Verification::Unavailable;
+                if self.next_to_emit == self.count {
+                    return Poll::Ready(Some(self.finish_verification().map(|()| bytes)));
                 }
-                return Poll::Ready(None);
+                return Poll::Ready(Some(Ok(bytes)));
             }
             match self.in_flight.poll_next_unpin(cx) {
                 Poll::Ready(Some((index, Ok((bytes, checksum))))) => {
@@ -259,7 +263,11 @@ impl Stream for ParallelDownload {
                 if let Some(guard) = &self.progress {
                     guard.reporter().add(bytes.len() as u64);
                 }
-                Poll::Ready(Some(Ok(bytes)))
+                if self.finished {
+                    self.poll_terminal(cx, Some(Ok(bytes)))
+                } else {
+                    Poll::Ready(Some(Ok(bytes)))
+                }
             }
             Poll::Ready(terminal) => self.poll_terminal(cx, terminal),
         }
@@ -507,7 +515,7 @@ impl FilesClient {
         }
         let count = chunk_count(metadata.content_length, options.chunk_size);
         let expected_sha1 = checksum(&metadata).or(first_checksum);
-        Ok(ParallelDownload {
+        let mut stream = ParallelDownload {
             client: self.client.clone(),
             metadata,
             id,
@@ -526,7 +534,11 @@ impl FilesClient {
             progress: None,
             progress_finish: None,
             progress_terminal: None,
-        })
+        };
+        if count == 0 {
+            stream.finish_verification()?;
+        }
+        Ok(stream)
     }
 }
 

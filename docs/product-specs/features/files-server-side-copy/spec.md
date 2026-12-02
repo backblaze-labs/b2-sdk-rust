@@ -65,7 +65,7 @@ identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in
   an SSE-C destination key MUST be sent the same way as `destinationServerSideEncryption`. Keys MUST be exactly
   32 bytes (enforced by the `SseCKey` constructor; a nil or zero-value key is an error, not "no option"). When
   a destination SSE-C key is supplied: with `Replace`, the info sent MUST have `sse_c_key_id` set to the
-  destination key ID (or removed when it has none); with `COPY`, the SDK MUST call `b2_get_file_info` for the
+  destination key ID. Reject an explicit replacement ID if the destination key has none. With `COPY`, the SDK MUST call `b2_get_file_info` for the
   source, keep `COPY` only if the source `sse_c_key_id` already equals the destination ID, and otherwise MUST
   switch to `REPLACE` with the source content type (an empty source content type is an error) and the source
   info with `sse_c_key_id` swapped or removed (blazer `prepareCopySSECMetadata`, `copyInfoWithSSECKeyID`).

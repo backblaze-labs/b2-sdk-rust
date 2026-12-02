@@ -174,12 +174,13 @@ fn rewrite_key_id(
     reject_conflicts: bool,
 ) -> Result<(), Error> {
     if reject_conflicts
-        && let Some(id) = destination
-        && info
-            .iter()
-            .any(|(key, value)| key.eq_ignore_ascii_case("sse_c_key_id") && value != id)
+        && info.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("sse_c_key_id") && Some(value.as_str()) != destination
+        })
     {
-        return Err(Error::invalid_config("conflicting SSE-C key ID"));
+        return Err(Error::invalid_config(
+            "replacement SSE-C key ID must match the destination key ID",
+        ));
     }
     info.retain(|key, _| !key.eq_ignore_ascii_case("sse_c_key_id"));
     if let Some(id) = destination {

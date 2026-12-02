@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  **Breaking:** Post-connect reqwest failures now report ErrorKind::Timeout instead of
+  ErrorKind::Transport and are not retried for non-idempotent calls. The request may already
+  have reached B2, so replay could duplicate the operation. Custom transports can report
+  the same classification with TransportError::outcome_unknown.

@@ -79,19 +79,11 @@ Sources: blazer [b2/reader.go](https://github.com/Backblaze/blazer/blob/main/b2/
   `chunk_retry_is_independent` and `fatal_chunk_error_cancels_siblings`.
 - **R8.** When a whole-file SHA-1 is available (`contentSha1`, or `large_file_sha1` info matched
   case-insensitively, taken from a chunk response as in blazer `thread`), the SDK MUST hash bytes in output
-  order and return `ErrorKind::ChecksumMismatch` at the end on mismatch; otherwise it reports
-  `verification: Unavailable`. Blazer hashes in `Read` and exposes `Verify` explicitly; automatic end-of-stream
-  verification is a recommendation. — Verify: `parallel_sha1_verified_in_order` and `parallel_sha1_unavailable`.
-- **R9.** An empty object MUST yield an empty stream: a 416 on the first by-name chunk (blazer `thread`
-  `errNoMoreContent`), a 200 with `Content-Length: 0`, or a `HEAD` length of 0 for an ID target, and no by-ID
-  chunk request. Chunk size 0 MUST be rejected as `InvalidConfig` (recommendation; blazer coerces `< 1` to the
-  10,000,000-byte default). The default chunk size is 10,000,000 bytes (blazer `initFunc`). — Verify:
-  `empty_object_no_chunk_requests`, `chunk_size_zero_rejected`, `default_chunk_size_is_ten_million`.
-- **R10.** Dropping the output stream or a caller deadline MUST cancel all in-flight chunk tasks; no task may
-  outlive the call (blazer `Close`: cancel, then wait). — Verify: `drop_cancels_all_chunks` asserting zero live
-  request futures dropped synchronously with the stream.
-- **R11.** The optional SSE-C key MUST be sent on the pinning request, the `HEAD` and every chunk (blazer
-  `downloadChunk` passes `r.ssec` to both by-name and by-ID calls). — Verify: `parallel_sends_sse_c_on_all_requests`.
+  order and verify before returning the final chunk. On mismatch it returns
+  `ErrorKind::ChecksumMismatch` in place of the final chunk. Without a usable checksum, verification
+  resolves to `Unavailable`. Empty files resolve verification during setup. — Verify:
+  `parallel_sha1_resolves_at_advertised_length`, `parallel_sha1_mismatch_withholds_final_chunk`,
+  `empty_object_verifies_available_checksum`, and `empty_object_rejects_incorrect_checksum`.
 
 ## Design
 

@@ -1,0 +1,5 @@
+kind: Fixed
+body: >-
+  Parallel downloads resolve SHA-1 verification before returning the final chunk. A mismatch
+  returns ChecksumMismatch in place of that chunk. Empty files are checked during setup.
+  Server-side copy rejects conflicting explicit replacement SSE-C key IDs before sending a request.
