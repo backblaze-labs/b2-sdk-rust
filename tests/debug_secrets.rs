@@ -159,6 +159,10 @@ async fn ordinary_connection_failure_preserves_url() {
         .await
         .unwrap_err();
     assert!(format!("{error:?} {error}").contains(&url));
+    assert_eq!(
+        b2_sdk::Error::from(error).kind(),
+        b2_sdk::ErrorKind::Transport
+    );
 }
 
 #[test]
@@ -199,4 +203,50 @@ fn validation_diagnostics_preserve_unsigned_parts_of_signed_urls() {
             "missing endpoint diagnostic: {output}"
         );
     }
+}
+
+#[test]
+fn malformed_userinfo_delimiters_are_not_echoed() {
+    use b2_sdk::transport::host::{HostPolicy, validate};
+    for delimiter in ['/', '?', '#'] {
+        let canary = format!("prefix{delimiter}suffix");
+        let url = format!("https://key:{canary}@api.backblazeb2.com/endpoint");
+        let error = validate(&url, HostPolicy::Strict).unwrap_err();
+        assert!(!format!("{error:?} {error}").contains(&canary));
+    }
+}
+
+#[cfg(feature = "reqwest-backend")]
+#[tokio::test]
+async fn truncated_signed_response_redacts_query_and_has_unknown_outcome() {
+    use b2_sdk::transport::{HttpTransport, ReqwestTransport, host::HostPolicy};
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        assert!(peer.read(&mut [0; 4096]).unwrap() > 0);
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\nabc")
+            .unwrap();
+    });
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    let request = http::Request::get(format!("http://{address}/body?Authorization=body-canary"))
+        .body(bytes::Bytes::new())
+        .unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), transport.execute(request))
+        .await
+        .unwrap()
+        .unwrap_err();
+    server.join().unwrap();
+    let output = format!("{error:?} {error}");
+    assert!(output.contains("reading response body"));
+    assert!(output.contains(&format!("{address}/body")));
+    assert!(!output.contains("body-canary"));
+    assert_eq!(
+        b2_sdk::Error::from(error).kind(),
+        b2_sdk::ErrorKind::Timeout
+    );
 }

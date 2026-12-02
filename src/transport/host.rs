@@ -76,7 +76,7 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
                 .is_some_and(|prefix| prefix.ends_with('.'))
     }) {
         return Err(Error::invalid_url_host(format!(
-            "host {host} is not a Backblaze endpoint: {}",
+            "host is not a Backblaze endpoint: {}",
             crate::secret::redact_url(url)
         )));
     }

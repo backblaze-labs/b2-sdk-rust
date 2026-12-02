@@ -49,12 +49,18 @@ pub(crate) fn redact_url(value: &str) -> std::borrow::Cow<'_, str> {
     let authority_end = value[authority_start..]
         .find(['/', '?', '#'])
         .map_or(value.len(), |index| authority_start + index);
-    let safe = match value[authority_start..authority_end].rfind('@') {
+    let authority = &value[authority_start..authority_end];
+    let safe = match authority.rfind('@') {
         Some(index) => std::borrow::Cow::Owned(format!(
             "{}[REDACTED]@{}",
             &value[..authority_start],
             &value[authority_start + index + 1..]
         )),
+        // A delimiter in malformed userinfo can appear to end the authority before its `@`.
+        // The spelling is ambiguous, so omit it rather than guessing which bytes are a password.
+        None if authority.contains(':') && value[authority_end..].contains('@') => {
+            return std::borrow::Cow::Owned("[REDACTED]".into());
+        }
         None => std::borrow::Cow::Borrowed(value),
     };
     let Some((base, query)) = safe.split_once('?') else {
