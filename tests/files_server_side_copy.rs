@@ -691,7 +691,7 @@ async fn copy_does_not_retry_unknown_outcome_transport_failure() {
 }
 
 #[tokio::test]
-async fn copy_replace_sets_or_removes_key_id() {
+async fn copy_replace_sets_matching_key_id_and_rejects_unconfigured_id() {
     let (client, mock) = setup().await;
     let info = BTreeMap::from([
         ("SSE_C_KEY_ID".to_owned(), "same".to_owned()),
@@ -721,12 +721,13 @@ async fn copy_replace_sets_or_removes_key_id() {
     let options = CopyOptions::default()
         .metadata(metadata)
         .destination_sse(key(), None);
-    client
+    let error = client
         .files()
         .copy(&source(), &bucket(), "new", options)
         .await
-        .unwrap();
-    assert_eq!(mock.calls.lock().unwrap()[1].1["fileInfo"], json!({}));
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
 }
 #[tokio::test]
 async fn copy_sse_c_wrong_key_length() {
