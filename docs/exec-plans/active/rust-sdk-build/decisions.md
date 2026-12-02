@@ -180,3 +180,63 @@ With **D1–D7**, every Wave 1–3 capability has a resolved contract and nothin
 `Skip` for a *decision* again. The only legitimate remaining `Skip`s are the simulator-unsupported set
 (keys, hide, server-side-copy, notification-rules, the live lock paths, urls-native live auth), which the
 master plan already proves by unit tests rather than a demo `PASS`.
+
+## Reference audit: upload-host trust (#38)
+
+Reference revision: [blazer cc405220](https://github.com/Backblaze/blazer/tree/cc4052204b1728ced3f93c9e512083383f984058).
+Rust's resolved implementation validates adopted upload and part-upload URLs against
+`backblaze.com` / `backblazeb2.com` (apex and subdomains), HTTPS, port 443, no userinfo
+(`src/transport/host.rs:23-76`), before sending upload credentials
+(`src/files/upload.rs:835-849`, `src/files/large_upload.rs:1257-1267`).
+Redirects are disabled (`src/transport/reqwest_backend.rs:151`).
+
+This is stricter than blazer's endpoint adoption: `base/base.go:1331-1349` and
+`:1718-1735` copy the service-returned URL and token with no domain allowlist;
+`:646-658` uses a direct RoundTrip rather than following redirects. Blazer's
+credential-log controls are independent safeguards (`:328-372`, `:433-447`),
+not a reason to weaken Rust's host validation. Redaction prevents diagnostic
+exposure; it cannot prevent a credential being transmitted to a wrongly trusted host.
+
+**SECURITY SIGN-OFF REQUIRED (#38): confirm that every accepted subdomain of
+`backblaze.com` and `backblazeb2.com` is controlled to the required trust level.**
+No domain, scheme, port, userinfo or redirect policy is changed by this audit.
+
+## Reference audit: governance-bypass logging (#54)
+
+D4 matches established SDK behavior. At blazer revision `cc4052204b1728ced3f93c9e512083383f984058`,
+`base/base.go:1486-1498` accepts a per-call optional bool for DeleteFileVersion;
+`:1502-1511` accepts a per-call bool for UpdateFileRetention. Neither operation
+emits a dedicated SDK audit event. Generic request diagnostics are not a durable
+audit log. Rust's `BypassGovernance` opt-in (`src/files/delete.rs:12-23`,
+`src/files/retention.rs:42-49`) is likewise per call and default-off. The SDK emits
+no bypass audit log; applications own durable audit logging. There is no Rust
+behavior divergence requiring a code change for #54. This settles SDK parity,
+without representing acceptance of an application's separate audit obligations.
+
+## Reference audit: staged preview API contracts (#45 / #46)
+
+PR #47's intermediate name-download API rejects dot-segment names and accepts a
+loose bucket ID/name pair for authorized URLs. PR #65 supersedes both: raw name
+path segments are preserved, and the authorized URL accepts an opaque BucketRef
+(`src/files/download.rs:510-529`, `src/urls.rs:163-198`, `src/types/bucket.rs:74-116`).
+Blazer `cc4052204b1728ced3f93c9e512083383f984058` passes the escaped name through and binds the
+URL to its Bucket's name (`base/base.go:2118-2127`, `base/strings.go:22-24`).
+BucketRef is Rust's way to bind the token's bucket ID to that name; blazer's Go
+object API is the precedent, not an identical public signature.
+
+The crate remains `publish = false` and version `0.0.0`. Under the explicit
+release constraint that nothing is published until the entire stack lands,
+these temporary contracts never reach a published release. They do not block a
+staged bottom-up merge; a human reviewer must acknowledge the intermediate state
+and its later API change. Git users of intermediate commits can still observe it.
+No backport into #47 is proposed. D2 and D3 remain the final contracts, and live
+B2 confirmation of name handling remains a separate release verification task.
+
+**Acceptance for staged review.** The superseding behavior is in #65 commit
+`71c50c8015b7df03feaffdbd6c6d7faf0fa452e6` (`src/files/download.rs:431-439`,
+`src/urls.rs:57-67`) and commit
+`272d08a55af5e4c29968597d7fd177bc9d7faf35` (`src/types/bucket.rs:63-89`,
+`src/urls.rs:128-156`). #47's temporary contracts are intentional and pre-release
+only: the crate is version `0.0.0` with `publish = false`, and nothing built on
+#47 alone publishes. A reviewer approving #47 explicitly accepts those
+intermediate contracts, not the final API; #65 supplies the superseding behavior.
