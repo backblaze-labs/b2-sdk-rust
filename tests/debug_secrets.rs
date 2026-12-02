@@ -114,6 +114,10 @@ async fn transport_errors_do_not_echo_credential_urls() {
         .unwrap();
     let error = transport.execute(request).await.unwrap_err();
     assert!(!format!("{error:?} {error}").contains("upload-token-canary"));
+    assert!(
+        error.to_string().contains("ConnectionRefused"),
+        "connection failure cause was lost"
+    );
 }
 
 #[test]
