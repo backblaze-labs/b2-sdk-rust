@@ -3,9 +3,9 @@
 //! Answers a subset of `/b2api/v4/` and v3 key creation from in-memory state. Not for production use.
 //!
 //! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
-//! capabilities, cryptographic encryption, upload-time Object Lock, replication, CORS and lifecycle
-//! are stored or ignored, never enforced. Retention and legal-hold updates and protected deletion
-//! are modeled per version. Retention updates enforce transition rules. SSE-B2 mode and algorithm metadata and customer-key
+//! capabilities, cryptographic encryption, replication, CORS and lifecycle are stored or ignored,
+//! never enforced. Upload-time retention, legal holds, updates and protected deletion are modeled
+//! per version. Retention updates enforce transition rules. SSE-B2 mode and algorithm metadata and customer-key
 //! checksums are validated and bucket defaults are inherited, but data is not encrypted.
 //! Synthetic download grants enforce bucket, prefix and expiry without real cryptographic signatures.
 //! Notification rules are stored and validated; webhooks are never delivered.
@@ -43,7 +43,6 @@ const TOKEN: &str = "simulator-token";
 const ACCOUNT_ID: &str = "0123456789ab";
 const MIN_PART: usize = 5_000_000;
 const MAX_PARTS: u32 = 10_000;
-const BASE_TIMESTAMP: i64 = 1_761_955_200_000;
 const AUTHORIZE_TEMPLATE: &str =
     include_str!("../../tests/fixtures/v4/authorize_account_master.json");
 
@@ -92,6 +91,9 @@ struct LargeFile {
     content_type: String,
     file_info: BTreeMap<String, String>,
     encryption: Option<Encryption>,
+    file_retention: Option<Box<crate::types::bucket::ReadAuthorized>>,
+    legal_hold: Option<Box<crate::types::bucket::ReadAuthorized>>,
+    upload_timestamp: B2TimestampMillis,
     parts: BTreeMap<u32, (Bytes, String)>,
 }
 
@@ -1094,8 +1096,55 @@ fn split_checked_body(req: &Request<Bytes>) -> Result<Bytes, Reply> {
     Ok(data)
 }
 
-fn timestamp(seq: u64) -> B2TimestampMillis {
-    B2TimestampMillis(BASE_TIMESTAMP + seq as i64)
+fn timestamp(_seq: u64) -> B2TimestampMillis {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    B2TimestampMillis(i64::try_from(millis).unwrap_or(i64::MAX))
+}
+
+fn custom_upload_timestamp(value: Option<&str>) -> Result<B2TimestampMillis, Reply> {
+    let now = timestamp(0);
+    match value {
+        None => Ok(now),
+        Some(value) if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
+            let parsed = value.parse::<i64>().map_err(|_| {
+                err(
+                    400,
+                    "custom_timestamp_invalid",
+                    "invalid custom upload timestamp",
+                )
+            })?;
+            if parsed > now.0 {
+                return Err(err(
+                    400,
+                    "custom_timestamp_invalid",
+                    "custom upload timestamp is in the future",
+                ));
+            }
+            Ok(B2TimestampMillis(parsed))
+        }
+        Some(_) => Err(err(
+            400,
+            "custom_timestamp_invalid",
+            "invalid custom upload timestamp",
+        )),
+    }
+}
+
+fn optional_ascii_header<'a>(
+    req: &'a Request<Bytes>,
+    name: &str,
+) -> Result<Option<&'a str>, Reply> {
+    req.headers()
+        .get(name)
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| bad_request(format!("invalid {name} header")))
+        })
+        .transpose()
 }
 
 fn new_file_id(bucket_id: &str, seq: u64) -> FileId {
@@ -1106,11 +1155,118 @@ fn last_segment<'a>(req: &'a Request<Bytes>, prefix: &str) -> &'a str {
     req.uri().path().strip_prefix(prefix).unwrap_or_default()
 }
 
+type UploadLockSettings = (
+    Option<Box<crate::types::bucket::ReadAuthorized>>,
+    Option<Box<crate::types::bucket::ReadAuthorized>>,
+);
+
+fn upload_lock_settings(
+    bucket: &Bucket,
+    retention: Option<&Value>,
+    hold: Option<&str>,
+    upload_timestamp: B2TimestampMillis,
+) -> Result<UploadLockSettings, Reply> {
+    let enabled = bucket_lock_enabled(bucket);
+    if !enabled {
+        if retention.is_some() || hold.is_some() {
+            return Err(bad_request("Object Lock is not enabled"));
+        }
+        return Ok((None, None));
+    }
+    let retention = if let Some(value) = retention {
+        let mode = value
+            .get("mode")
+            .and_then(Value::as_str)
+            .filter(|value| matches!(*value, "governance" | "compliance"))
+            .ok_or_else(|| bad_request("invalid retention mode"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let until = value
+            .get("retainUntilTimestamp")
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 0 && (*value as u128) > now)
+            .ok_or_else(|| bad_request("retention timestamp must be in the future"))?;
+        Some(json!({"mode":mode,"retainUntilTimestamp":until}))
+    } else {
+        let default = bucket
+            .file_lock_configuration
+            .as_ref()
+            .and_then(|e| e.value.as_ref())
+            .and_then(|v| v.get("defaultRetention"));
+        match default.and_then(|v| v.get("mode")) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(mode)) if matches!(mode.as_str(), "governance" | "compliance") => {
+                let period = default
+                    .and_then(|v| v.get("period"))
+                    .ok_or_else(|| bad_request("invalid default retention period"))?;
+                let duration = period
+                    .get("duration")
+                    .and_then(Value::as_i64)
+                    .filter(|v| *v > 0)
+                    .ok_or_else(|| bad_request("invalid default retention duration"))?;
+                // Match the sibling simulator's documented convention of 365 days per year.
+                let days = match period.get("unit").and_then(Value::as_str) {
+                    Some("days") => duration,
+                    Some("years") => duration
+                        .checked_mul(365)
+                        .ok_or_else(|| bad_request("default retention overflow"))?,
+                    _ => return Err(bad_request("invalid default retention unit")),
+                };
+                let until = days
+                    .checked_mul(86_400_000)
+                    .and_then(|millis| upload_timestamp.0.checked_add(millis))
+                    .ok_or_else(|| bad_request("default retention overflow"))?;
+                Some(json!({"mode":mode,"retainUntilTimestamp":until}))
+            }
+            Some(_) => return Err(bad_request("invalid default retention mode")),
+        }
+    };
+    let hold = match hold {
+        None => None,
+        Some("on") => Some(json!("on")),
+        Some("off") => Some(json!("off")),
+        _ => return Err(bad_request("invalid legalHold")),
+    };
+    Ok((
+        Some(Box::new(crate::types::bucket::ReadAuthorized {
+            is_client_authorized_to_read: true,
+            value: retention,
+        })),
+        Some(Box::new(crate::types::bucket::ReadAuthorized {
+            is_client_authorized_to_read: true,
+            value: hold,
+        })),
+    ))
+}
+
 fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     let bucket_id = last_segment(req, "/upload/file/");
     let bucket_index = st
         .bucket_by_id(bucket_id)
         .ok_or_else(|| err(400, "bad_bucket_id", "Bucket does not exist"))?;
+    let mode = optional_ascii_header(req, "x-bz-file-retention-mode")?;
+    let until = optional_ascii_header(req, "x-bz-file-retention-retain-until-timestamp")?;
+    let retention = match (mode, until) {
+        (None, None) => None,
+        (Some(mode), Some(until)) => Some(
+            json!({"mode":mode,"retainUntilTimestamp":until.parse::<i64>().map_err(|_| bad_request("invalid retention timestamp"))?}),
+        ),
+        _ => {
+            return Err(bad_request(
+                "retention mode and timestamp must be supplied together",
+            ));
+        }
+    };
+    let upload_timestamp =
+        custom_upload_timestamp(optional_ascii_header(req, "x-bz-custom-upload-timestamp")?)?;
+    let (file_retention, legal_hold) = upload_lock_settings(
+        &st.buckets[bucket_index],
+        retention.as_ref(),
+        optional_ascii_header(req, "x-bz-file-legal-hold")?,
+        upload_timestamp,
+    )?;
     let explicit_b2 = header_str(req, "x-bz-server-side-encryption");
     let explicit_customer = header_str(req, "x-bz-server-side-encryption-customer-algorithm");
     let customer_key_fingerprint = customer_headers(req)?;
@@ -1153,23 +1309,9 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_info: info,
         file_name: name,
         server_side_encryption: encryption.map(Box::new),
-        file_retention: if bucket_lock_enabled(&st.buckets[bucket_index]) {
-            Some(Box::new(crate::types::bucket::ReadAuthorized {
-                is_client_authorized_to_read: true,
-                value: None,
-            }))
-        } else {
-            None
-        },
-        legal_hold: if bucket_lock_enabled(&st.buckets[bucket_index]) {
-            Some(Box::new(crate::types::bucket::ReadAuthorized {
-                is_client_authorized_to_read: true,
-                value: None,
-            }))
-        } else {
-            None
-        },
-        upload_timestamp: timestamp(seq),
+        file_retention,
+        legal_hold,
+        upload_timestamp,
     };
     st.files
         .entry(bucket_id.into())
@@ -1187,6 +1329,29 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     let v = body_json(req)?;
     let i = bucket_index(st, &v)?;
     let bucket_id = st.buckets[i].bucket_id.as_str().to_string();
+    let custom = match v.get("customUploadTimestamp") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_str().ok_or_else(|| {
+            err(
+                400,
+                "custom_timestamp_invalid",
+                "invalid custom upload timestamp",
+            )
+        })?),
+    };
+    let upload_timestamp = custom_upload_timestamp(custom)?;
+    let (file_retention, legal_hold) = upload_lock_settings(
+        &st.buckets[i],
+        v.get("fileRetention"),
+        v.get("legalHold")
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| bad_request("invalid legalHold"))
+            })
+            .transpose()?,
+        upload_timestamp,
+    )?;
     let file_name = field(&v, "fileName")?.to_string();
     let (encryption, customer_key_fingerprint) = if let Some(value) = v.get("serverSideEncryption")
     {
@@ -1234,9 +1399,9 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_info: file_info.clone(),
         file_name: file_name.clone(),
         server_side_encryption: encryption.clone().map(Box::new),
-        file_retention: None,
-        legal_hold: None,
-        upload_timestamp: timestamp(seq),
+        file_retention: file_retention.clone(),
+        legal_hold: legal_hold.clone(),
+        upload_timestamp,
     };
     st.large.insert(
         version.file_id.as_str().into(),
@@ -1247,6 +1412,9 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
             content_type,
             file_info,
             encryption,
+            file_retention,
+            legal_hold,
+            upload_timestamp,
             parts: BTreeMap::new(),
         },
     );
@@ -1341,9 +1509,9 @@ fn finish_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_info,
         file_name: large.file_name,
         server_side_encryption: large.encryption.map(Box::new),
-        file_retention: None,
-        legal_hold: None,
-        upload_timestamp: timestamp(seq),
+        file_retention: large.file_retention,
+        legal_hold: large.legal_hold,
+        upload_timestamp: large.upload_timestamp,
     };
     st.files
         .entry(large.bucket_id)
@@ -1466,6 +1634,19 @@ fn copy_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     let bucket_index = st
         .bucket_by_id(bucket_id)
         .ok_or_else(|| err(400, "bad_bucket_id", "bucket does not exist"))?;
+    let upload_timestamp = timestamp(0);
+    let (file_retention, legal_hold) = upload_lock_settings(
+        &st.buckets[bucket_index],
+        body.get("fileRetention"),
+        body.get("legalHold")
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| bad_request("invalid legalHold"))
+            })
+            .transpose()?,
+        upload_timestamp,
+    )?;
     let name = field(&body, "fileName")?;
     if name.is_empty() || name.len() > codec::MAX_FILE_NAME_BYTES {
         return Err(bad_request("invalid fileName"));
@@ -1569,9 +1750,9 @@ fn copy_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         file_info,
         file_name: name.into(),
         server_side_encryption: encryption.map(Box::new),
-        file_retention: None,
-        legal_hold: None,
-        upload_timestamp: timestamp(seq),
+        file_retention,
+        legal_hold,
+        upload_timestamp,
     };
     st.files.entry(bucket_id).or_default().push(StoredFile {
         customer_key_fingerprint: fingerprint,

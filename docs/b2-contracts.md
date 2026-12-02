@@ -362,7 +362,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 | --- | --- | --- |
 | Type and proptest checks (pure functions, headers, redaction, limits) | The logic holds over many inputs | The request on the wire or how B2 answers |
 | MockTransport fixture tests | The exact request built and how a recorded response is decoded | That B2 answers that way |
-| In-crate simulator (`client-simulator`) | Behavior against a B2-shaped server | Behavior it does not model (cryptographic encryption, upload-time Object Lock, replication, notification delivery, CORS, lifecycle, unfinished uploads and part listing) |
+| In-crate simulator (`client-simulator`) | Behavior against a B2-shaped server | Behavior it does not model (cryptographic encryption, replication, notification delivery, CORS, lifecycle, unfinished uploads and part listing) |
 | Live B2 | Real behavior on that date and account | Other accounts, regions or later B2 releases |
 
 A check that did not run is **NOT RUN**, never PASS. Say in the PR which surfaces you used. Compile-fail

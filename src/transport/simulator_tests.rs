@@ -2120,3 +2120,369 @@ async fn simulator_delete_allows_expired_compliance_without_bypass() {
     .await;
     assert_eq!(deleted.status(), 200);
 }
+#[tokio::test]
+async fn simulator_upload_applies_explicit_retention_and_hold() {
+    let sim = Simulator::new();
+    let locked = sim.seed("upload-lock");
+    let unlocked = sim.seed("upload-unlocked");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(locked.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let headers = [
+        ("x-bz-file-retention-mode", "governance"),
+        (
+            "x-bz-file-retention-retain-until-timestamp",
+            "4102444800000",
+        ),
+        ("x-bz-file-legal-hold", "on"),
+    ];
+    let denied = upload_with(&sim, &unlocked, "no-lock", b"x", &hex_sha1(b"x"), &headers).await;
+    assert_eq!(denied.status(), 400);
+    let uploaded = upload_with(&sim, &locked, "locked", b"x", &hex_sha1(b"x"), &headers).await;
+    assert_eq!(uploaded.status(), 200);
+    let value = json_of(&uploaded);
+    assert_eq!(value["fileRetention"]["value"]["mode"], "governance");
+    assert_eq!(
+        value["fileRetention"]["value"]["retainUntilTimestamp"],
+        4102444800000_i64
+    );
+    assert_eq!(value["legalHold"]["value"], "on");
+    let id = value["fileId"].as_str().unwrap();
+    let denied = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId":id,"fileName":"locked","bypassGovernance":true}),
+    )
+    .await;
+    assert_ne!(denied.status(), 200);
+    let partial = upload_with(
+        &sim,
+        &locked,
+        "invalid",
+        b"x",
+        &hex_sha1(b"x"),
+        &[("x-bz-file-retention-mode", "governance")],
+    )
+    .await;
+    assert_eq!(partial.status(), 400);
+}
+
+#[tokio::test]
+async fn simulator_multipart_preserves_start_retention_and_hold() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("multipart-lock");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let started=api(&sim,"b2_start_large_file",json!({"bucketId":bucket,"fileName":"locked","contentType":"text/plain","fileRetention":{"mode":"governance","retainUntilTimestamp":4102444800000_i64},"legalHold":"on"})).await;
+    assert_eq!(started.status(), 200);
+    let start = json_of(&started);
+    assert_eq!(start["fileRetention"]["value"]["mode"], "governance");
+    assert_eq!(start["legalHold"]["value"], "on");
+    let id = start["fileId"].as_str().unwrap();
+    let first = vec![b'a'; MIN_PART];
+    assert_eq!(put_part(&sim, id, "1", &first).await.status(), 200);
+    assert_eq!(put_part(&sim, id, "2", b"tail").await.status(), 200);
+    let done = api(
+        &sim,
+        "b2_finish_large_file",
+        json!({"fileId":id,"partSha1Array":[hex_sha1(&first),hex_sha1(b"tail")]}),
+    )
+    .await;
+    assert_eq!(done.status(), 200);
+    let done = json_of(&done);
+    assert_eq!(done["fileRetention"]["value"]["mode"], "governance");
+    assert_eq!(done["legalHold"]["value"], "on");
+    let denied = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId":id,"fileName":"locked","bypassGovernance":true}),
+    )
+    .await;
+    assert_ne!(denied.status(), 200);
+}
+
+#[tokio::test]
+async fn simulator_multipart_and_copy_reject_non_string_legal_hold() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("invalid-hold-types");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let start = api(
+        &sim,
+        "b2_start_large_file",
+        json!({"bucketId":bucket,"fileName":"invalid","contentType":"text/plain","legalHold":true}),
+    )
+    .await;
+    assert_eq!(start.status(), 400);
+    assert!(sim.lock().large.is_empty());
+    let source = json_of(&upload(&sim, &bucket, "source", b"data").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let copy=api(&sim,"b2_copy_file",json!({"sourceFileId":source,"destinationBucketId":bucket,"fileName":"invalid-copy","legalHold":true})).await;
+    assert_eq!(copy.status(), 400);
+    assert_eq!(sim.lock().files.get(bucket.as_str()).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn simulator_copy_applies_explicit_retention_and_legal_hold() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("copy-lock");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let source = json_of(&upload(&sim, &bucket, "source", b"data").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let copy=api(&sim,"b2_copy_file",json!({"sourceFileId":source,"destinationBucketId":bucket,"fileName":"copy","fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444800000_i64},"legalHold":"on"})).await;
+    assert_eq!(copy.status(), 200);
+    let value = json_of(&copy);
+    assert_eq!(value["fileRetention"]["value"]["mode"], "compliance");
+    assert_eq!(value["legalHold"]["value"], "on");
+    let id = value["fileId"].as_str().unwrap();
+    let denied = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId":id,"fileName":"copy","bypassGovernance":true}),
+    )
+    .await;
+    assert_eq!(denied.status(), 400);
+    assert_eq!(json_of(&denied)["message"], "legal hold prevents deletion");
+}
+
+#[tokio::test]
+async fn simulator_default_retention_applies_to_new_uploads_and_can_be_overridden() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("default-retention");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        let lock = st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap();
+        lock["isFileLockEnabled"] = json!(true);
+        lock["defaultRetention"] =
+            json!({"mode":"governance","period":{"unit":"days","duration":1}});
+    }
+    let uploaded = upload(&sim, &bucket, "default", b"data").await;
+    assert_eq!(uploaded.status(), 200);
+    let value = json_of(&uploaded);
+    assert_eq!(value["fileRetention"]["value"]["mode"], "governance");
+    let time = value["uploadTimestamp"].as_i64().unwrap();
+    assert_eq!(
+        value["fileRetention"]["value"]["retainUntilTimestamp"],
+        time + 86_400_000
+    );
+    let id = value["fileId"].as_str().unwrap();
+    let denied = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId":id,"fileName":"default"}),
+    )
+    .await;
+    assert_eq!(denied.status(), 401);
+    let explicit = [
+        ("x-bz-file-retention-mode", "compliance"),
+        (
+            "x-bz-file-retention-retain-until-timestamp",
+            "4102444800000",
+        ),
+    ];
+    let uploaded = upload_with(
+        &sim,
+        &bucket,
+        "override",
+        b"data",
+        &hex_sha1(b"data"),
+        &explicit,
+    )
+    .await;
+    assert_eq!(uploaded.status(), 200);
+    assert_eq!(
+        json_of(&uploaded)["fileRetention"]["value"]["mode"],
+        "compliance"
+    );
+    let copy = api(
+        &sim,
+        "b2_copy_file",
+        json!({"sourceFileId":id,"destinationBucketId":bucket,"fileName":"copied"}),
+    )
+    .await;
+    assert_eq!(copy.status(), 200);
+    let copy = json_of(&copy);
+    assert_eq!(copy["fileRetention"]["value"]["mode"], "governance");
+    assert_eq!(
+        copy["fileRetention"]["value"]["retainUntilTimestamp"],
+        copy["uploadTimestamp"].as_i64().unwrap() + 86_400_000
+    );
+}
+
+#[tokio::test]
+async fn simulator_default_retention_is_preserved_through_multipart_finish() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("multipart-default");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        let lock = st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap();
+        lock["isFileLockEnabled"] = json!(true);
+        lock["defaultRetention"] =
+            json!({"mode":"compliance","period":{"unit":"years","duration":1}});
+    }
+    let start = api(
+        &sim,
+        "b2_start_large_file",
+        json!({"bucketId":bucket,"fileName":"large","contentType":"text/plain"}),
+    )
+    .await;
+    assert_eq!(start.status(), 200);
+    let start = json_of(&start);
+    assert_eq!(start["fileRetention"]["value"]["mode"], "compliance");
+    assert_eq!(
+        start["fileRetention"]["value"]["retainUntilTimestamp"],
+        start["uploadTimestamp"].as_i64().unwrap() + 365 * 86_400_000_i64
+    );
+    let id = start["fileId"].as_str().unwrap();
+    let first = vec![b'a'; MIN_PART];
+    assert_eq!(put_part(&sim, id, "1", &first).await.status(), 200);
+    assert_eq!(put_part(&sim, id, "2", b"tail").await.status(), 200);
+    let finish = api(
+        &sim,
+        "b2_finish_large_file",
+        json!({"fileId":id,"partSha1Array":[hex_sha1(&first),hex_sha1(b"tail")]}),
+    )
+    .await;
+    assert_eq!(finish.status(), 200);
+    assert_eq!(json_of(&finish)["fileRetention"], start["fileRetention"]);
+    assert_eq!(
+        json_of(&finish)["uploadTimestamp"],
+        start["uploadTimestamp"]
+    );
+}
+
+#[tokio::test]
+async fn simulator_default_retention_uses_custom_upload_timestamp() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("custom-timestamp");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        let lock = st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap();
+        lock["isFileLockEnabled"] = json!(true);
+        lock["defaultRetention"] =
+            json!({"mode":"governance","period":{"unit":"days","duration":7}});
+    }
+    let uploaded = upload_with(
+        &sim,
+        &bucket,
+        "single",
+        b"data",
+        &hex_sha1(b"data"),
+        &[("x-bz-custom-upload-timestamp", "1700000000000")],
+    )
+    .await;
+    assert_eq!(uploaded.status(), 200);
+    let value = json_of(&uploaded);
+    assert_eq!(value["uploadTimestamp"], 1_700_000_000_000_i64);
+    assert_eq!(
+        value["fileRetention"]["value"]["retainUntilTimestamp"],
+        1_700_000_000_000_i64 + 7 * 86_400_000_i64
+    );
+    let started=api(&sim,"b2_start_large_file",json!({"bucketId":bucket,"fileName":"large","contentType":"text/plain","customUploadTimestamp":"1700000000000"})).await;
+    assert_eq!(started.status(), 200);
+    let value = json_of(&started);
+    assert_eq!(value["uploadTimestamp"], 1_700_000_000_000_i64);
+    assert_eq!(
+        value["fileRetention"]["value"]["retainUntilTimestamp"],
+        1_700_000_000_000_i64 + 7 * 86_400_000_i64
+    );
+    let future = upload_with(
+        &sim,
+        &bucket,
+        "invalid",
+        b"data",
+        &hex_sha1(b"data"),
+        &[("x-bz-custom-upload-timestamp", "4102444800000")],
+    )
+    .await;
+    assert_eq!(future.status(), 400);
+}
+
+#[tokio::test]
+async fn simulator_upload_rejects_non_ascii_lock_header() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("invalid-header");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let response = upload_with(
+        &sim,
+        &bucket,
+        "invalid",
+        b"data",
+        &hex_sha1(b"data"),
+        &[("x-bz-file-legal-hold", "é")],
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert!(!sim.lock().files.contains_key(bucket.as_str()));
+}

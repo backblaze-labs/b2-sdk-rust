@@ -1287,7 +1287,6 @@ impl HttpTransport for CaptureLargeStart {
 #[tokio::test]
 async fn large_start_preserves_json_name_and_metadata_without_percent_encoding() {
     let sim = b2_sdk::transport::Simulator::new();
-    let bucket = sim.seed("json-encoding-test");
     let mock = Arc::new(CaptureLargeStart {
         transport: SmallPartSimulator(sim),
         starts: Mutex::new(Vec::new()),
@@ -1302,6 +1301,19 @@ async fn large_start_preserves_json_name_and_metadata_without_percent_encoding()
     )
     .await
     .unwrap();
+    let bucket = client
+        .buckets()
+        .create(
+            "json-encoding-test",
+            b2_sdk::buckets::BucketCreate {
+                file_lock_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .bucket
+        .bucket_id;
     let name = "dir/a % 雪";
     let result = client
         .files()
@@ -1320,6 +1332,15 @@ async fn large_start_preserves_json_name_and_metadata_without_percent_encoding()
         .await
         .unwrap();
     assert_eq!(result.file_name, name);
+    assert!(
+        matches!(result.retention_state().unwrap(), Some(b2_sdk::files::retention::FileRetentionState::Set(value)) if value.mode == b2_sdk::types::RetentionMode::Governance)
+    );
+    assert_eq!(
+        result.legal_hold_state().unwrap(),
+        Some(b2_sdk::files::legal_hold::LegalHoldState::Known(
+            b2_sdk::types::LegalHold::On
+        ))
+    );
     let starts = mock.starts.lock().unwrap();
     assert_eq!(starts[0]["fileName"], name);
     assert_eq!(starts[0]["fileInfo"]["label / 雪"], "a % b");

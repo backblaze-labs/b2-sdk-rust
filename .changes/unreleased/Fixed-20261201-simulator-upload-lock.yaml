@@ -1,0 +1,3 @@
+kind: Fixed
+body: Preserve explicit and default Object Lock settings across simulator uploads and copies.
+time: 2026-12-01T00:00:00Z
