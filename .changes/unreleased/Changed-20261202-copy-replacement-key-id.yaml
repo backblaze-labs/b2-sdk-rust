@@ -1,0 +1,5 @@
+kind: Changed
+body: >-
+  **Breaking:** Server-side copy rejects an explicit SSE-C replacement key ID that conflicts
+  with the destination configuration. Set the matching ID on the destination key or remove the
+  replacement metadata entry. This avoids silently removing the caller's label or retaining a stale ID.

@@ -285,7 +285,7 @@ async fn chunk_zero_retry_uses_pinned_id() {
 }
 
 #[tokio::test]
-async fn parallel_sha1_mismatch_is_reported_after_emitting_bytes() {
+async fn parallel_sha1_mismatch_withholds_final_chunk() {
     let (client, mock) = setup().await;
     *mock.checksum.lock().unwrap() = Some("0000000000000000000000000000000000000000");
     let target = ParallelDownloadTarget::Name {
@@ -294,18 +294,43 @@ async fn parallel_sha1_mismatch_is_reported_after_emitting_bytes() {
     };
     let mut reader = client
         .files()
-        .parallel_download(target, ParallelDownloadOptions::default().chunk_size(10))
+        .parallel_download(target, ParallelDownloadOptions::default().chunk_size(3))
         .await
         .unwrap();
-    assert_eq!(
-        reader.next().await.unwrap().unwrap(),
-        Bytes::from_static(b"abcde")
-    );
+    assert_eq!(reader.metadata().content_length, 5);
+    assert_eq!(reader.next().await.unwrap().unwrap(), b"abc"[..]);
+    assert_eq!(reader.verification(), Verification::Pending);
     assert_eq!(
         reader.next().await.unwrap().unwrap_err().kind(),
         b2_sdk::ErrorKind::ChecksumMismatch
     );
     assert_eq!(reader.verification(), Verification::Failed);
+    assert!(reader.next().await.is_none());
+}
+
+#[tokio::test]
+async fn parallel_sha1_resolves_at_advertised_length() {
+    for (checksum, expected) in [
+        (None, Verification::Verified),
+        (Some("none"), Verification::Unavailable),
+    ] {
+        let (client, mock) = setup().await;
+        *mock.checksum.lock().unwrap() = checksum;
+        let mut reader = client
+            .files()
+            .parallel_download(
+                ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
+                ParallelDownloadOptions::default().chunk_size(2),
+            )
+            .await
+            .unwrap();
+        let mut data = Vec::new();
+        while (data.len() as u64) < reader.metadata().content_length {
+            data.extend_from_slice(&reader.next().await.unwrap().unwrap());
+        }
+        assert_eq!(data, b"abcde");
+        assert_eq!(reader.verification(), expected);
+    }
 }
 
 #[tokio::test]
@@ -820,8 +845,8 @@ async fn empty_object_verifies_available_checksum() {
             .parallel_download(target, ParallelDownloadOptions::default())
             .await
             .unwrap();
-        assert!(reader.next().await.is_none());
         assert_eq!(reader.verification(), Verification::Verified);
+        assert!(reader.next().await.is_none());
     }
 }
 
@@ -831,19 +856,22 @@ async fn empty_object_rejects_incorrect_checksum() {
     *mock.empty.lock().unwrap() = true;
     *mock.empty_200.lock().unwrap() = true;
     *mock.checksum.lock().unwrap() = Some("03de6c570bfe24bfc328ccd7ca46b76eadaf4334");
-    let mut reader = client
-        .files()
-        .parallel_download(
-            ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
-            ParallelDownloadOptions::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        reader.next().await.unwrap().unwrap_err().kind(),
-        b2_sdk::ErrorKind::ChecksumMismatch
-    );
-    assert_eq!(reader.verification(), Verification::Failed);
+    for target in [
+        ParallelDownloadTarget::Name {
+            bucket: BucketName::new("bucket").unwrap(),
+            name: "name".into(),
+        },
+        ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
+    ] {
+        let result = client
+            .files()
+            .parallel_download(target, ParallelDownloadOptions::default())
+            .await;
+        let Err(error) = result else {
+            panic!("empty checksum mismatch must fail during setup")
+        };
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -879,4 +907,45 @@ async fn parallel_retry_progress_does_not_double_count() {
             .count(),
         2
     );
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn simulator_parallel_download_verifies_at_advertised_length() {
+    let simulator = b2_sdk::transport::Simulator::new();
+    let bucket = simulator.seed("parallel-verification");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(simulator))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let file = client
+        .files()
+        .upload(
+            &bucket,
+            "payload",
+            Bytes::from_static(b"abc"),
+            b2_sdk::UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let mut stream = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Id(file.file_id.clone()),
+            ParallelDownloadOptions::default().chunk_size(2),
+        )
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    while (bytes.len() as u64) < stream.metadata().content_length {
+        bytes.extend_from_slice(&stream.next().await.unwrap().unwrap());
+    }
+    assert_eq!(bytes, b"abc");
+    assert_eq!(stream.verification(), Verification::Verified);
 }

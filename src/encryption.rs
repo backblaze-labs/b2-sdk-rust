@@ -1,7 +1,8 @@
 //! Customer-managed encryption keys used on individual B2 requests.
 //!
 //! A customer key is never stored by B2; losing it makes encrypted data unrecoverable. The key and
-//! its MD5 fingerprint are secret, and the value is zeroized when the last key handle is dropped.
+//! its MD5 fingerprint are secret. The key storage owned by the handles is zeroized when the
+//! last handle is dropped. Encoded wire copies held by HTTP and JSON buffers are not zeroized.
 use crate::error::Error;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use md5::{Digest, Md5};
