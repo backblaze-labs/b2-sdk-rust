@@ -543,6 +543,8 @@ mod layout_tests {
         assert!(valid(5_000_000, 9_999_999));
         assert!(valid(5_000_000, 5_004_999_999));
         assert!(!valid(5_000_000, 5_005_000_000));
+        assert!(valid(i64::MAX as u64 - 4_999_999, i64::MAX as u64));
+        assert!(!valid(i64::MAX as u64 - 4_999_998, i64::MAX as u64 + 1));
     }
     #[test]
     fn compose_total_bound_checked_overflow() {

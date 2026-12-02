@@ -1077,7 +1077,10 @@ async fn compose_bounds_stalled_cleanup() {
         .await
         .unwrap();
     tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    tokio::time::advance(std::time::Duration::from_secs(29)).await;
+    tokio::task::yield_now().await;
+    assert!(!job.is_finished(), "cleanup timed out before 30 seconds");
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
     let error = job.await.unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::StreamIo);
     assert!(error.to_string().contains("cleanup failed or timed out"));
@@ -1099,12 +1102,14 @@ async fn compose_overlapping_copy_ranges_repeat_source_bytes() {
     )
     .await
     .unwrap();
+    let mut source_bytes = vec![7; 10_000_000];
+    source_bytes[5_000_000..].fill(8);
     let source = client
         .files()
         .upload(
             &bucket,
             "src",
-            bytes::Bytes::from(vec![7; 10_000_000]),
+            bytes::Bytes::from(source_bytes),
             b2_sdk::UploadOptions::default(),
         )
         .await
@@ -1131,7 +1136,11 @@ async fn compose_overlapping_copy_ranges_repeat_source_bytes() {
     while let Some(chunk) = stream.next().await {
         data.extend_from_slice(&chunk.unwrap());
     }
-    assert_eq!(data, vec![7; 10_000_000]);
+    assert_eq!(data.len(), 10_000_000);
+    assert!(
+        data.iter().all(|byte| *byte == 8),
+        "copy output must contain only the selected second half"
+    );
 }
 
 #[tokio::test]
@@ -1167,4 +1176,166 @@ async fn copied_range_size_boundaries_are_rejected_before_start() {
         assert!(error.to_string().contains("part 1"));
     }
     assert_eq!(sim.calls().get("b2_start_large_file"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn compose_upload_retry_attempts_are_capped_at_five() {
+    use b2_sdk::transport::ScriptedFailure;
+    let failures = (1..=20)
+        .map(|n| ScriptedFailure::new("b2_upload_part", n, 429, "too_many_requests", "retry"))
+        .collect();
+    let sim = Simulator::new().with_failures(failures);
+    let bucket = sim.seed("compose-attempt-cap");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let parts = vec![
+        ComposePart::upload(
+            Box::new(std::io::Cursor::new(vec![1; 5_000_000])),
+            5_000_000,
+        ),
+        ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
+    ];
+    assert!(
+        client
+            .files()
+            .compose(&bucket, "out", parts, ComposeOptions::default())
+            .await
+            .is_err()
+    );
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&5));
+    assert_eq!(sim.calls().get("b2_get_upload_part_url"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+}
+
+#[tokio::test]
+async fn compose_oversized_source_fails_and_cancels() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("compose-oversize-source");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let parts = vec![
+        ComposePart::upload(
+            Box::new(std::io::Cursor::new(vec![1; 5_000_001])),
+            5_000_000,
+        ),
+        ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
+    ];
+    let error = client
+        .files()
+        .compose(&bucket, "out", parts, ComposeOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::StreamIo);
+    assert!(error.to_string().contains("exceeds declared length"));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+}
+
+#[derive(Debug)]
+struct IncorrectPartResponse {
+    sim: Simulator,
+    field: &'static str,
+    value: serde_json::Value,
+}
+impl b2_sdk::transport::HttpTransport for IncorrectPartResponse {
+    fn execute(
+        &self,
+        request: http::Request<bytes::Bytes>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<bytes::Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        b2_sdk::transport::HttpTransport::execute(&self.sim, request)
+    }
+    fn execute_upload(
+        &self,
+        request: http::Request<b2_sdk::transport::RequestBody>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<bytes::Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        let part = request.uri().path().contains("/upload/part/");
+        Box::pin(async move {
+            let mut response =
+                b2_sdk::transport::HttpTransport::execute_upload(&self.sim, request).await?;
+            if part && response.status().is_success() {
+                let mut body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+                body[self.field] = self.value.clone();
+                *response.body_mut() = bytes::Bytes::from(body.to_string());
+            }
+            Ok(response)
+        })
+    }
+}
+#[tokio::test]
+async fn compose_rejects_each_inconsistent_upload_part_response_field() {
+    for (field, value) in [
+        ("fileId", serde_json::json!("wrong")),
+        ("partNumber", serde_json::json!(2)),
+        ("contentLength", serde_json::json!(4999999)),
+        (
+            "contentSha1",
+            serde_json::json!("0000000000000000000000000000000000000000"),
+        ),
+    ] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("compose-response-fields");
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .transport(Arc::new(IncorrectPartResponse {
+                    sim: sim.clone(),
+                    field,
+                    value,
+                }))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let parts = vec![
+            ComposePart::upload(
+                Box::new(std::io::Cursor::new(vec![1; 5_000_000])),
+                5_000_000,
+            ),
+            ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
+        ];
+        let error = client
+            .files()
+            .compose(&bucket, "out", parts, ComposeOptions::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Serialization, "field {field}");
+        assert!(
+            error.to_string().contains("inconsistent upload part"),
+            "field {field}"
+        );
+        assert_eq!(
+            sim.calls().get("b2_cancel_large_file"),
+            Some(&1),
+            "field {field}"
+        );
+        assert_eq!(
+            sim.calls().get("b2_finish_large_file"),
+            None,
+            "field {field}"
+        );
+    }
 }
