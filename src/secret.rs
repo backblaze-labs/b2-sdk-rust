@@ -43,7 +43,9 @@ impl<T> From<T> for Secret<T> {
 
 /// Preserve endpoint diagnostics while hiding bearer credentials in signed URL queries.
 pub(crate) fn redact_url(value: &str) -> std::borrow::Cow<'_, str> {
-    let authority_start = value.find("://").map_or(0, |index| index + 3);
+    let authority_start = value
+        .find("://")
+        .map_or(usize::from(value.starts_with("//")) * 2, |index| index + 3);
     let authority_end = value[authority_start..]
         .find(['/', '?', '#'])
         .map_or(value.len(), |index| authority_start + index);

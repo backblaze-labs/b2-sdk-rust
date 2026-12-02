@@ -166,6 +166,9 @@ async fn ordinary_connection_failure_preserves_url() {
 fn diagnostics_hide_only_credential_components() {
     for url in [
         "https://key:pa ss@api.backblazeb2.com/path",
+        "//key:pa ss@api.backblazeb2.com/path",
+        "https://api.backblazeb2.com/?X-Amz-Security-Token=pa%20ss",
+        "https://api.backblazeb2.com/?Signature=pa%20ss",
         "https://api.backblazeb2.com/?X-Amz-Signature=pa%20ss&part=1",
     ] {
         let value: UploadUrlResponse = serde_json::from_value(serde_json::json!({
