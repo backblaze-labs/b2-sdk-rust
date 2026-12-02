@@ -15,7 +15,7 @@
 //! an error; and `b2_authorize_account` is never itself re-logged-in.
 
 use crate::auth::store::StoredSession;
-use crate::auth::{AuthSession, InMemoryStore, SessionStore};
+use crate::auth::{AuthSession, InMemoryStore, SessionStore, SessionStoreError};
 use crate::error::Error;
 use crate::retry::{self, CallClass, RetryPolicy, Sleeper, TokioSleeper};
 use crate::secret::Secret;
@@ -28,13 +28,56 @@ use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 #[cfg(feature = "reqwest-backend")]
 use crate::transport::ReqwestTransport;
 
 /// The default authorize endpoint base.
 const DEFAULT_API_BASE: &str = "https://api.backblazeb2.com";
+
+/// The persistence step that failed during a successful refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PersistenceOperation {
+    /// Clearing the stale cached session failed.
+    Clear,
+    /// Saving the refreshed session failed.
+    Save,
+}
+
+/// A non-fatal persistence failure recorded during refresh.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct PersistenceWarning {
+    /// The persistence operation that failed.
+    pub operation: PersistenceOperation,
+    /// The classified error; its source retains the store's error when available.
+    pub error: Error,
+}
+
+/// Warnings drained from a client and the count discarded after the queue reached its limit.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct PersistenceWarnings {
+    /// The earliest 64 warnings since the last drain, in recorded order.
+    pub warnings: Vec<PersistenceWarning>,
+    /// Additional warnings omitted after the limit, counted with saturation.
+    pub dropped: u64,
+}
+
+fn record_persistence_warning(
+    queue: &Mutex<PersistenceWarnings>,
+    operation: PersistenceOperation,
+    error: Error,
+) {
+    let mut state = queue.lock().unwrap_or_else(|e| e.into_inner());
+    if state.warnings.len() < 64 {
+        state.warnings.push(PersistenceWarning { operation, error });
+    } else {
+        state.dropped = state.dropped.saturating_add(1);
+    }
+}
 
 /// Options for [`Client::new`]: a custom transport, an API-base override, a `User-Agent` suffix, a
 /// session store, and the `danger_`-prefixed host-allowlist override for the local simulator (R8).
@@ -122,6 +165,7 @@ struct ClientInner {
     user_agent: String,
     host_policy: HostPolicy,
     store: Arc<dyn SessionStore>,
+    persistence_warnings: Arc<Mutex<PersistenceWarnings>>,
     session: RwLock<SessionState>,
     /// Serializes refreshes so concurrent 401s coalesce onto one `b2_authorize_account` (R4).
     refresh_lock: tokio::sync::Mutex<()>,
@@ -131,6 +175,10 @@ struct ClientInner {
     sleeper: Arc<dyn Sleeper>,
     /// Seeds each operation's own jitter stream, so concurrent retries never share state (R10).
     seed: AtomicU64,
+    #[cfg(feature = "unstable-data-plane")]
+    upload_urls: std::sync::Mutex<
+        std::collections::HashMap<String, crate::types::upload::UploadUrlResponse>,
+    >,
 }
 
 impl ClientInner {
@@ -141,14 +189,21 @@ impl ClientInner {
 }
 
 /// An async B2 client. Cheap to clone; clones share one authorized session.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
 }
 
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client").finish_non_exhaustive()
+    }
+}
+
 impl Client {
     /// Constructs a client for `key_id` / `key`, authorizing immediately unless a valid cached
-    /// session is found in the store (R1, R8).
+    /// session is found in the store (R1, R8). This requires a Tokio runtime; session-store
+    /// operations run on its blocking pool.
     pub async fn new(
         key_id: impl Into<String>,
         key: impl Into<String>,
@@ -176,9 +231,18 @@ impl Client {
 
         // R8: reuse a cached session only for the same key with URLs that still pass validation;
         // anything else (absent, corrupt, key-mismatched, bad host) falls back to a fresh authorize.
-        let cached = store
-            .load(credentials.key_id.as_str())
-            .and_then(|stored| session_from_stored(stored, host_policy).ok());
+        let key_id = credentials.key_id.as_str().to_owned();
+        let read_store = store.clone();
+        let cached = match tokio::task::spawn_blocking(move || read_store.load(&key_id))
+            .await
+            .map_err(|_| Error::new(crate::ErrorKind::SessionStore, "session store task failed"))?
+        {
+            Ok(value) => value
+                .filter(|stored| stored.application_key_id == credentials.key_id.as_str())
+                .and_then(|stored| session_from_stored(stored, host_policy).ok()),
+            Err(SessionStoreError::Invalid(_)) => None,
+            Err(error) => return Err(store_error(error)),
+        };
         let session = match cached {
             Some(session) => session,
             None => {
@@ -190,7 +254,7 @@ impl Client {
                     host_policy,
                 )
                 .await?;
-                store.save(&to_stored(&credentials.key_id, &session));
+                save_store(store.clone(), to_stored(&credentials.key_id, &session)).await?;
                 session
             }
         };
@@ -203,6 +267,7 @@ impl Client {
                 user_agent,
                 host_policy,
                 store,
+                persistence_warnings: Arc::new(Mutex::new(PersistenceWarnings::default())),
                 session: RwLock::new(SessionState {
                     session: Arc::new(session),
                     generation: 0,
@@ -211,8 +276,37 @@ impl Client {
                 policy: RetryPolicy::default(),
                 sleeper: Arc::new(TokioSleeper),
                 seed: AtomicU64::new(0),
+                #[cfg(feature = "unstable-data-plane")]
+                upload_urls: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
         })
+    }
+
+    /// Atomically drain non-fatal session-store failures from refreshes shared by all clones.
+    ///
+    /// A successful operation can still leave a stale on-disk cache after clear or save fails.
+    /// Poll this method to observe such failures; the first 64 are retained and `dropped` counts
+    /// additional failures. A cancelled operation's blocking store task may report its failure
+    /// after that operation is dropped, so poll again after the task finishes. Errors supplied by
+    /// a custom store may contain sensitive information. Errors during initial client construction
+    /// remain fatal and are returned directly.
+    ///
+    /// ```no_run
+    /// # fn inspect(client: &b2_sdk::Client) {
+    /// let report = client.take_persistence_warnings();
+    /// for warning in report.warnings {
+    ///     eprintln!("cache step {:?}: {:?}", warning.operation, warning.error.kind());
+    /// }
+    /// if report.dropped != 0 { eprintln!("additional cache failures: {}", report.dropped); }
+    /// # }
+    /// ```
+    pub fn take_persistence_warnings(&self) -> PersistenceWarnings {
+        let mut state = self
+            .inner
+            .persistence_warnings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *state)
     }
 
     /// The authorized account ID.
@@ -247,6 +341,25 @@ impl Client {
             .to_owned()
     }
 
+    /// Return a trusted named bucket identity from the current authorization session.
+    ///
+    /// Returns `None` when the ID is absent, its name is unavailable, or the key is unrestricted.
+    /// This performs no request. Custom transports and session stores are trusted inputs.
+    #[cfg(feature = "unstable-data-plane")]
+    pub fn allowed_bucket_ref(
+        &self,
+        id: &crate::types::BucketId,
+    ) -> Option<crate::types::bucket::BucketRef> {
+        let session = self.inner.current().0;
+        let entry = session
+            .allowed
+            .buckets
+            .as_ref()?
+            .iter()
+            .find(|entry| &entry.id == id)?;
+        crate::types::bucket::BucketRef::from_trusted(entry.id.clone(), entry.name.as_deref()?)
+    }
+
     /// Access application-key operations.
     #[cfg(feature = "unstable-data-plane")]
     pub fn keys(&self) -> crate::keys::KeysClient {
@@ -258,25 +371,134 @@ impl Client {
         self.inner.current().0.allowed.clone()
     }
 
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn recommended_part_size(&self) -> u64 {
+        let size = self.inner.current().0.recommended_part_size;
+        if size == 0 {
+            100_000_000
+        } else {
+            size.clamp(5_000_000, 5_000_000_000)
+        }
+    }
+
+    /// Validate an adopted upload endpoint before building a request carrying its token.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn validate_upload_url(&self, url: &str) -> Result<(), Error> {
+        host::validate(url, self.inner.host_policy)
+            .map(|_| ())
+            .map_err(|_| Error::invalid_url_host("invalid upload host"))
+    }
+
+    /// Take an idle upload endpoint exclusively; a dropped request cannot return it.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn take_upload_url(
+        &self,
+        bucket: &crate::types::BucketId,
+    ) -> Option<crate::types::upload::UploadUrlResponse> {
+        self.inner
+            .upload_urls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(bucket.as_str())
+    }
+
+    /// Cache only a successful endpoint, with a bounded number of buckets.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn return_upload_url(
+        &self,
+        bucket: &crate::types::BucketId,
+        endpoint: crate::types::upload::UploadUrlResponse,
+    ) {
+        let mut pool = self
+            .inner
+            .upload_urls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if pool.len() < 64 || pool.contains_key(bucket.as_str()) {
+            pool.insert(bucket.as_str().to_owned(), endpoint);
+        }
+    }
+
+    /// Borrow the per-client retry configuration for a streaming upload.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn upload_retry_settings(&self) -> (&RetryPolicy, &dyn Sleeper, u64) {
+        (
+            &self.inner.policy,
+            self.inner.sleeper.as_ref(),
+            self.inner.next_seed(),
+        )
+    }
+
+    /// Classify an upload API response without exposing account, upload, or SSE-C secrets.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn upload_response_error(
+        &self,
+        response: &Response<Bytes>,
+        additional: &[&str],
+        headers: Option<&http::HeaderMap>,
+        is_data_request: bool,
+    ) -> Error {
+        let session = self.inner.current().0;
+        let mut secrets = vec![session.token()];
+        secrets.extend_from_slice(additional);
+        Error::from_upload_response(response, &secrets, headers, is_data_request)
+    }
+
+    /// Sanitize errors from account-authenticated upload operations without losing safe B2 codes.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn upload_operation_error(
+        &self,
+        error: Error,
+        headers: Option<&http::HeaderMap>,
+    ) -> Error {
+        let session = self.inner.current().0;
+        error.sanitize_upload_operation(&[session.token()], headers)
+    }
+
+    /// Send one validated streaming upload request without using account-token refresh.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) async fn execute_upload(
+        &self,
+        mut request: Request<crate::transport::RequestBody>,
+    ) -> Result<Response<Bytes>, Error> {
+        let user_agent = http::HeaderValue::from_str(&self.inner.user_agent)
+            .map_err(|_| Error::invalid_config("invalid user agent"))?;
+        request.headers_mut().insert(header::USER_AGENT, user_agent);
+        self.inner
+            .transport
+            .execute_upload(request)
+            .await
+            .map_err(|error| {
+                if error.is_upload_unsupported() {
+                    Error::invalid_config("transport does not support streaming uploads")
+                } else {
+                    Error::from(error).without_upload_transport_details()
+                }
+            })
+    }
+
     /// Send a streaming download request through the shared authorization-refresh gate.
     #[cfg(feature = "unstable-data-plane")]
     pub(crate) async fn download_response(
         &self,
+        method: Method,
         path: &str,
         range: Option<&str>,
+        extra_headers: Option<&http::HeaderMap>,
     ) -> Result<Response<crate::transport::ResponseBody>, Error> {
         use futures_util::StreamExt;
         let mut refreshed = false;
         loop {
             let (session, generation) = self.inner.current();
             let url = format!("{}{}", session.download_url.trim_end_matches('/'), path);
-            host::validate(&url, self.inner.host_policy)?;
+            host::validate(&url, self.inner.host_policy)
+                .map_err(|_| Error::invalid_url_host("invalid download host"))?;
             let mut token = HeaderValue::from_str(session.token()).map_err(|_| {
                 Error::invalid_config("authorization token is not a valid header value")
             })?;
             token.set_sensitive(true);
             let mut builder = Request::builder()
-                .method(Method::GET)
+                .method(method.clone())
                 .uri(url)
                 .header(header::AUTHORIZATION, token)
                 .header(header::USER_AGENT, self.inner.user_agent.as_str())
@@ -284,17 +506,28 @@ impl Client {
             if let Some(range) = range {
                 builder = builder.header(header::RANGE, range);
             }
+            if let Some(headers) = extra_headers {
+                for (name, value) in headers {
+                    builder = builder.header(name, value.clone());
+                }
+            }
             let request = builder
                 .body(Bytes::new())
                 .map_err(|_| Error::invalid_config("building download request"))?;
-            let response = self.inner.transport.execute_stream(request).await?;
+            let response = self
+                .inner
+                .transport
+                .execute_stream(request)
+                .await
+                .map_err(|_| Error::transport("streaming download request failed"))?;
             if response.status() != StatusCode::UNAUTHORIZED {
                 return Ok(response);
             }
             let (parts, mut body) = response.into_parts();
             let mut data = bytes::BytesMut::new();
             while let Some(chunk) = body.next().await {
-                let chunk = chunk?;
+                let chunk = chunk
+                    .map_err(|_| Error::transport("download authorization response failed"))?;
                 if data.len().saturating_add(chunk.len()) > 65_536 {
                     return Err(Error::api_status(
                         401,
@@ -340,8 +573,22 @@ impl Client {
         path: &str,
         range: Option<&str>,
         budget: u32,
+        extra_headers: Option<&http::HeaderMap>,
     ) -> (Result<Response<crate::transport::ResponseBody>, Error>, u32) {
-        use futures_util::StreamExt;
+        self.download_with_method(Method::GET, path, range, budget, extra_headers)
+            .await
+    }
+
+    /// Execute a GET or HEAD using the transfer retry and authorization policy.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) async fn download_with_method(
+        &self,
+        method: Method,
+        path: &str,
+        range: Option<&str>,
+        budget: u32,
+        extra_headers: Option<&http::HeaderMap>,
+    ) -> (Result<Response<crate::transport::ResponseBody>, Error>, u32) {
         use std::sync::atomic::{AtomicU32, Ordering};
         let attempts = AtomicU32::new(0);
         let mut policy = self.inner.policy;
@@ -354,27 +601,45 @@ impl Client {
             self.inner.next_seed(),
             |_| async {
                 attempts.fetch_add(1, Ordering::SeqCst);
-                let response = self.download_response(path, range).await?;
+                let response = self
+                    .download_response(method.clone(), path, range, extra_headers)
+                    .await?;
                 if !is_retryable_status(response.status().as_u16()) {
                     return Ok(response);
                 }
-                let (parts, mut body) = response.into_parts();
-                let mut data = bytes::BytesMut::new();
-                while let Some(chunk) = body.next().await {
-                    let chunk = chunk?;
-                    if data.len().saturating_add(chunk.len()) > 65_536 {
-                        break;
-                    }
-                    data.extend_from_slice(&chunk);
-                }
-                Err(Error::from_api_response(&Response::from_parts(
-                    parts,
-                    data.freeze(),
-                )))
+                Err(self.download_error(response, path, extra_headers).await)
             },
         )
         .await;
         (result, attempts.load(Ordering::SeqCst))
+    }
+
+    /// Read a bounded error body and classify it without exposing request or SSE-C secrets.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) async fn download_error(
+        &self,
+        response: Response<crate::transport::ResponseBody>,
+        path: &str,
+        extra_headers: Option<&http::HeaderMap>,
+    ) -> Error {
+        use futures_util::StreamExt;
+        let (parts, mut body) = response.into_parts();
+        let mut data = bytes::BytesMut::new();
+        while let Some(chunk) = body.next().await {
+            let Ok(chunk) = chunk else {
+                return Error::transport("download error response failed");
+            };
+            if data.len().saturating_add(chunk.len()) > 65_536 {
+                break;
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Error::from_download_response(
+            &Response::from_parts(parts, data.freeze()),
+            path,
+            extra_headers,
+            extra_headers.is_none(),
+        )
     }
 
     /// Sends an authorized JSON `POST` to the B2 Native API `endpoint` (for example
@@ -393,12 +658,27 @@ impl Client {
         endpoint: &str,
         body: Bytes,
     ) -> Result<Response<Bytes>, Error> {
+        self.api_request_versioned(version, endpoint, body, Method::POST)
+            .await
+    }
+
+    async fn api_request_versioned(
+        &self,
+        version: u8,
+        endpoint: &str,
+        body: Bytes,
+        method: Method,
+    ) -> Result<Response<Bytes>, Error> {
         let mut refreshed = false;
         loop {
             let (session, generation) = self.inner.current();
-            let request =
-                self.inner
-                    .build_api_request(version, endpoint, &session, body.clone())?;
+            let request = self.inner.build_api_request(
+                version,
+                endpoint,
+                &session,
+                body.clone(),
+                method.clone(),
+            )?;
             let response = self.inner.transport.execute(request).await?;
 
             if response.status() == StatusCode::UNAUTHORIZED && should_reauth(&response) {
@@ -426,6 +706,29 @@ impl Client {
     /// classify; a transport/timeout failure or an exhausted retryable status returns `Err`.
     pub async fn send_api(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
         self.send_api_versioned(4, endpoint, body).await
+    }
+
+    /// Execute an authorized GET with the normal API retry and refresh policies.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) async fn get_api(&self, path: &str) -> Result<Response<Bytes>, Error> {
+        retry::run(
+            &self.inner.policy,
+            self.inner.sleeper.as_ref(),
+            CallClass::Api,
+            retry::Idempotency::Idempotent,
+            self.inner.next_seed(),
+            |_| async {
+                let response = self
+                    .api_request_versioned(4, path, Bytes::new(), Method::GET)
+                    .await?;
+                if is_retryable_status(response.status().as_u16()) {
+                    Err(Error::from_api_response(&response))
+                } else {
+                    Ok(response)
+                }
+            },
+        )
+        .await
     }
 
     pub(crate) async fn send_api_versioned(
@@ -485,8 +788,32 @@ impl ClientInner {
                 return Ok(());
             }
         }
-        // b2_authorize_account is never itself re-logged-in: a 401 here becomes Err below, not a
-        // recursive refresh (R4).
+        let store = self.store.clone();
+        let key_id = self.credentials.key_id.as_str().to_owned();
+        let warnings = self.persistence_warnings.clone();
+        let queue_for_join = warnings.clone();
+        if tokio::task::spawn_blocking(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.clear(&key_id)));
+            if let Err(error) = result
+                .map_err(|_| {
+                    Error::new(crate::ErrorKind::SessionStore, "session store task failed")
+                })
+                .and_then(|result| result.map_err(store_error))
+            {
+                record_persistence_warning(&warnings, PersistenceOperation::Clear, error);
+            }
+        })
+        .await
+        .is_err()
+        {
+            record_persistence_warning(
+                &queue_for_join,
+                PersistenceOperation::Clear,
+                Error::new(crate::ErrorKind::SessionStore, "session store task failed"),
+            );
+        }
+        // Availability wins: install the fresh session before attempting persistence.
         let session = do_authorize(
             &self.transport,
             &self.credentials,
@@ -495,12 +822,35 @@ impl ClientInner {
             self.host_policy,
         )
         .await?;
-        self.store
-            .save(&to_stored(&self.credentials.key_id, &session));
+        let snapshot = to_stored(&self.credentials.key_id, &session);
         {
             let mut state = self.session.write().unwrap_or_else(|e| e.into_inner());
             state.session = Arc::new(session);
             state.generation += 1;
+        }
+        let store = self.store.clone();
+        let warnings = self.persistence_warnings.clone();
+        let queue_for_join = warnings.clone();
+        if tokio::task::spawn_blocking(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.save(&snapshot)));
+            if let Err(error) = result
+                .map_err(|_| {
+                    Error::new(crate::ErrorKind::SessionStore, "session store task failed")
+                })
+                .and_then(|result| result.map_err(store_error))
+            {
+                record_persistence_warning(&warnings, PersistenceOperation::Save, error);
+            }
+        })
+        .await
+        .is_err()
+        {
+            record_persistence_warning(
+                &queue_for_join,
+                PersistenceOperation::Save,
+                Error::new(crate::ErrorKind::SessionStore, "session store task failed"),
+            );
         }
         Ok(())
     }
@@ -513,6 +863,7 @@ impl ClientInner {
         endpoint: &str,
         session: &AuthSession,
         body: Bytes,
+        method: Method,
     ) -> Result<Request<Bytes>, Error> {
         let url = format!(
             "{}/b2api/v{version}/{endpoint}",
@@ -523,7 +874,7 @@ impl ClientInner {
         })?;
         token.set_sensitive(true);
         Request::builder()
-            .method(Method::POST)
+            .method(method)
             .uri(url)
             .header(header::AUTHORIZATION, token)
             .header(header::USER_AGENT, self.user_agent.as_str())
@@ -583,6 +934,17 @@ async fn do_authorize(
     session_from_response(parsed, host_policy)
 }
 
+fn store_error(error: SessionStoreError) -> Error {
+    Error::new(crate::ErrorKind::SessionStore, "session persistence failed")
+        .with_source(Box::new(error))
+}
+async fn save_store(store: Arc<dyn SessionStore>, session: StoredSession) -> Result<(), Error> {
+    tokio::task::spawn_blocking(move || store.save(&session))
+        .await
+        .map_err(|_| Error::new(crate::ErrorKind::SessionStore, "session store task failed"))?
+        .map_err(store_error)
+}
+
 /// Builds and validates an [`AuthSession`] from a fresh authorize response.
 fn session_from_response(
     response: AuthorizeAccountResponse,
@@ -590,7 +952,10 @@ fn session_from_response(
 ) -> Result<AuthSession, Error> {
     let storage = response.api_info.storage_api;
     host::validate(&storage.api_url, host_policy)?;
-    host::validate(&storage.download_url, host_policy)?;
+    host::validate(&storage.download_url, host_policy)
+        .map_err(|_| Error::invalid_url_host("invalid download host"))?;
+    host::validate(&storage.s3_api_url, host_policy)
+        .map_err(|_| Error::invalid_url_host("invalid S3 host"))?;
     Ok(AuthSession::new(
         response.account_id,
         response.authorization_token,
@@ -609,8 +974,19 @@ fn session_from_stored(
     stored: StoredSession,
     host_policy: HostPolicy,
 ) -> Result<AuthSession, Error> {
+    if stored.application_key_id.is_empty()
+        || stored.authorization_token.is_empty()
+        || HeaderValue::from_str(&stored.authorization_token).is_err()
+        || stored.recommended_part_size == 0
+        || stored.absolute_minimum_part_size == 0
+    {
+        return Err(Error::invalid_config("incomplete stored session"));
+    }
+    host::validate(&stored.s3_api_url, host_policy)
+        .map_err(|_| Error::invalid_url_host("invalid S3 host"))?;
     host::validate(&stored.api_url, host_policy)?;
-    host::validate(&stored.download_url, host_policy)?;
+    host::validate(&stored.download_url, host_policy)
+        .map_err(|_| Error::invalid_url_host("invalid download host"))?;
     Ok(AuthSession::new(
         stored.account_id,
         stored.authorization_token,

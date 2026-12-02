@@ -473,3 +473,58 @@ async fn r10_thirtytwo_concurrent_operations_each_make_their_own_five_tries() {
         "no operation exceeds or shares another's budget"
     );
 }
+
+#[tokio::test]
+async fn upload_timeout_renews_url_for_replayable_body() {
+    let policy = RetryPolicy::default();
+    let sleeper = RecordingSleeper::default();
+    let fetches = AtomicU32::new(0);
+    let result = run_upload(
+        &policy,
+        &sleeper,
+        0,
+        || {
+            let n = fetches.fetch_add(1, Ordering::SeqCst) + 1;
+            async move { Ok::<u32, Error>(n) }
+        },
+        |url, _| async move {
+            if url == 1 {
+                Err(Error::timeout("upload outcome unknown"))
+            } else {
+                Ok(url)
+            }
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap(), 2);
+    assert_eq!(fetches.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn upload_url_renewal_waits_for_backoff() {
+    let policy = RetryPolicy::default();
+    let sleeper = RecordingSleeper::default();
+    let fetches = AtomicU32::new(0);
+    let value = run_upload(
+        &policy,
+        &sleeper,
+        42,
+        || {
+            let n = fetches.fetch_add(1, Ordering::SeqCst) + 1;
+            async move { Ok::<u32, Error>(n) }
+        },
+        |url, _| async move {
+            if url == 1 {
+                Err(Error::timeout("outcome unknown"))
+            } else {
+                Ok(url)
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(value, 2);
+    let sleeps = sleeper.durations();
+    assert_eq!(sleeps.len(), 1);
+    assert_backoff_window(&policy, 1, sleeps[0]);
+}

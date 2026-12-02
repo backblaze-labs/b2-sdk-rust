@@ -37,7 +37,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 | Try counts | 5 / 20 retries after the first attempt (6 / 21 tries) | 5 / 20 total tries | Core SDKs §9 |
 | `Retry-After` scope | positive value on any status retries | honored only on 408, 429 and 5xx | `foundation/errors-retries` R6 |
 | 401 handling | reauthorize on any 401 | no reauth for `unauthorized` or `access_denied` | `foundation/transport-auth` R4 |
-| Host validation | scheme only | `https`, port 443, `*.backblazeb2.com`, no redirects | `foundation/transport-auth` R6 |
+| Host validation | scheme only | `https`, port 443, `backblazeb2.com` or `backblaze.com` and their subdomains, no redirects | `foundation/transport-auth` R6 |
 | Upload threshold / part size | fixed `ChunkSize` 1e8 | recommended part size from authorize (100 MB if unknown), 5 MB floor | `files-upload`, `large-multipart` |
 | Concurrent uploads default | 1 | 4, range 1 to 32 | `large-concurrent-parts` |
 | Cancel on failure | opt-in `WithCancelOnError` | cancel the unfinished large file on every failure by default | `large-multipart` |
@@ -77,7 +77,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   source content type and info. reference: [b2sdk `copy_manager.py`][PyCopy]; blazer `prepareCopySSECMetadata`;
   spec: `enc-sse-c` R13, `files-server-side-copy`; tests: `copy_rekey_swaps_key_id`,
   `copy_rekey_without_destination_id_removes_entry`, `copy_sse_c_source_and_rekey_bodies`.
-- SSE-C and SSE-B2 cannot be combined in one call. Supplying both fails locally with `InvalidArgument` and
+- SSE-C and SSE-B2 cannot be combined in one call. Supplying both fails locally with `InvalidConfig` and
   sends no request. An SSE-C key is per request: `Client`, bucket handles and object handles never retain
   one. Reading with no key or a wrong key surfaces B2's rejection classified and non-retryable; the SDK
   never retries without the headers. spec: `enc-sse-c` R7, R10, R11; tests: `sse_c_with_sse_b2_rejected`,
@@ -106,7 +106,8 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 - `large_file_sha1` is SDK-managed file info that must match the uploaded content. B2 returns
   `contentSha1: none` for a large file, so the whole-file checksum is `large_file_sha1` when present, and
   the SDK exposes that distinction rather than a fake SHA-1. It counts toward the 10-entry file-info limit.
-  An unknown-length stream cannot write it. reference: [b2sdk `emerger.py`][PySHA]; spec: `files-metadata`,
+  For a single-pass source with no supplied checksum it is omitted; a replayable source can be
+  prehashed, including when its length is unknown (decisions.md §D7). reference: [b2sdk `emerger.py`][PySHA]; spec: `files-metadata`,
   `large-multipart`, `large-unbound-incremental`; tests: `large_file_sha1_distinct_from_content_sha1`,
   `large_file_sha1_verified_when_present`.
 - `src_last_modified_millis` is the source file's modification time in milliseconds, set by uploads and
@@ -142,7 +143,8 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   lifecycle rule deletes data irreversibly and on the service's schedule, so an update that succeeds has
   not necessarily deleted anything yet. spec: `bucket-cors`, `bucket-lifecycle`.
 - A notification rule the service has suspended can only be deleted, not edited. The signing secret can come
-  back on reads, so the type redacts it in `Debug`. The simulator does not implement these endpoints.
+  back on reads, so the type redacts it in `Debug`. The simulator stores and validates rules but does not
+  deliver webhooks.
   spec: `bucket-notification-rules`.
 - Default Object Lock retention applies only to files uploaded after it is set, and a per-file retention at
   upload overrides it. Object Lock cannot be enabled on a restricted bucket or one with a source replication
@@ -211,7 +213,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   `foundation/transport-auth` R4; test: 16 concurrent calls assert exactly 1 refresh and 16 retried
   successes.
 - Endpoints adopted from an authorize response (`apiUrl`, `downloadUrl`, `uploadUrl`) are accepted only as
-  `https` on port 443 with a host ending `.backblazeb2.com`, and redirects are disabled, so a token cannot
+  `https` on port 443 with a host equal to or a subdomain of `backblazeb2.com` or `backblaze.com`, and redirects are disabled, so a token cannot
   be sent to a look-alike host. A saved session whose URLs fail the check is discarded. spec:
   `foundation/transport-auth` R6.
 
@@ -238,10 +240,17 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   `nextPartNumber` until empty or 0. A listed part is skipped only if its SHA-1 equals the local chunk's,
   otherwise the upload fails; listed parts beyond the source's part count fail. Reopen the same input with
   the original part size. Explicit retention and legal-hold options must match the unfinished upload;
-  omitted options preserve its settings. The in-crate simulator does not support unfinished-upload or
-  part-listing paths, so resume is verified against recorded fixtures and live B2. spec: `large-resume`;
+  omitted options preserve its settings. The in-crate simulator models unfinished-upload and part-listing paths;
+  live B2 was not exercised in this run. spec: `large-resume`;
   tests: `resume_off_starts_new_large_file`, `resume_paginates_list_parts`,
   `resume_uploads_only_missing_and_finishes_ordered`, `resume_rejects_lock_mismatch`.
+- Local-directory sync never deletes remote-only names. It compares source modification time in
+  whole milliseconds by default; other modes compare size or SHA-1, or skip existing names. A dry run
+  sends no writes. Per-file errors retain partial results, and cooperative cancellation awaits bounded
+  multipart cleanup; dropping the future can only schedule best-effort cleanup. Source paths are
+  reopened relative to an anchored directory without following inner symlinks. spec: `client-sync`;
+  tests: `sync_uploads_new_and_changed_files`, `sync_upload_concurrency_is_bounded`,
+  `cooperative_cancellation_waits_for_multipart_cleanup`.
 - Compose (mixed uploaded and ranged-copy parts): known sizes total at most 10 TB; copied ranges may
   overlap; a non-final copied part needs a range, and only the final part may copy a whole source. An
   uploaded part is spooled to a temp file, so disk bounds it. spec: `large-compose-mixed`; tests:
@@ -325,9 +334,9 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 - A legal hold is independent of retention: turning it off does not end retention. A version that is both
   governance-retained and under legal hold still fails after bypass until the hold is off. spec:
   `lock-legal-hold`, `lock-bypass-governance`.
-- `bypassGovernance` defaults to false and is sent only when set; it needs the `bypassGovernance`
-  capability. It applies to governance retention only; compliance retention or legal hold is refused even
-  with the flag, and the SDK reports the refusal and does not retry. Bypass is destructive. spec:
+- `bypassGovernance` defaults to false: delete omits it unless set, while retention updates send
+  an explicit boolean. Bypass needs the `bypassGovernance` capability. It applies to governance retention only; compliance retention or legal hold is refused even
+  with the flag, and the SDK reports a permanent refusal without retrying. Bypass is destructive. spec:
   `files-delete-version`, `lock-bypass-governance`; tests: `bypass_off_by_default_on_when_set`,
   `delete_with_bypass_body_has_flag`, `bypass_without_capability_surfaces_unauthorized`.
 - A governance-retained version deleted without the flag is B2's `401` with code `access_denied` (live,
@@ -360,7 +369,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 | --- | --- | --- |
 | Type and proptest checks (pure functions, headers, redaction, limits) | The logic holds over many inputs | The request on the wire or how B2 answers |
 | MockTransport fixture tests | The exact request built and how a recorded response is decoded | That B2 answers that way |
-| In-crate simulator (`client-simulator`) | Behavior against a B2-shaped server | Behavior it does not model (encryption keys, retention, replication, notifications, CORS, lifecycle, unfinished uploads and part listing) |
+| In-crate simulator (`client-simulator`) | Behavior against a B2-shaped server | Behavior it does not model (cryptographic encryption, replication, notification delivery, CORS, lifecycle) |
 | Live B2 | Real behavior on that date and account | Other accounts, regions or later B2 releases |
 
 A check that did not run is **NOT RUN**, never PASS. Say in the PR which surfaces you used. Compile-fail

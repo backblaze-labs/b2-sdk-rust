@@ -25,8 +25,7 @@ capability or bucket-lock preflight; no bulk or prefix-wide hold helper; no retr
 ## Limits & caveats
 The bucket must have Object Lock enabled; the key needs `writeFileLegalHolds` (and `readFileLegalHolds` to
 read the state). A legal hold exists independently of retention: turning it off does not end retention, and
-a retained file stays protected. Setting the same state twice sets the same absolute state (recommendation,
-blazer silent on retry). A key without read capability sees the field as unauthorized rather than on or off.
+a retained file stays protected. Setting the same state twice sets the same absolute state; this endpoint is in the shared idempotent retry set. A key without read capability sees the field as unauthorized rather than on or off.
 
 Sources: Go SDK usage guide, "Apply Object Lock and legal hold"; B2 Object Lock documentation; blazer
 `b2/lock.go`, `docs/object-lock.md`.
@@ -38,23 +37,21 @@ Sources: Go SDK usage guide, "Apply Object Lock and legal hold"; B2 Object Lock 
   `update_legal_hold_request_body` asserts the exact JSON against a mock transport.
 - **R2.** `LegalHold` MUST serialize to exactly `"on"` and `"off"` and carry an `Unknown(String)` catch-all
   that round-trips on read. Passing `Unknown` to `update_legal_hold` MUST fail locally with
-  `InvalidArgument` and send no request (blazer rejects any value other than on/off). — Verify:
+  `ErrorKind::InvalidConfig` and send no request (blazer rejects any value other than on/off). — Verify:
   `legal_hold_wire_strings`, `legal_hold_unknown_roundtrip` and `legal_hold_unknown_rejected_without_request`.
-- **R3.** The response MUST parse into `UpdatedLegalHold { file_id, file_name, legal_hold }`
-  (`#[non_exhaustive]`). Blazer discards this response, so the shape comes from the B2 API reference: the
-  parser MUST accept `legalHold` both as a bare `"on"`/`"off"` string and as the read envelope
-  `{ isClientAuthorizedToRead, value }`. — Verify: `update_legal_hold_response_parsing` using a verbatim v4
-  fixture, plus `update_legal_hold_response_envelope_shape`.
-- **R4.** On read paths (file info, listing) `legalHold` MUST decode to `LegalHoldState`:
-  `isClientAuthorizedToRead: false` maps to `Unauthorized`; authorized with a null or absent `value` maps to
-  `Unset`; `"on"`/`"off"` map to `Known`. Unauthorized MUST NOT map to `Known(On)`, `Known(Off)` or `Unset`.
-  — Verify: `legal_hold_unauthorized_not_off` and `legal_hold_unset_from_null_value`.
+- **R3.** `UpdatedLegalHold { file_id, file_name, legal_hold: LegalHold }` parses the bare string
+  documented by the [B2 update API](https://www.backblaze.com/apidocs/b2-update-file-legal-hold).
+  The synthetic response is assembled from that schema; it is not a recorded live fixture.
+- **R4.** Keep `FileInfo.legal_hold` unchanged and add `legal_hold_state()` accessors on `FileInfo`
+  and `FileVersion`, returning `Result<Option<LegalHoldState>, Error>`. The version gains a boxed
+  optional raw envelope. Absent is `None`, unauthorized is `Unauthorized`, authorized null is `Unset`,
+  and a string is `Known`; unreadable is never interpreted as off or unset.
 - **R5.** The call MUST NOT modify or send retention fields or `bypassGovernance`. — Verify:
   `legal_hold_body_has_no_retention_fields`.
 - **R6.** A non-2xx response from B2 (Object Lock not enabled, missing capability) MUST surface as a
-  classified `Error` with `b2_code`, status and `request_id`, `is_retryable() == false` for 4xx. — Verify:
+  classified `Error` with `b2_code`, status and `request_id`, `is_retryable() == false` for permanent 400, 401 permission refusals, 403, and 405; 408/429 and transient server failures follow the shared retry policy. — Verify:
   `legal_hold_object_lock_disabled_error` using a mock 400 fixture.
-- **R7.** Empty `file_name` or `file_id` MUST be rejected locally before any request. — Verify:
+- **R7.** An empty `file_name` MUST be rejected locally before any request; `&FileId` already guarantees a nonempty ID. — Verify:
   `legal_hold_empty_identifiers_rejected`.
 - **R8.** An expired token MUST be refreshed once through the shared authorized-request path. — Verify:
   `update_legal_hold_refreshes_expired_token`.
@@ -63,7 +60,7 @@ Sources: Go SDK usage guide, "Apply Object Lock and legal hold"; B2 Object Lock 
 ## Design (Rust, async)
 
 `LegalHold` is an extensible enum in `core-types`; read paths use `LegalHoldState`
-(`Known(LegalHold) | Unset | Unauthorized`). `files().update_legal_hold` builds a three-field request body,
+(`Known(LegalHold) | Unset | Unauthorized`). `files().update_legal_hold(&FileId, &str, LegalHold)` builds a three-field request body,
 calls the shared authorized JSON POST helper and deserializes the response. It sends no `bypassGovernance`
 flag because a hold has none. Errors are mapped by the shared classifier in `foundation/errors-retries`.
 
@@ -75,7 +72,7 @@ flag because a hold has none. Errors are mapped by the shared classifier in `fou
   `{ isClientAuthorizedToRead, value }` (`b2types.go` `LegalHoldResponse`); no bypass on a hold
   (`b2/lock.go`, `docs/object-lock.md`).
 - Blazer silent (recommendations): the `Unset`/`Unauthorized` split, the `UpdatedLegalHold` return value,
-  and retry idempotence.
+  and typed update results.
 
 ## How each constraint in the intent is met
 

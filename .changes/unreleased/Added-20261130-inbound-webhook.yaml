@@ -1,0 +1,3 @@
+kind: Added
+body: Verify and parse signed B2 event notification webhooks with bounded input.
+time: 2026-11-30T00:00:00Z

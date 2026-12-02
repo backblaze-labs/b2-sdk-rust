@@ -1,0 +1,20 @@
+error[E0061]: this method takes 4 arguments but 5 arguments were supplied
+ --> tests/ui/auth_url_loose_args.rs:4:27
+  |
+4 |     let _ = client.urls().auth_url(id, name, "file", Duration::from_secs(60), None);
+  |                           ^^^^^^^^ --  ---- unexpected argument #2 of type `&BucketName`
+  |                                    |
+  |                                    expected `&BucketRef`, found `&BucketId`
+  |
+  = note: expected reference `&BucketRef`
+             found reference `&BucketId`
+note: method defined here
+ --> src/urls.rs
+  |
+  |     pub async fn auth_url(
+  |                  ^^^^^^^^
+help: remove the extra argument
+  |
+4 -     let _ = client.urls().auth_url(id, name, "file", Duration::from_secs(60), None);
+4 +     let _ = client.urls().auth_url(/* &BucketRef */, "file", Duration::from_secs(60), None);
+  |
