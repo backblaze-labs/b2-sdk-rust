@@ -675,7 +675,8 @@ impl FilesClient {
     /// For known-length single-pass multipart uploads, the SDK reads the source once, omits an
     /// unavailable whole-file SHA-1, and can retry buffered parts without reopening the source.
     /// In-flight buffers are bounded by the configured concurrency and part size, in addition
-    /// to caller-provided chunks.
+    /// to caller-provided chunks. If multipart cleanup fails or times out, the returned error
+    /// identifies the unfinished file so the caller can cancel it.
     pub async fn upload<B: UploadBody>(
         &self,
         bucket: &BucketId,

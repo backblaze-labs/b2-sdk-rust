@@ -1060,6 +1060,8 @@ async fn unknown_stream_read_failure_after_first_part_cancels() {
         .await
         .unwrap_err();
     assert_eq!(result.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert!(!result.to_string().contains("unfinished file ID"));
+    assert!(!result.to_string().contains("cleanup failed"));
     assert_eq!(sim.calls().get("b2_upload_part"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
@@ -2290,6 +2292,8 @@ async fn single_pass_failure_mid_parts_does_not_finish() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert!(!error.to_string().contains("unfinished file ID"));
+    assert!(!error.to_string().contains("cleanup failed"));
     let cause = std::error::Error::source(&error).expect("original source error retained");
     assert!(cause.to_string().contains("source failed mid-upload"));
     assert_eq!(sim.calls().get("b2_upload_part"), Some(&1));
