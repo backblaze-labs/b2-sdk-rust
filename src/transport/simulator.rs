@@ -34,7 +34,7 @@ use md5::Md5;
 use secrecy::{ExposeSecret, SecretBox};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
@@ -183,6 +183,7 @@ struct State {
     test_now: Option<std::time::Instant>,
     files: HashMap<String, Vec<StoredFile>>,
     large: HashMap<String, LargeFile>,
+    issued_large_ids: HashSet<String>,
     calls: BTreeMap<String, u64>,
     failures: Vec<ScriptedFailure>,
 }
@@ -1406,6 +1407,8 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         legal_hold: legal_hold.clone(),
         upload_timestamp,
     };
+    st.issued_large_ids
+        .insert(version.file_id.as_str().to_owned());
     st.large.insert(
         version.file_id.as_str().into(),
         LargeFile {
@@ -1488,6 +1491,9 @@ fn list_unfinished_large_files(st: &State, req: &Request<Bytes>) -> Handled {
             let cursor = value
                 .as_str()
                 .ok_or_else(|| bad_request("invalid startFileId"))?;
+            if !st.issued_large_ids.contains(cursor) {
+                return Err(bad_request("invalid startFileId"));
+            }
             let expected = format!("4_z{bucket_id}_f");
             let suffix = cursor
                 .strip_prefix(&expected)

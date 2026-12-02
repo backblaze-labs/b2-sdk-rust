@@ -2533,6 +2533,59 @@ async fn simulator_unfinished_listing_filters_paginates_and_removes_cancelled() 
 }
 
 #[tokio::test]
+async fn simulator_unfinished_cursor_must_have_been_issued_for_bucket() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("cursor-bucket");
+    let other_bucket = sim.seed("cursor-other");
+    let first = start_large(&sim, &bucket, "first").await;
+    let cancelled = start_large(&sim, &bucket, "cancelled").await;
+    let last = start_large(&sim, &bucket, "last").await;
+    let other = start_large(&sim, &other_bucket, "other").await;
+    let invented = format!("4_z{}_f{:016x}", bucket, 0x12345678_u64);
+    for cursor in [invented.as_str(), other.as_str()] {
+        let result = api(
+            &sim,
+            "b2_list_unfinished_large_files",
+            json!({"bucketId":bucket,"startFileId":cursor}),
+        )
+        .await;
+        assert_eq!(
+            result.status(),
+            400,
+            "unissued cursor {cursor} must be rejected"
+        );
+        assert_eq!(code(&result), "bad_request");
+    }
+    assert_eq!(
+        api(&sim, "b2_cancel_large_file", json!({"fileId":cancelled}))
+            .await
+            .status(),
+        200
+    );
+    let page = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket,"startFileId":cancelled}),
+    )
+    .await;
+    assert_eq!(page.status(), 200);
+    assert_eq!(json_of(&page)["files"][0]["fileId"], last);
+    let all = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket}),
+    )
+    .await;
+    let ids: Vec<_> = json_of(&all)["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["fileId"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, vec![first, last]);
+}
+
+#[tokio::test]
 async fn simulator_parts_listing_paginates_and_tracks_replacements() {
     let sim = Simulator::new();
     let bucket = sim.seed("resume-parts");

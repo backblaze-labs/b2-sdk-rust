@@ -165,14 +165,13 @@ impl b2_sdk::transport::HttpTransport for UnfinishedListing {
 async fn resume_multiple_unfinished_same_name_fails_cancels_none() {
     let sim = Simulator::new();
     let bucket = sim.seed("resume-duplicate");
-    let mut first_page: Vec<_> = (0..99).map(|n| serde_json::json!({"fileName":format!("target-extra-{n}"),"fileId":format!("ignored-{n}")})).collect();
-    first_page.push(serde_json::json!({"fileName":"target","fileId":"id-one"}));
+    let first_page =
+        serde_json::from_str(include_str!("fixtures/v4/resume/unfinished-page-1.json")).unwrap();
+    let second_page =
+        serde_json::from_str(include_str!("fixtures/v4/resume/unfinished-page-2.json")).unwrap();
     let transport = Arc::new(UnfinishedListing {
         sim: sim.clone(),
-        pages: std::sync::Mutex::new(std::collections::VecDeque::from([
-            serde_json::json!({"files":first_page,"nextFileId":"next-page"}),
-            serde_json::json!({"files":[{"fileName":"target","fileId":"id-two"}],"nextFileId":null}),
-        ])),
+        pages: std::sync::Mutex::new(std::collections::VecDeque::from([first_page, second_page])),
         requests: std::sync::Mutex::new(Vec::new()),
     });
     let client = Client::new(
@@ -1177,13 +1176,12 @@ impl b2_sdk::transport::HttpTransport for PagedParts {
             let input: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
             let start = input["startPartNumber"].as_u64().unwrap();
             self.part_requests.lock().unwrap().push(input);
-            let (first, last, next) = if start == 1 {
-                (1, 1000, Some(1001))
-            } else {
-                (1001, 1001, None)
+            let page = match start {
+                1 => include_str!("fixtures/v4/resume/parts-page-1.json"),
+                1001 => include_str!("fixtures/v4/resume/parts-page-2.json"),
+                _ => panic!("unexpected parts cursor {start}"),
             };
-            let parts: Vec<_> = (first..=last).map(|number| serde_json::json!({"fileId":"existing-id","partNumber":number,"contentLength":if number==1001 { 1 } else { 5_000_000 },"contentSha1":"3156039fd71e182ec1edcddda5c0071339cc4d5e"})).collect();
-            Some(serde_json::json!({"parts":parts,"nextPartNumber":next}))
+            Some(serde_json::from_str(page).unwrap())
         } else {
             None
         };
