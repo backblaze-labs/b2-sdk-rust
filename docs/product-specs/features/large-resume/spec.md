@@ -63,7 +63,8 @@ the listed length as well as the SHA-1, and detecting mismatches before the firs
   On drop, cancellation remains best effort. — Verify: `fresh_single_pass_resume_failure_cancels_and_can_be_retried` and
   `fresh_single_pass_resume_cancel_failure_reports_orphan_id`, `fresh_single_pass_resume_drop_cancels`,
   `fresh_unknown_single_pass_resume_failure_cancels`, and
-  `fresh_unknown_single_pass_resume_cancel_failure_reports_orphan_id`.
+  `fresh_unknown_single_pass_resume_cancel_failure_reports_orphan_id`, `fresh_unknown_single_pass_resume_drop_cancels`, and
+  `fresh_single_pass_retry_and_cancel_failure_keeps_orphan_id_on_outer_error`.
 - **R3.** If more than one unfinished upload has the exact same name in the bucket, the SDK MUST fail with
   `InvalidConfig` naming the file IDs, MUST NOT choose one and MUST NOT cancel any. — Verify:
   `resume_multiple_unfinished_same_name_fails_cancels_none`.

@@ -72,6 +72,8 @@ struct ErrorImpl {
     request_id: Option<String>,
     retry_after_secs: Option<u64>,
     delete_lock_refusal: bool,
+    #[cfg(feature = "unstable-data-plane")]
+    orphaned_file_id: Option<crate::types::FileId>,
     source: Option<BoxError>,
 }
 
@@ -92,6 +94,8 @@ impl Error {
             request_id: None,
             retry_after_secs: None,
             delete_lock_refusal: false,
+            #[cfg(feature = "unstable-data-plane")]
+            orphaned_file_id: None,
             source: None,
         }))
     }
@@ -149,6 +153,9 @@ impl Error {
         error.0.code = source.0.code.clone();
         error.0.request_id = source.0.request_id.clone();
         error.0.retry_after_secs = source.0.retry_after_secs;
+        if let Some(id) = &source.0.orphaned_file_id {
+            error = error.with_orphaned_upload(id);
+        }
         error.with_source(Box::new(source))
     }
 
@@ -185,6 +192,7 @@ impl Error {
 
     #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn with_orphaned_upload(mut self, id: &crate::types::FileId) -> Self {
+        self.0.orphaned_file_id = Some(id.clone());
         self.0.message.push_str(&format!(
             "; multipart cleanup failed or timed out; unfinished file ID: {}",
             id.as_str()
@@ -228,6 +236,8 @@ impl Error {
             request_id,
             retry_after_secs,
             delete_lock_refusal: false,
+            #[cfg(feature = "unstable-data-plane")]
+            orphaned_file_id: None,
             source: None,
         }))
     }
