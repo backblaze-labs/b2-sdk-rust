@@ -399,7 +399,7 @@ fn private_dir(path: &Path, create: bool) -> Result<bool, SessionStoreError> {
     if create {
         create_private_parent_if_missing(path)?;
     }
-    let meta = match std::fs::symlink_metadata(path) {
+    let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
@@ -880,8 +880,14 @@ mod tests {
         symlink(&directory, &link).unwrap();
 
         assert!(super::restore_parent_mode(&link).is_err());
-        let mode = std::fs::metadata(directory).unwrap().permissions().mode();
+        let mode = std::fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o750);
+
+        // An existing symlink into a trusted private directory can still be used as a cache parent.
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let store = FileStore::new(link.join("session.json"));
+        store.save(&session()).unwrap();
+        assert!(store.load("test-key-id").unwrap().is_some());
     }
 
     #[cfg(unix)]
