@@ -41,6 +41,40 @@ impl<T> From<T> for Secret<T> {
     }
 }
 
+/// Preserve endpoint diagnostics while hiding bearer credentials in signed URL queries.
+pub(crate) fn redact_url(value: &str) -> std::borrow::Cow<'_, str> {
+    let Some((base, query)) = value.split_once('?') else {
+        return std::borrow::Cow::Borrowed(value);
+    };
+    let (query, fragment) = query.split_once('#').unwrap_or((query, ""));
+    let mut changed = false;
+    let query = query
+        .split('&')
+        .map(|parameter| {
+            let (name, _) = parameter.split_once('=').unwrap_or((parameter, ""));
+            let decoded = crate::codec::decode_info(name).unwrap_or_else(|_| name.to_owned());
+            if decoded.eq_ignore_ascii_case("authorization")
+                || decoded.eq_ignore_ascii_case("token")
+            {
+                changed = true;
+                format!("{name}=[REDACTED]")
+            } else {
+                parameter.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    if !changed {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let suffix = if fragment.is_empty() {
+        String::new()
+    } else {
+        format!("#{fragment}")
+    };
+    std::borrow::Cow::Owned(format!("{base}?{query}{suffix}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::Secret;
@@ -51,6 +85,22 @@ mod tests {
         assert_eq!(format!("{s:?}"), "Secret([REDACTED])");
         assert_eq!(format!("{s}"), "[REDACTED]");
         assert!(!format!("{s:?} {s}").contains("hunter2"));
+    }
+
+    #[test]
+    fn signed_query_redaction_preserves_ordinary_url_details() {
+        for name in ["Authorization", "token", "%41uthorization"] {
+            let url = format!(
+                "https://example.test/path?part=2&{name}=secret-canary&token=second-canary"
+            );
+            let clean = super::redact_url(&url);
+            assert!(!clean.contains("secret-canary"));
+            assert!(!clean.contains("second-canary"));
+            assert!(clean.contains("https://example.test/path?part=2&"));
+            assert!(clean.contains("[REDACTED]"));
+        }
+        let plain = "https://example.test/path?fileId=public-id";
+        assert_eq!(super::redact_url(plain), plain);
     }
 
     #[test]

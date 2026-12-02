@@ -95,9 +95,12 @@ impl std::fmt::Debug for StorageApi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StorageApi")
             .field("storage_api", &self.storage_api)
-            .field("api_url", &"[REDACTED]")
-            .field("download_url", &"[REDACTED]")
-            .field("s3_api_url", &"[REDACTED]")
+            .field("api_url", &crate::secret::redact_url(&self.api_url))
+            .field(
+                "download_url",
+                &crate::secret::redact_url(&self.download_url),
+            )
+            .field("s3_api_url", &crate::secret::redact_url(&self.s3_api_url))
             .field("recommended_part_size", &self.recommended_part_size)
             .field(
                 "absolute_minimum_part_size",

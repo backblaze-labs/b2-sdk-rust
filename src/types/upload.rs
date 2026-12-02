@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 /// The `b2_get_upload_url` response.
 ///
-/// `Debug` redacts both the upload URL and authorization token. Public fields and
+/// `Debug` redacts the authorization token and query credentials in signed URLs. Public fields and
 /// JSON serialization retain their raw values; use them only at intentional request boundaries.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,7 +23,7 @@ impl std::fmt::Debug for UploadUrlResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UploadUrlResponse")
             .field("bucket_id", &self.bucket_id)
-            .field("upload_url", &"[REDACTED]")
+            .field("upload_url", &crate::secret::redact_url(&self.upload_url))
             .field("authorization_token", &"[REDACTED]")
             .finish()
     }

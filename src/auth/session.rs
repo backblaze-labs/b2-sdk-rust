@@ -11,7 +11,7 @@ use crate::types::B2TimestampMillis;
 use crate::types::auth::Allowed;
 
 /// An authorized B2 session: the token plus the endpoints and limits from `b2_authorize_account`.
-/// `Debug` redacts the token and endpoint URLs; explicit field access retains the endpoints.
+/// `Debug` redacts the token and query credentials in signed endpoint URLs; explicit field access retains the endpoints.
 #[derive(Clone)]
 pub struct AuthSession {
     /// The authorized account ID.
@@ -72,9 +72,12 @@ impl std::fmt::Debug for AuthSession {
         f.debug_struct("AuthSession")
             .field("account_id", &self.account_id)
             .field("authorization_token", &"[REDACTED]")
-            .field("api_url", &"[REDACTED]")
-            .field("download_url", &"[REDACTED]")
-            .field("s3_api_url", &"[REDACTED]")
+            .field("api_url", &crate::secret::redact_url(&self.api_url))
+            .field(
+                "download_url",
+                &crate::secret::redact_url(&self.download_url),
+            )
+            .field("s3_api_url", &crate::secret::redact_url(&self.s3_api_url))
             .field("recommended_part_size", &self.recommended_part_size)
             .field(
                 "absolute_minimum_part_size",
@@ -100,9 +103,9 @@ mod debug_tests {
         let session = super::AuthSession::new(
             response.account_id,
             "session-canary".into(),
-            "https://api.backblazeb2.com/session-canary".into(),
-            "https://f000.backblazeb2.com/session-canary".into(),
-            "https://s3.backblazeb2.com/session-canary".into(),
+            "https://api.backblazeb2.com/?Authorization=session-canary".into(),
+            "https://f000.backblazeb2.com/?Authorization=session-canary".into(),
+            "https://s3.backblazeb2.com/?Authorization=session-canary".into(),
             5000000,
             5000000,
             response.api_info.storage_api.allowed,

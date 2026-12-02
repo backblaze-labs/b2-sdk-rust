@@ -49,12 +49,14 @@ impl ReqwestTransport {
             .body(body)
             .send()
             .await
-            .map_err(|e| TransportError::new(format!("sending request: {:?}", e.without_url())))?;
+            .map_err(|e| {
+                TransportError::new(format!("sending request: {:?}", redact_error_url(e)))
+            })?;
 
         let status = resp.status();
         let headers = resp.headers().clone();
         let body = resp.bytes().await.map_err(|e| {
-            TransportError::new(format!("reading response body: {:?}", e.without_url()))
+            TransportError::new(format!("reading response body: {:?}", redact_error_url(e)))
         })?;
 
         let mut out = Response::new(body);
@@ -71,4 +73,17 @@ impl HttpTransport for ReqwestTransport {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         Box::pin(self.send(request))
     }
+}
+
+fn redact_error_url(mut error: reqwest::Error) -> reqwest::Error {
+    if let Some(url) = error.url_mut() {
+        let clean = crate::secret::redact_url(url.as_str());
+        if let std::borrow::Cow::Owned(clean) = clean {
+            match clean.parse() {
+                Ok(clean) => *url = clean,
+                Err(_) => return error.without_url(),
+            }
+        }
+    }
+    error
 }
