@@ -49,14 +49,14 @@ impl ReqwestTransport {
             .body(body)
             .send()
             .await
-            .map_err(|e| TransportError::new(format!("sending request: {e}")))?;
+            .map_err(|_| TransportError::new("sending request failed"))?;
 
         let status = resp.status();
         let headers = resp.headers().clone();
         let body = resp
             .bytes()
             .await
-            .map_err(|e| TransportError::new(format!("reading response body: {e}")))?;
+            .map_err(|_| TransportError::new("reading response body failed"))?;
 
         let mut out = Response::new(body);
         *out.status_mut() = status;

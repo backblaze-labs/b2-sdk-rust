@@ -100,3 +100,18 @@ fn account_endpoint_debug_does_not_echo_credentials() {
     redacted(&value.api_info, "endpoint-canary");
     redacted(&value.api_info.storage_api, "endpoint-canary");
 }
+
+#[cfg(feature = "reqwest-backend")]
+#[tokio::test]
+async fn transport_errors_do_not_echo_credential_urls() {
+    use b2_sdk::transport::{HttpTransport, ReqwestTransport, host::HostPolicy};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    let request = http::Request::get(format!("http://{address}/upload-token-canary"))
+        .body(bytes::Bytes::new())
+        .unwrap();
+    let error = transport.execute(request).await.unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("upload-token-canary"));
+}
