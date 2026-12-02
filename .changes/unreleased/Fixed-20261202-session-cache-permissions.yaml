@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Create Unix session cache directories atomically and restore mode 0700 after creation,
+  even when the umask removes owner permissions. Reject existing parents with group or other
+  access without changing their mode, and allow owner-only setgid directories. Require mode
+  0600 for session files and replace them atomically using a private temporary file.

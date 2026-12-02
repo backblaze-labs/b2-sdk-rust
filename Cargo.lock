@@ -95,6 +95,8 @@ dependencies = [
  "md-5",
  "proptest",
  "reqwest",
+ "rustix",
+ "rustix-linux-procfs",
  "rustls",
  "secrecy",
  "serde",
