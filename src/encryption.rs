@@ -35,7 +35,7 @@ impl From<SseCustomerKey> for EncryptionRequest {
 }
 
 /// A caller-chosen, non-secret label for a customer-managed key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyId(String);
 impl KeyId {
     /// Validate a nonempty label without control characters. Pairing it with a key also rejects
@@ -152,5 +152,33 @@ impl TryFrom<&[u8]> for SseCustomerKey {
 impl fmt::Debug for SseCustomerKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SseCustomerKey([REDACTED])")
+    }
+}
+
+impl fmt::Debug for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeyId([REDACTED])")
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_regression {
+    use super::*;
+    #[test]
+    fn customer_key_and_id_debug_redact() {
+        let id = KeyId::new("key-label-canary").unwrap();
+        let key = SseCustomerKey::new([0x41; 32])
+            .with_key_id(id.clone())
+            .unwrap();
+        for output in [
+            format!("{id:?}"),
+            format!("{id:#?}"),
+            format!("{key:?}"),
+            format!("{key:#?}"),
+        ] {
+            assert!(!output.contains("key-label-canary"), "key label leaked");
+            assert!(!output.contains("QUFBQUFB"), "key bytes leaked");
+            assert!(output.contains("[REDACTED]"));
+        }
     }
 }

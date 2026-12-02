@@ -1,0 +1,2 @@
+kind: Fixed
+body: Redact caller-supplied SSE-C key labels in Debug diagnostics.
