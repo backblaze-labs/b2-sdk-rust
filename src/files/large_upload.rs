@@ -541,7 +541,7 @@ impl FilesClient {
                 crate::ErrorKind::Cancelled,
                 "sync cancelled during multipart start",
             );
-            return Err(if cleanup_failed && fresh_single_pass {
+            return Err(if cleanup_failed {
                 error.with_orphaned_upload(&id)
             } else {
                 error
@@ -573,23 +573,15 @@ impl FilesClient {
                 let cleanup = self
                     .client
                     .send_api("b2_cancel_large_file", Bytes::from(cancel));
-                if options.cleanup_tracker.is_some() || fresh_single_pass {
-                    cleanup_failed =
-                        match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup)
-                            .await
-                        {
-                            Ok(Ok(response)) => !response.status().is_success(),
-                            _ => true,
-                        };
-                } else {
-                    let _ = cleanup.await;
-                }
+                cleanup_failed =
+                    match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
+                        Ok(Ok(response)) => !response.status().is_success(),
+                        _ => true,
+                    };
             }
             guard.id = None;
-            let result = if cleanup_failed && fresh_single_pass {
+            let result = if cleanup_failed {
                 result.map_err(|error| error.with_orphaned_upload(&id))
-            } else if cleanup_failed {
-                result.map_err(Error::with_cleanup_failure)
             } else {
                 result
             };
@@ -1198,17 +1190,13 @@ impl FilesClient {
             let cleanup = self
                 .client
                 .send_api("b2_cancel_large_file", Bytes::from(cancel));
-            if options.resume {
-                let failed =
-                    match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
-                        Ok(Ok(response)) => !response.status().is_success(),
-                        _ => true,
-                    };
-                if failed {
-                    result = result.map_err(|error| error.with_orphaned_upload(&id));
-                }
-            } else {
-                let _ = cleanup.await;
+            let failed =
+                match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
+                    Ok(Ok(response)) => !response.status().is_success(),
+                    _ => true,
+                };
+            if failed {
+                result = result.map_err(|error| error.with_orphaned_upload(&id));
             }
         }
         guard.id = None;
@@ -1410,6 +1398,92 @@ mod size_tests {
         assert_eq!(error.kind(), crate::ErrorKind::Cancelled);
         assert_eq!(sim.calls().get("b2_start_large_file"), None);
         assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    }
+    #[cfg(feature = "simulator")]
+    #[tokio::test]
+    async fn resume_disabled_cancel_signal_cleanup_failure_reports_orphan_id() {
+        use crate::transport::{BoxFuture, HttpTransport, RequestBody, Simulator, TransportError};
+        use bytes::Bytes;
+        use http::{Request, Response};
+        use std::sync::Arc;
+        #[derive(Debug)]
+        struct CancelAfterStart {
+            sim: Simulator,
+            signal: tokio::sync::watch::Sender<bool>,
+        }
+        impl HttpTransport for CancelAfterStart {
+            fn execute(
+                &self,
+                request: Request<Bytes>,
+            ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+                let start = request.uri().path().ends_with("b2_start_large_file");
+                let response = self.sim.execute(request);
+                let signal = self.signal.clone();
+                Box::pin(async move {
+                    let response = response.await?;
+                    if start {
+                        signal.send_replace(true);
+                    }
+                    Ok(response)
+                })
+            }
+            fn execute_upload(
+                &self,
+                request: Request<RequestBody>,
+            ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+                self.sim.execute_upload(request)
+            }
+        }
+        let sim = Simulator::new().with_failures(vec![crate::transport::ScriptedFailure::new(
+            "b2_cancel_large_file",
+            1,
+            400,
+            "bad_request",
+            "cancel failed",
+        )]);
+        let bucket = sim.seed("disabled-cancel-signal");
+        let (signal, receiver) = tokio::sync::watch::channel(false);
+        let client = crate::Client::new(
+            "id",
+            "simulator-key",
+            crate::ClientOptions::new()
+                .transport(Arc::new(CancelAfterStart {
+                    sim: sim.clone(),
+                    signal,
+                }))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let body = Bytes::from(vec![1; 5_000_001]);
+        let options = crate::UploadOptions::default()
+            .part_size(5_000_000)
+            .cancel_signal(receiver);
+        let error = client
+            .files()
+            .upload_large(&bucket, "target", &body, options, body.len() as u64)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Cancelled);
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+        let response = client
+            .send_api(
+                "b2_list_unfinished_large_files",
+                Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
+            )
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+        let id = page["files"][0]["fileId"]
+            .as_str()
+            .expect("orphan remains visible");
+        assert!(error.to_string().contains("cleanup failed"), "{error}");
+        assert!(
+            error.to_string().contains(id),
+            "error must identify orphan {id}: {error}"
+        );
     }
     #[cfg(feature = "simulator")]
     #[tokio::test]
