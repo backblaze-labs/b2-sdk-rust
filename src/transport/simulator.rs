@@ -7,6 +7,7 @@
 //! stored or ignored, never enforced. SSE-B2 mode and algorithm metadata and customer-key
 //! checksums are validated and bucket defaults are inherited, but data is not encrypted.
 //! Synthetic download grants enforce bucket, prefix and expiry without real cryptographic signatures.
+//! Notification rules are stored and validated; webhooks are never delivered.
 //! The simulator's account token is required for other calls. Passing tests do not prove real B2 behavior.
 //!
 //! URLs it issues point at `http://b2sim.invalid`, so a real client needs the `danger_` host
@@ -173,6 +174,7 @@ struct State {
     buckets: Vec<Bucket>,
     keys: BTreeMap<String, Value>,
     download_grants: HashMap<String, DownloadGrant>,
+    notification_rules: HashMap<String, Vec<Value>>,
     #[cfg(test)]
     test_now: Option<std::time::Instant>,
     files: HashMap<String, Vec<StoredFile>>,
@@ -447,6 +449,8 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         "b2_update_bucket" => update_bucket(st, req),
         "b2_delete_bucket" => delete_bucket(st, req),
         "b2_get_download_authorization" => get_download_authorization(st, req),
+        "b2_get_bucket_notification_rules" => get_notification_rules(st, req),
+        "b2_set_bucket_notification_rules" => set_notification_rules(st, req),
         "b2_get_upload_url" => get_upload_url(st, req),
         "b2_upload_file" => upload_file(st, req),
         "b2_start_large_file" => start_large_file(st, req),
@@ -761,7 +765,216 @@ fn delete_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
             "Cannot delete non-empty bucket",
         ));
     }
+    st.notification_rules.remove(&id);
     ok_json(&st.buckets.remove(i))
+}
+
+fn notification_error(code: &str) -> Reply {
+    err(400, code, "invalid notification rule configuration")
+}
+
+fn get_notification_rules(st: &State, req: &Request<Bytes>) -> Handled {
+    if req.method() != Method::GET {
+        return Err(err(405, "method_not_allowed", "GET required"));
+    }
+    let id = query_param(req, "bucketId").ok_or_else(|| bad_request("missing bucketId"))?;
+    if st.bucket_by_id(&id).is_none() {
+        return Err(bad_request("invalid bucketId"));
+    }
+    let rules = st.notification_rules.get(&id).cloned().unwrap_or_default();
+    ok_json(&json!({"bucketId":id,"eventNotificationRules":rules}))
+}
+
+fn events_overlap(left: &str, right: &str) -> bool {
+    left == right
+        || left
+            .strip_suffix('*')
+            .is_some_and(|prefix| right.starts_with(prefix))
+        || right
+            .strip_suffix('*')
+            .is_some_and(|prefix| left.starts_with(prefix))
+}
+
+// Event types currently documented by B2; the simulator can be updated when B2 adds more.
+fn valid_notification_event(event: &str) -> bool {
+    matches!(
+        event,
+        "b2:ObjectCreated:Upload"
+            | "b2:ObjectCreated:MultipartUpload"
+            | "b2:ObjectCreated:Copy"
+            | "b2:ObjectCreated:Replica"
+            | "b2:ObjectCreated:MultipartReplica"
+            | "b2:ObjectCreated:*"
+            | "b2:ObjectDeleted:Delete"
+            | "b2:ObjectDeleted:LifecycleRule"
+            | "b2:ObjectDeleted:*"
+            | "b2:HideMarkerCreated:Hide"
+            | "b2:HideMarkerCreated:LifecycleRule"
+            | "b2:HideMarkerCreated:*"
+            | "b2:MultipartUploadCreated:LiveRead"
+            | "b2:MultipartUploadCreated:*"
+    )
+}
+
+fn set_notification_rules(st: &mut State, req: &Request<Bytes>) -> Handled {
+    if req.method() != Method::POST {
+        return Err(err(405, "method_not_allowed", "POST required"));
+    }
+    let body = body_json(req)?;
+    let bucket_id = field(&body, "bucketId")?;
+    if st.bucket_by_id(bucket_id).is_none() {
+        return Err(bad_request("invalid bucketId"));
+    }
+    let supplied = body
+        .get("eventNotificationRules")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad_request("eventNotificationRules must be an array"))?;
+    if supplied.len() > 25 {
+        return Err(notification_error("too_many_event_notification_rules"));
+    }
+    let mut names = std::collections::HashSet::new();
+    let mut prefixes: Vec<(String, Vec<String>)> = Vec::new();
+    let mut rules = Vec::with_capacity(supplied.len());
+    for rule in supplied {
+        let name = field(rule, "name")?;
+        if name.is_empty() || !names.insert(name.to_string()) {
+            return Err(notification_error("rule_name_invalid"));
+        }
+        if rule.get("isEnabled").and_then(Value::as_bool).is_none() {
+            return Err(bad_request("invalid isEnabled"));
+        }
+        let prefix = field(rule, "objectNamePrefix")?;
+        let events = rule
+            .get("eventTypes")
+            .and_then(Value::as_array)
+            .filter(|values| !values.is_empty())
+            .ok_or_else(|| notification_error("event_types_empty"))?;
+        let mut parsed_events = Vec::new();
+        for event in events {
+            let event = event
+                .as_str()
+                .filter(|event| valid_notification_event(event))
+                .ok_or_else(|| notification_error("event_type_invalid"))?;
+            if parsed_events
+                .iter()
+                .any(|existing: &String| events_overlap(existing, event))
+            {
+                return Err(notification_error("event_type_overlap"));
+            }
+            parsed_events.push(event.to_string());
+        }
+        if prefixes.iter().any(|(other_prefix, other_events)| {
+            (prefix.starts_with(other_prefix) || other_prefix.starts_with(prefix))
+                && parsed_events.iter().any(|event| {
+                    other_events
+                        .iter()
+                        .any(|other| events_overlap(event, other))
+                })
+        }) {
+            return Err(notification_error("prefix_overlap"));
+        }
+        prefixes.push((prefix.to_string(), parsed_events));
+        let target = rule
+            .get("targetConfiguration")
+            .and_then(Value::as_object)
+            .ok_or_else(|| bad_request("invalid targetConfiguration"))?;
+        if target.get("targetType").and_then(Value::as_str) != Some("webhook") {
+            return Err(bad_request("invalid targetType"));
+        }
+        let url = target
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| notification_error("target_url_invalid"))?;
+        let uri: http::Uri = url
+            .parse()
+            .map_err(|_| notification_error("target_url_invalid"))?;
+        if uri.scheme_str() != Some("https") {
+            return Err(notification_error("target_url_protocol_invalid"));
+        }
+        let host = uri
+            .host()
+            .ok_or_else(|| notification_error("target_url_invalid"))?
+            .to_ascii_lowercase();
+        if uri.authority().is_some_and(|a| a.as_str().contains('@')) {
+            return Err(notification_error("target_url_invalid"));
+        }
+        if host == "backblaze.com"
+            || host.ends_with(".backblaze.com")
+            || host == "backblazeb2.com"
+            || host.ends_with(".backblazeb2.com")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok()
+        {
+            return Err(notification_error("target_url_domain_invalid"));
+        }
+        if let Some(secret) = target
+            .get("hmacSha256SigningSecret")
+            .filter(|v| !v.is_null())
+        {
+            let secret = secret
+                .as_str()
+                .ok_or_else(|| notification_error("signing_secret_invalid"))?;
+            if secret.len() != 32 || !secret.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                return Err(notification_error("signing_secret_invalid"));
+            }
+        }
+        if let Some(batch) = target.get("maxEventsPerBatch")
+            && !batch.as_u64().is_some_and(|n| (1..=50).contains(&n))
+        {
+            return Err(bad_request("invalid maxEventsPerBatch"));
+        }
+        if let Some(headers) = target.get("customHeaders") {
+            let headers = headers
+                .as_array()
+                .ok_or_else(|| bad_request("invalid customHeaders"))?;
+            if headers.len() > 10 {
+                return Err(notification_error("too_many_custom_headers"));
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut size = 0_usize;
+            for header in headers {
+                let name = header
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| notification_error("custom_header_name_empty"))?;
+                let value = header
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| notification_error("custom_header_value_invalid"))?;
+                let name = http::header::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| notification_error("custom_header_name_invalid"))?;
+                if name.as_str().starts_with("x-bz-") {
+                    return Err(notification_error("custom_header_name_disallowed"));
+                }
+                if !seen.insert(name.as_str().to_string()) {
+                    return Err(notification_error("custom_header_name_conflict"));
+                }
+                HeaderValue::from_str(value)
+                    .map_err(|_| notification_error("custom_header_value_invalid"))?;
+                size = size.saturating_add(
+                    codec::encode_info(name.as_str()).len() + codec::encode_info(value).len() + 3,
+                );
+            }
+            if size > 2048 {
+                return Err(notification_error("custom_header_size_invalid"));
+            }
+        }
+        let mut stored = rule.clone();
+        let object = stored
+            .as_object_mut()
+            .ok_or_else(|| bad_request("invalid rule"))?;
+        object.insert("isSuspended".into(), json!(false));
+        object.insert("suspensionReason".into(), json!(""));
+        rules.push(stored);
+    }
+    rules.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+    st.notification_rules
+        .insert(bucket_id.to_owned(), rules.clone());
+    ok_json(&json!({"bucketId":bucket_id,"eventNotificationRules":rules}))
 }
 
 fn get_download_authorization(st: &mut State, req: &Request<Bytes>) -> Handled {

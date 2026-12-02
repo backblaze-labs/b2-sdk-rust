@@ -143,7 +143,8 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   lifecycle rule deletes data irreversibly and on the service's schedule, so an update that succeeds has
   not necessarily deleted anything yet. spec: `bucket-cors`, `bucket-lifecycle`.
 - A notification rule the service has suspended can only be deleted, not edited. The signing secret can come
-  back on reads, so the type redacts it in `Debug`. The simulator does not implement these endpoints.
+  back on reads, so the type redacts it in `Debug`. The simulator stores and validates rules but does not
+  deliver webhooks.
   spec: `bucket-notification-rules`.
 - Default Object Lock retention applies only to files uploaded after it is set, and a per-file retention at
   upload overrides it. Object Lock cannot be enabled on a restricted bucket or one with a source replication
@@ -361,7 +362,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 | --- | --- | --- |
 | Type and proptest checks (pure functions, headers, redaction, limits) | The logic holds over many inputs | The request on the wire or how B2 answers |
 | MockTransport fixture tests | The exact request built and how a recorded response is decoded | That B2 answers that way |
-| In-crate simulator (`client-simulator`) | Behavior against a B2-shaped server | Behavior it does not model (encryption keys, retention, replication, notifications, CORS, lifecycle, unfinished uploads and part listing) |
+| In-crate simulator (`client-simulator`) | Behavior against a B2-shaped server | Behavior it does not model (cryptographic encryption, retention, replication, notification delivery, CORS, lifecycle, unfinished uploads and part listing) |
 | Live B2 | Real behavior on that date and account | Other accounts, regions or later B2 releases |
 
 A check that did not run is **NOT RUN**, never PASS. Say in the PR which surfaces you used. Compile-fail

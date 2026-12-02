@@ -488,8 +488,6 @@ async fn unsupported_endpoint_returns_501_and_is_recorded() {
     let ops = [
         "b2_list_unfinished_large_files",
         "b2_list_parts",
-        "b2_set_bucket_notification_rules",
-        "b2_get_bucket_notification_rules",
         "b2_update_file_retention",
         "b2_update_file_legal_hold",
         "b2_something_new",
@@ -1428,4 +1426,233 @@ async fn simulator_download_token_uses_the_requested_short_lifetime() {
     let expired = raw(&sim, "GET", &path, &[], Bytes::new()).await;
     assert_eq!(expired.status(), 401);
     assert_eq!(code(&expired), "expired_auth_token");
+}
+
+fn notification_rule(name: &str, prefix: &str) -> Value {
+    json!({"name":name,"eventTypes":["b2:ObjectCreated:Upload"],"isEnabled":true,"objectNamePrefix":prefix,"targetConfiguration":{"targetType":"webhook","url":"https://example.invalid/hook"}})
+}
+
+#[tokio::test]
+async fn simulator_notification_rules_replace_sort_clear_and_isolate_buckets() {
+    let sim = Simulator::new();
+    let first = sim.seed("notification-first");
+    let second = sim.seed("notification-second");
+    let request = || format!("/b2api/v4/b2_get_bucket_notification_rules?bucketId={first}");
+    let initial = raw(
+        &sim,
+        "GET",
+        &request(),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(initial.status(), 200);
+    assert_eq!(json_of(&initial)["eventNotificationRules"], json!([]));
+    let set = api(&sim,"b2_set_bucket_notification_rules",json!({"bucketId":first,"eventNotificationRules":[notification_rule("zeta","z/"),notification_rule("alpha","a/")]})).await;
+    assert_eq!(set.status(), 200);
+    let fetched = raw(
+        &sim,
+        "GET",
+        &request(),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(fetched.status(), 200);
+    let value = json_of(&fetched);
+    assert_eq!(value["eventNotificationRules"][0]["name"], "alpha");
+    assert_eq!(value["eventNotificationRules"][1]["name"], "zeta");
+    let other = raw(
+        &sim,
+        "GET",
+        &format!("/b2api/v4/b2_get_bucket_notification_rules?bucketId={second}"),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(json_of(&other)["eventNotificationRules"], json!([]));
+    let cleared = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":first,"eventNotificationRules":[]}),
+    )
+    .await;
+    assert_eq!(cleared.status(), 200);
+    let after = raw(
+        &sim,
+        "GET",
+        &request(),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(json_of(&after)["eventNotificationRules"], json!([]));
+}
+
+#[tokio::test]
+async fn simulator_notification_rejects_invalid_updates_without_mutation() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("notification-atomic");
+    let set = api(&sim,"b2_set_bucket_notification_rules",json!({"bucketId":bucket,"eventNotificationRules":[notification_rule("original","original/")]})).await;
+    assert_eq!(set.status(), 200);
+    let duplicate = api(&sim,"b2_set_bucket_notification_rules",json!({"bucketId":bucket,"eventNotificationRules":[notification_rule("same","a/"),notification_rule("same","b/")]})).await;
+    assert_eq!(duplicate.status(), 400);
+    let overlap = api(&sim,"b2_set_bucket_notification_rules",json!({"bucketId":bucket,"eventNotificationRules":[notification_rule("one","a/"),notification_rule("two","a/b/")]})).await;
+    assert_eq!(overlap.status(), 400);
+    assert_eq!(code(&overlap), "prefix_overlap");
+    let mut invalid = notification_rule("invalid", "x/");
+    invalid["targetConfiguration"]["url"] = json!("http://example.invalid/hook");
+    let invalid = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":bucket,"eventNotificationRules":[invalid]}),
+    )
+    .await;
+    assert_eq!(invalid.status(), 400);
+    assert_eq!(code(&invalid), "target_url_protocol_invalid");
+    let fetched = raw(
+        &sim,
+        "GET",
+        &format!("/b2api/v4/b2_get_bucket_notification_rules?bucketId={bucket}"),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(
+        json_of(&fetched)["eventNotificationRules"][0]["name"],
+        "original"
+    );
+    assert_eq!(
+        json_of(&fetched)["eventNotificationRules"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn simulator_notification_validates_limits_secrets_and_wildcard_overlap() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("notification-validation");
+    let many: Vec<_> = (0..26)
+        .map(|i| notification_rule(&format!("rule-{i}"), &format!("p{i}/")))
+        .collect();
+    let response = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":bucket,"eventNotificationRules":many}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "too_many_event_notification_rules");
+    let mut bad_secret = notification_rule("secret", "a/");
+    bad_secret["targetConfiguration"]["hmacSha256SigningSecret"] = json!("too-short");
+    let response = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":bucket,"eventNotificationRules":[bad_secret]}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "signing_secret_invalid");
+    let mut headers = notification_rule("headers", "b/");
+    headers["targetConfiguration"]["customHeaders"] =
+        json!([{"name":"X-Example","value":"one"},{"name":"x-example","value":"two"}]);
+    let response = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":bucket,"eventNotificationRules":[headers]}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "custom_header_name_conflict");
+    let mut wildcard = notification_rule("wildcard", "docs/");
+    wildcard["eventTypes"] = json!(["b2:ObjectCreated:*"]);
+    let response = api(&sim,"b2_set_bucket_notification_rules",json!({"bucketId":bucket,"eventNotificationRules":[wildcard,notification_rule("upload","docs/sub/")]})).await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "prefix_overlap");
+    let read = raw(
+        &sim,
+        "GET",
+        &format!("/b2api/v4/b2_get_bucket_notification_rules?bucketId={bucket}"),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(json_of(&read)["eventNotificationRules"], json!([]));
+}
+
+#[tokio::test]
+async fn simulator_bucket_deletion_discards_notification_state() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("notification-delete");
+    let mut rule = notification_rule("original", "original/");
+    rule["targetConfiguration"]["hmacSha256SigningSecret"] =
+        json!("0123456789abcdef0123456789abcdef");
+    let set = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":bucket,"eventNotificationRules":[rule]}),
+    )
+    .await;
+    assert_eq!(set.status(), 200);
+    let deleted = api(
+        &sim,
+        "b2_delete_bucket",
+        json!({"accountId":ACCOUNT_ID,"bucketId":bucket}),
+    )
+    .await;
+    assert_eq!(deleted.status(), 200);
+    assert!(!sim.lock().notification_rules.contains_key(bucket.as_str()));
+    let read = raw(
+        &sim,
+        "GET",
+        &format!("/b2api/v4/b2_get_bucket_notification_rules?bucketId={bucket}"),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(read.status(), 400);
+}
+
+#[tokio::test]
+async fn simulator_notification_rejects_ipv6_webhook_addresses() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("notification-ipv6");
+    let mut rule = notification_rule("ipv6", "");
+    rule["targetConfiguration"]["url"] = json!("https://[::1]/hook");
+    let response = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":bucket,"eventNotificationRules":[rule]}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "target_url_domain_invalid");
+}
+
+#[tokio::test]
+async fn simulator_notification_rejects_invalid_event_types_without_mutation() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("notification-events");
+    let mut invalid = notification_rule("invalid", "");
+    invalid["eventTypes"] = json!(["b2:not-an-event"]);
+    let response = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":bucket,"eventNotificationRules":[invalid]}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "event_type_invalid");
+    let read = raw(
+        &sim,
+        "GET",
+        &format!("/b2api/v4/b2_get_bucket_notification_rules?bucketId={bucket}"),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(json_of(&read)["eventNotificationRules"], json!([]));
 }
