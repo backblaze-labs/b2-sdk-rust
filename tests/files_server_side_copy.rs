@@ -927,3 +927,156 @@ async fn copy_part_accepts_inclusive_length_boundaries() {
         assert_eq!(response.content_length, length);
     }
 }
+
+#[tokio::test]
+async fn copy_uses_id_from_customer_key() {
+    let (client, mock) = setup().await;
+    let id = b2_sdk::encryption::KeyId::new("key-label").unwrap();
+    let key = key().with_key_id(id).unwrap();
+    let options = CopyOptions::default()
+        .metadata(CopyMetadata::Replace {
+            content_type: "text/plain".into(),
+            info: BTreeMap::new(),
+        })
+        .destination_sse(key, None);
+    client
+        .files()
+        .copy(&source(), &bucket(), "new", options)
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.calls.lock().unwrap()[0].1["fileInfo"]["sse_c_key_id"],
+        "key-label"
+    );
+}
+#[tokio::test]
+async fn copy_rejects_conflicting_key_ids_before_request() {
+    let (client, mock) = setup().await;
+    let id = b2_sdk::encryption::KeyId::new("key-label").unwrap();
+    let key = key().with_key_id(id).unwrap();
+    let error = client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default().destination_sse(key, Some("different".into())),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    assert!(mock.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn copy_rejects_invalid_legacy_key_ids_before_request() {
+    let (client, mock) = setup().await;
+    for id in [
+        "",
+        "bad\nlabel",
+        "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",
+    ] {
+        let error = client
+            .files()
+            .copy(
+                &source(),
+                &bucket(),
+                "new",
+                CopyOptions::default().destination_sse(key(), Some(id.into())),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    }
+    assert!(mock.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn copy_body_has_destination_sse_b2() {
+    let (client, mock) = setup().await;
+    client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default().destination_sse_b2(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.calls.lock().unwrap()[0].1["destinationServerSideEncryption"],
+        json!({"mode":"SSE-B2","algorithm":"AES256"})
+    );
+}
+#[tokio::test]
+async fn copy_rejects_conflicting_destination_encryption() {
+    let (client, mock) = setup().await;
+    let error = client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default()
+                .destination_sse_b2()
+                .destination_sse(key(), None),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    assert!(mock.calls.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn copy_allows_sse_c_source_and_sse_b2_destination() {
+    let (client, mock) = setup().await;
+    mock.replies.lock().unwrap().push_back((
+        200,
+        info_response(Some(("sse_c_key_id", "old")), "text/plain"),
+    ));
+    client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default()
+                .source_sse(key(), None)
+                .destination_sse_b2(),
+        )
+        .await
+        .unwrap();
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls[1].1["sourceServerSideEncryption"]["mode"], "SSE-C");
+    assert_eq!(calls[1].1["fileInfo"], json!({"keep":"value"}));
+    assert_eq!(
+        calls[1].1["destinationServerSideEncryption"],
+        json!({"mode":"SSE-B2","algorithm":"AES256"})
+    );
+}
+
+#[tokio::test]
+async fn sse_b2_copy_preserves_explicit_replacement_key_id_metadata() {
+    let (client, mock) = setup().await;
+    let mut info = BTreeMap::new();
+    info.insert("sse_c_key_id".into(), "business-label".into());
+    client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "new",
+            CopyOptions::default()
+                .source_sse(b2_sdk::encryption::SseCustomerKey::new([7; 32]), None)
+                .destination_sse_b2()
+                .metadata(CopyMetadata::Replace {
+                    content_type: "text/plain".into(),
+                    info,
+                }),
+        )
+        .await
+        .unwrap();
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1["fileInfo"]["sse_c_key_id"], "business-label");
+}

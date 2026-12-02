@@ -40,10 +40,26 @@ pub enum ErrorKind {
     InvalidUrlHost,
     /// A caller-supplied option is invalid (for example a `User-Agent` suffix containing CR/LF).
     InvalidConfig,
+    /// The configured session store returned an I/O or persistence failure.
+    SessionStore,
+    /// Existing bucket replication configuration could not be read safely.
+    ReplicationUnreadable,
+    /// Replication destination was updated, but updating the source failed.
+    ReplicationPartial,
+    /// Existing bucket Object Lock settings could not be read safely.
+    ObjectLockUnreadable,
     /// A response body could not be parsed into its expected shape.
     Serialization,
     /// A caller-supplied stream could not be read. Never retried (R8).
     StreamIo,
+    /// A non-replayable upload failed and its source cannot be retried.
+    NonReplayableUpload,
+    /// The requested operation is unsupported on this platform.
+    Unsupported,
+    /// A cooperative operation was cancelled.
+    Cancelled,
+    /// An operation completed with one or more individual failures.
+    PartialFailure,
 }
 
 /// The heap-allocated body of an [`Error`]. Private: the public surface is the accessors.
@@ -55,6 +71,9 @@ struct ErrorImpl {
     message: String,
     request_id: Option<String>,
     retry_after_secs: Option<u64>,
+    delete_lock_refusal: bool,
+    #[cfg(feature = "unstable-data-plane")]
+    orphaned_file_id: Option<crate::types::FileId>,
     source: Option<BoxError>,
 }
 
@@ -74,6 +93,9 @@ impl Error {
             message: message.into(),
             request_id: None,
             retry_after_secs: None,
+            delete_lock_refusal: false,
+            #[cfg(feature = "unstable-data-plane")]
+            orphaned_file_id: None,
             source: None,
         }))
     }
@@ -121,6 +143,22 @@ impl Error {
         Self::new(ErrorKind::StreamIo, message)
     }
 
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn non_replayable_upload(source: Error) -> Self {
+        let mut error = Self::new(
+            ErrorKind::NonReplayableUpload,
+            "non-replayable upload failed; source cannot be retried",
+        );
+        error.0.status = source.0.status;
+        error.0.code = source.0.code.clone();
+        error.0.request_id = source.0.request_id.clone();
+        error.0.retry_after_secs = source.0.retry_after_secs;
+        if let Some(id) = &source.0.orphaned_file_id {
+            error = error.with_orphaned_upload(id);
+        }
+        error.with_source(Box::new(source))
+    }
+
     /// An API-level error at `status` with `message`, no parsed body code.
     pub(crate) fn api_status(status: u16, message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Api, message).with_status(status)
@@ -141,6 +179,32 @@ impl Error {
     /// Attaches the underlying cause for the [`source`](StdError::source) chain (R4).
     pub(crate) fn with_source(mut self, source: BoxError) -> Self {
         self.0.source = Some(source);
+        self
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn with_cleanup_failure(mut self) -> Self {
+        self.0
+            .message
+            .push_str("; multipart cleanup failed or timed out");
+        self
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn with_orphaned_upload(mut self, id: &crate::types::FileId) -> Self {
+        self.0.orphaned_file_id = Some(id.clone());
+        self.0.message.push_str(&format!(
+            "; multipart cleanup failed or timed out; unfinished file ID: {}",
+            id.as_str()
+        ));
+        self
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn with_cleanup_error(mut self, cleanup: &Self) -> Self {
+        self.0
+            .message
+            .push_str(&format!("; multipart cleanup failed: {cleanup}"));
         self
     }
 
@@ -171,6 +235,9 @@ impl Error {
             message,
             request_id,
             retry_after_secs,
+            delete_lock_refusal: false,
+            #[cfg(feature = "unstable-data-plane")]
+            orphaned_file_id: None,
             source: None,
         }))
     }
@@ -184,6 +251,112 @@ impl Error {
                 |status| format!("B2 returned HTTP {status}"),
             );
         }
+        self
+    }
+
+    /// Preserve only the known upload-token conflict message required by retry classification.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn from_upload_response(
+        response: &Response<Bytes>,
+        secrets: &[&str],
+        headers: Option<&http::HeaderMap>,
+        is_data_request: bool,
+    ) -> Self {
+        let mut error = Self::from_api_response(response);
+        let conflict = is_data_request
+            && error.status() == Some(400)
+            && error
+                .message()
+                .starts_with("more than one upload using auth token");
+        let message = error.message().to_ascii_lowercase();
+        // An observed B2 upload response uses "Sha1 did not match data received":
+        // https://github.com/rclone/rclone/issues/400
+        let checksum = is_data_request
+            && error.status() == Some(400)
+            && error.b2_code() == Some("bad_request")
+            && (message.contains("sha1") || message.contains("sha-1"))
+            && (message.contains("did not match") || message.contains("mismatch"));
+        error = error.without_response_message();
+        if conflict {
+            error.0.message = "more than one upload using auth token".to_owned();
+        } else if checksum {
+            error.0.kind = ErrorKind::ChecksumMismatch;
+            error.0.message = "upload SHA-1 mismatch".to_owned();
+        }
+        error.redact_upload_fields(secrets, headers)
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn sanitize_upload_operation(
+        mut self,
+        secrets: &[&str],
+        headers: Option<&http::HeaderMap>,
+    ) -> Self {
+        self.0.message = self.0.status.map_or_else(
+            || "upload request failed".to_owned(),
+            |status| format!("B2 returned HTTP {status}"),
+        );
+        self.0.source = None;
+        self.redact_upload_fields(secrets, headers)
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    fn redact_upload_fields(mut self, secrets: &[&str], headers: Option<&http::HeaderMap>) -> Self {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use zeroize::Zeroizing;
+        let mut patterns: Vec<Zeroizing<String>> = secrets
+            .iter()
+            .filter(|s| !s.is_empty())
+            .flat_map(|s| {
+                [
+                    Zeroizing::new((*s).to_owned()),
+                    Zeroizing::new(crate::codec::encode_info(s)),
+                ]
+            })
+            .collect();
+        if let Some(headers) = headers {
+            for name in [
+                "x-bz-server-side-encryption-customer-key",
+                "x-bz-server-side-encryption-customer-key-md5",
+            ] {
+                if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
+                    patterns.push(Zeroizing::new(value.to_owned()));
+                    patterns.push(Zeroizing::new(crate::codec::encode_info(value)));
+                    if let Ok(bytes) = STANDARD.decode(value) {
+                        let bytes = Zeroizing::new(bytes);
+                        patterns.push(Zeroizing::new(
+                            bytes.iter().map(|b| format!("{b:02x}")).collect(),
+                        ));
+                        patterns.push(Zeroizing::new(
+                            bytes.iter().map(|b| format!("{b:02X}")).collect(),
+                        ));
+                        if let Ok(text) = std::str::from_utf8(&bytes) {
+                            patterns.push(Zeroizing::new(text.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        let unsafe_field = |field: &str| {
+            patterns
+                .iter()
+                .any(|pattern| !pattern.is_empty() && field.contains(pattern.as_str()))
+        };
+        if self.0.code.as_deref().is_some_and(unsafe_field) {
+            self.0.code = None;
+        }
+        if self.0.request_id.as_deref().is_some_and(unsafe_field) {
+            self.0.request_id = None;
+        }
+        self
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn without_sensitive_details(mut self) -> Self {
+        self.0.message = "notification request failed".to_owned();
+        self.0.code = None;
+        self.0.request_id = None;
+        self.0.source = None;
         self
     }
 
@@ -247,6 +420,16 @@ impl Error {
             error.0.request_id = None;
         }
         error
+    }
+
+    /// Omit untrusted upload transport details, which can include URLs or bearer tokens.
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn without_upload_transport_details(mut self) -> Self {
+        self.0.message = "upload transport failed".to_owned();
+        self.0.code = None;
+        self.0.request_id = None;
+        self.0.source = None;
+        self
     }
 
     /// Classify a download failure without exposing its body, URL, ID, or SSE-C values.
@@ -382,8 +565,16 @@ impl Error {
             ErrorKind::ChecksumMismatch
             | ErrorKind::InvalidUrlHost
             | ErrorKind::InvalidConfig
+            | ErrorKind::SessionStore
+            | ErrorKind::ReplicationUnreadable
+            | ErrorKind::ReplicationPartial
+            | ErrorKind::ObjectLockUnreadable
             | ErrorKind::Serialization
-            | ErrorKind::StreamIo => false,
+            | ErrorKind::StreamIo
+            | ErrorKind::NonReplayableUpload
+            | ErrorKind::Unsupported
+            | ErrorKind::Cancelled
+            | ErrorKind::PartialFailure => false,
         }
     }
 
@@ -395,9 +586,26 @@ impl Error {
             && self.0.code.as_deref() == Some("conflict")
     }
 
-    /// Whether the requested resource was not found (HTTP `404`).
+    /// Whether the service reported HTTP 404 or B2's HTTP 400 `file_not_present`.
     pub fn is_not_found(&self) -> bool {
-        self.0.kind == ErrorKind::Api && self.0.status == Some(404)
+        self.0.kind == ErrorKind::Api
+            && (self.0.status == Some(404)
+                || (self.0.status == Some(400)
+                    && self.0.code.as_deref() == Some("file_not_present")))
+    }
+
+    /// Whether deletion returned HTTP 401 `access_denied`. This can mean retention or a missing
+    /// capability; the service's status, code, and message remain available for diagnosis.
+    pub fn is_lock_refusal(&self) -> bool {
+        self.0.delete_lock_refusal
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn mark_delete_refusal(mut self) -> Self {
+        self.0.delete_lock_refusal = self.0.kind == ErrorKind::Api
+            && self.0.status == Some(401)
+            && self.0.code.as_deref() == Some("access_denied");
+        self
     }
 
     /// The human-readable message (secret-free by construction).
@@ -437,8 +645,26 @@ impl fmt::Display for Error {
             ErrorKind::ChecksumMismatch => write!(f, "checksum mismatch: {}", self.0.message),
             ErrorKind::InvalidUrlHost => write!(f, "invalid URL host: {}", self.0.message),
             ErrorKind::InvalidConfig => write!(f, "invalid configuration: {}", self.0.message),
+            ErrorKind::ReplicationUnreadable => write!(
+                f,
+                "replication configuration unreadable: {}",
+                self.0.message
+            ),
+            ErrorKind::ReplicationPartial => {
+                write!(f, "partial replication setup: {}", self.0.message)
+            }
+            ErrorKind::ObjectLockUnreadable => {
+                write!(f, "Object Lock settings unreadable: {}", self.0.message)
+            }
+            ErrorKind::SessionStore => write!(f, "session store error: {}", self.0.message),
             ErrorKind::Serialization => write!(f, "serialization error: {}", self.0.message),
             ErrorKind::StreamIo => write!(f, "stream I/O error: {}", self.0.message),
+            ErrorKind::NonReplayableUpload => {
+                write!(f, "non-replayable upload error: {}", self.0.message)
+            }
+            ErrorKind::Unsupported => write!(f, "unsupported operation: {}", self.0.message),
+            ErrorKind::Cancelled => write!(f, "cancelled: {}", self.0.message),
+            ErrorKind::PartialFailure => write!(f, "partial failure: {}", self.0.message),
         }
     }
 }

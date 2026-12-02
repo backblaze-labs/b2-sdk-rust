@@ -135,6 +135,8 @@ one pure helper, `validate_range_reply`, unit-tested without I/O and shared with
 
 ## Open questions from the intent
 
+- Dot-segment names: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D2.
+
 All resolved (see the intent for source and rationale):
 
 - Mid-stream retry resumption: re-issue a ranged request by file ID from the next unread byte. (R8)

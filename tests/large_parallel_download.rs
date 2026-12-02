@@ -845,3 +845,38 @@ async fn empty_object_rejects_incorrect_checksum() {
     );
     assert_eq!(reader.verification(), Verification::Failed);
 }
+
+#[tokio::test(start_paused = true)]
+async fn parallel_retry_progress_does_not_double_count() {
+    let (client, mock) = setup().await;
+    *mock.short_once.lock().unwrap() = true;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let output = calls.clone();
+    let mut reader = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
+            ParallelDownloadOptions::default()
+                .chunk_size(2)
+                .concurrency(1)
+                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+        )
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reader.next().await {
+        bytes.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(bytes, b"abcde");
+    let values = calls.lock().unwrap();
+    assert_eq!(values.last(), Some(&(5, 5)));
+    assert!(values.iter().all(|(done, _)| *done <= 5));
+    let requests = mock.calls.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(_, _, range)| range.as_deref() == Some("bytes=2-3"))
+            .count(),
+        2
+    );
+}

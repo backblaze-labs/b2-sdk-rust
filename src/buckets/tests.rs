@@ -166,8 +166,10 @@ async fn bucket_crud_r3_parses_snapshot_and_full_settings() {
     assert_eq!(full.lifecycle_rules.len(), 1);
     assert_eq!(full.revision, 7);
     assert_eq!(
-        full.default_server_side_encryption.unwrap()["mode"],
-        "SSE-B2"
+        full.default_server_side_encryption,
+        Some(crate::types::Encryption::SseB2(
+            crate::types::EncryptionAlgorithm::Aes256
+        ))
     );
     let lock = full.file_lock_configuration.unwrap();
     assert!(lock.is_client_authorized_to_read);
@@ -226,18 +228,22 @@ fn single_field_updates() -> Vec<(&'static str, BucketUpdate, Value)> {
         (
             "corsRules",
             BucketUpdate {
-                cors_rules: Some(vec![json!({"corsRuleName": "x"})]),
+                cors_rules: Some(vec![
+                    json!({"corsRuleName": "validrule", "allowedOrigins": ["https"], "allowedOperations": ["b2_download_file_by_name"], "maxAgeSeconds": 60}),
+                ]),
                 ..Default::default()
             },
-            json!([{"corsRuleName": "x"}]),
+            json!([{"corsRuleName": "validrule", "allowedOrigins": ["https"], "allowedOperations": ["b2_download_file_by_name"], "maxAgeSeconds": 60}]),
         ),
         (
             "lifecycleRules",
             BucketUpdate {
-                lifecycle_rules: Some(vec![json!({"fileNamePrefix": ""})]),
+                lifecycle_rules: Some(vec![
+                    json!({"fileNamePrefix": "", "daysFromHidingToDeleting": 1}),
+                ]),
                 ..Default::default()
             },
-            json!([{"fileNamePrefix": ""}]),
+            json!([{"fileNamePrefix": "", "daysFromHidingToDeleting": 1}]),
         ),
         (
             "ifRevisionIs",

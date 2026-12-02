@@ -9,7 +9,7 @@ implements: docs/product-specs/features/files-hide/spec.md
 ---
 
 # Plan: Hiding and revealing files (from intent.md and spec.md)
-Wave: 3. Depends on: foundation (Wave 0), files-list, files-delete-version.
+Wave: 3. Depends on foundation (Wave 0) and files-list. The delete-version endpoint is used internally for marker deletion; the public delete-version capability is built separately later in the wave.
 
 ## Files that change
 - `src/files/` (`Files::hide`, `Files::reveal`, `Revealed` enum with `Removed` and `NotHidden`, hide-marker result type)
@@ -26,10 +26,13 @@ Wave: 3. Depends on: foundation (Wave 0), files-list, files-delete-version.
 4. Implement `reveal(bucket, name)`: one bounded version read (`bucketId`, `prefix = name`, `startFileName = name`, `maxFileCount = 1`); match the exact name only; if the newest version is `FileEntry::HideMarker`, call `delete_version` on its `fileId` and `fileName` with no `bypassGovernance` (R3, R5). Tests: `reveal_deletes_newest_marker_only`, `reveal_exact_name_not_prefix`.
 5. Newest version is an upload: send no delete and return `NotHidden` (R4). Name with no versions or a different first name: classified not-found, no delete (R11). Tests: `reveal_noop_when_newest_is_upload`, `reveal_absent_name_not_found`.
 6. Remove one marker per call; with two stacked markers one remains (R6). Test: `reveal_removes_one_of_two_markers`.
-7. Not-found on the delete (marker vanished between read and delete) returns success as already revealed (R7). Test: `reveal_tolerates_concurrent_removal`.
-8. Expired-token 401 refreshes once for both hide and reveal (R9). Test: `hide_refreshes_once_on_expired_token`.
+7. A marker that vanished during deletion returns success for B2's HTTP 400 `file_not_present` (and 404 not-found where applicable), without treating other 400 errors as success. Test `reveal_tolerates_concurrent_removal` with a representative B2 error body.
+8. Expired-token 401 refreshes once for hide and for each reveal operation (R9). Tests: `hide_refreshes_once_on_expired_token` and `reveal_refreshes_once_on_expired_token`, exercising both list and delete refresh paths.
 9. Compile-time `assert_send` test inside `tokio::spawn`; `#[non_exhaustive]` on result types (R10).
 10. Rustdoc stating plainly that hide is not delete (no data removed, storage still billed) and that repeat hide adds another marker; changie fragment; fill the demo stub.
+
+- **Simulator endpoint work:** Implement `b2_hide_file` as a new version marker with action `hide`, preserving previous versions; by-name reads and name listings must reflect a latest hide marker while version listing retains it, and deleting one marker must reveal the next version. Return the documented 404 `not_found` for a missing file and reject malformed bucket/name without mutation.
+- Add failing tests for stacked markers, exact-name isolation, hide/reveal, older-version preservation and missing-file errors, then run the existing demo checks offline with dedicated seeded fixtures. Sources: [hide file](https://www.backblaze.com/apidocs/b2-hide-file), [delete file version](https://www.backblaze.com/apidocs/b2-delete-file-version), and R1–R11.
 
 ## Risks
 - Spec Area of concern 1: reveal is read-then-delete and races with writers; deleting an upload by mistake is data loss. The marker-only guard (R3, R4), exact-name match (R5) and delete-by-marker-ID (R7) are the defenses; never delete on a name match alone.
@@ -42,16 +45,10 @@ Wave: 3. Depends on: foundation (Wave 0), files-list, files-delete-version.
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/files_hide.rs` filled; `cargo run` (simulator) reports `files-hide` PASS (not PENDING).
 
+
+## If the green condition fails
+
 If not green after 3 attempts: file issue "files-hide: <blocker>", mark the stub Skipped with the issue link, continue.
-
-## Simulator support (overrides the demo clause above)
-
-The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
-(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
-capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
-verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
-`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
-**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
 
 ## Conformance subchecks (Rust demo), TDD
 
@@ -65,6 +62,11 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `files-hide` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing `MockTransport` unit tests remain required alongside this simulator-backed demo.
+
+
+## Reviewed endpoint details
+
+The existing `Error::is_not_found` checks HTTP 404 only; it does not classify B2's `400
+file_not_present` from `b2_delete_file_version`. Match that code and status explicitly for a
+vanished marker, and preserve all other errors. Planned fixture paths are new files.

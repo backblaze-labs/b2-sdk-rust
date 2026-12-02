@@ -33,6 +33,9 @@ Wave: 1. Depends on: foundation (Wave 0).
 9. Add compile-time `assert_send` test inside `tokio::spawn`; mark public types `#[non_exhaustive]` (R10).
 10. Rustdoc on every public item; add the changie fragment; fill the demo stub.
 
+- **Simulator endpoint work:** Implement `b2_create_key`, `b2_list_keys`, and `b2_delete_key` in `src/transport/simulator.rs` with deterministic IDs and synthetic secrets. Store key metadata separately from the one-time create secret; list/delete must never return that secret. Preserve optional scope, prefix, capabilities and expiry; paginate in stable ID order with `startApplicationKeyId`, `maxKeyCount` and `nextApplicationKeyId`. Validate bucket IDs and malformed requests before mutation; delete exactly the requested key and return a classified error for an unknown ID. The simulator's existing fixed-token/no-capability-enforcement limitation remains explicit; do not imply real key authorization is tested.
+- Write failing offline tests for create/list/delete, one-time secret handling, multiple pages, absent IDs and rejected operations leaving state unchanged. Enable the existing client demo checks in simulator mode and verify each result. Sources: [create](https://www.backblaze.com/apidocs/b2-create-key), [list](https://www.backblaze.com/apidocs/b2-list-keys), [delete](https://www.backblaze.com/apidocs/b2-delete-key), and this capability's R1–R11.
+
 ## Risks
 - Spec Area of concern 1: off-by-one at the lifetime bounds (exactly 1s, exactly 1000 days, `1000 days - 1ns` sent as 86399999). Keep the boundary cases in R4/R5 tests; do not loosen them.
 - Spec Area of concern 2: secret leakage through `Debug`/`Display`/error formatting is a security boundary. The canary test (R3) must cover every error variant; never log the secret in tracing either.
@@ -44,16 +47,10 @@ Wave: 1. Depends on: foundation (Wave 0).
 - A `.changes/unreleased` changie fragment added.
 - The demo stub `../rust-sdk-demo/src/capabilities/keys_crud.rs` filled; `cargo run` (simulator) reports `keys-crud` PASS (not PENDING).
 
+
+## If the green condition fails
+
 If not green after 3 attempts: file issue "keys-crud: <blocker>", mark the stub Skipped with the issue link, continue.
-
-## Simulator support (overrides the demo clause above)
-
-The B2 endpoint(s) this capability uses return `501 unsupported_operation` in the in-crate simulator
-(`client-simulator`), so a simulator-backed demo `PASS` is **not reachable**. The green condition for this
-capability is therefore satisfied by the **unit tests above (MockTransport scripts the responses) + `make
-verify`**. The demo stub `../rust-sdk-demo/src/capabilities/<mod>.rs` is implemented but returns
-`Skipped("simulator does not implement this endpoint — covered by unit tests; run live to exercise end to end")`,
-**not** `PASS` and **not** `PENDING`. A live (`B2_DEMO_MODE=live`) run exercises it end to end.
 
 ## Conformance subchecks (Rust demo), TDD
 
@@ -67,6 +64,4 @@ usage worth exercising — add them.** What each subcheck asserts comes from thi
 (which encodes the deliberate differences from blazer), not blazer's Go.
 
 This capability's **Done** condition is extended: `cargo run` in simulator mode reports `keys-crud` with
-**every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
-Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
-remain the offline gate.
+**every** subcheck `PASS` (not a single stub flip). The existing `MockTransport` unit tests remain required alongside this simulator-backed demo.

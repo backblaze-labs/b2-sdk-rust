@@ -1,0 +1,10 @@
+{
+  "files": [
+    {
+      "fileName": "target",
+      "fileId": "id-two",
+      "action": "start"
+    }
+  ],
+  "nextFileId": null
+}

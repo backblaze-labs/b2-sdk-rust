@@ -68,8 +68,7 @@ blazer `b2/webhook.go` and `b2/webhook_test.go`.
   (`bucketName`), `event_id` (`eventId`), `event_timestamp` (`eventTimestamp`, integer milliseconds since the
   epoch, i64), `event_type` (`eventType`, for example `b2:ObjectCreated:Upload`,
   `b2:ObjectDeleted:Delete`), `event_version` (`eventVersion`, integer), `matched_rule_name`
-  (`matchedRuleName`), `object_name` (`objectName`), `object_size: Option<i64>` (`objectSize`, absent for
-  delete events) and `object_version_id: Option<String>` (`objectVersionId`). Per-event fields that are
+  (`matchedRuleName`), `object_name` (`objectName`), `object_size: Option<i64>` (`objectSize`; `None` means absent, not a delete marker) and `object_version_id: Option<String>` (`objectVersionId`). Per-event fields that are
   absent MUST default (empty string, 0, `None`) rather than fail, as blazer does. An absent, null or
   non-array `events`, a non-object top level, an empty or truncated body, trailing data after the JSON value,
   a wrong-typed field (for example a string `eventTimestamp` or `objectSize`) or an out-of-range integer MUST
@@ -146,3 +145,9 @@ and a catch-all event-type variant. Deduplication is documented as the caller's 
    process. The docs call this out. Owner: Applied AI. Covered by R10 docs.
 3. A signature mismatch reason must not leak which check failed (an oracle). Owner: Applied AI / security
    reviewer. Covered by R2, R3 (one `InvalidSignature` variant).
+
+
+The [B2 Event Notifications reference](https://www.backblaze.com/docs/cloud-storage-event-notifications-reference-guide)
+states that delete events carry a non-null object size and hide markers have size zero. The SDK
+still tolerates absent per-event fields for partial or future payloads; applications must use
+`eventType`, not absence of size, to distinguish event kinds.

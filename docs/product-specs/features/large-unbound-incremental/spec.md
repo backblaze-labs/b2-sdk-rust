@@ -19,19 +19,18 @@ and uploads each full slab as a numbered part (through the concurrency bound), h
 finishes with the ordered `partSha1Array`.
 
 ## What it does not do
-No whole-file SHA-1 at start (unknown for an unbounded stream); no resume (the source cannot be re-read,
-see `large-resume`); no automatic retry of the source stream; no disk-backed slab buffer in the first
+No invented whole-file SHA-1 for a single-pass stream; no resume for a source that cannot be re-read
+(see `large-resume`); no automatic retry of a single-pass source stream; no disk-backed slab buffer in the first
 version; no sources with known size (use `files-upload`); no multi-stream concatenation.
 
 ## Limits & caveats
-The size is unknown, so `large_file_sha1` is not written; integrity rests on per-part SHA-1s checked by
-B2, and a later download has no whole-file checksum to verify (`contentSha1` is `none`). EOF on the first
+For a single-pass stream without a supplied checksum, `large_file_sha1` is omitted; integrity rests on
+per-part SHA-1s checked by B2, and a later download has no whole-file checksum to verify (`contentSha1`
+is `none`). A replayable stream without a supplied checksum is prehashed in a bounded-memory pass. EOF on the first
 read below one part size is a single upload; a stream of exactly one part size followed by EOF is also a
 single upload. A part-sized stream with more data is a large file with at least 2 parts. A stream longer
 than 10,000 parts of the chosen size fails when part 10,001 is reached, so pick a part size for the
-expected maximum. Peak memory is `concurrency x part size` plus one slab being filled. The source is not
-replayable, so a failed part is retried from its buffered slab only; a source read error is
-non-retryable.
+expected maximum. Peak memory is `concurrency x part size` plus one slab being filled. A failed part is retried from its buffered slab only; a source read error is non-retryable.
 
 Sources: Core SDKs page §9 (part size, checksums), Go SDK usage guide "Stream uploads with io.Reader"
 (`Writer.Write`, `ReadFrom`, buffering), wire rules on exact length and large-file checksum. Where the
@@ -49,8 +48,8 @@ failure (R9; blazer has no client-side check, B2 rejects part 10,001) and cancel
 
 ## Requirements
 
-- **R1.** `upload_stream(bucket_id, name, reader, options)` MUST accept an `AsyncRead + Send + Unpin` (or a
-  byte `Stream`) of unknown length and read it in slabs of the configured part size (default the
+- **R1.** `files().upload(bucket_id, name, UploadStream::new(stream), options)` MUST accept a byte
+  `Stream` of unknown length and read it in slabs of the configured part size (default the
   recommended part size from authorize, 100 MB if unknown; minimum 5 MB). — Verify:
   `stream_slabs_match_part_size` with a reader yielding odd-sized chunks.
 - **R2.** If EOF is reached before the first slab is full, the SDK MUST perform a single `b2_upload_file`
@@ -64,10 +63,12 @@ failure (R9; blazer has no client-side check, B2 rejects part 10,001) and cancel
 - **R5.** Each slab MUST be uploaded with its own SHA-1 and an exact `Content-Length` (no chunked
   encoding), and the final slab MAY be smaller than the part size. — Verify:
   `stream_part_headers_exact_length_and_sha1` and `stream_final_short_part_allowed`.
-- **R6.** `b2_finish_large_file` MUST receive `partSha1Array` in part order; `large_file_sha1` MUST NOT be
-  written unless the caller supplied the whole-file SHA-1 in the options (then it is sent as given in the start
-  info), and the result MUST report the whole-file checksum as unavailable otherwise. — Verify:
-  `stream_finish_orders_part_sha1s` `stream_has_no_large_file_sha1` and `stream_caller_supplied_sha1_written_to_info`.
+- **R6.** `b2_finish_large_file` MUST receive `partSha1Array` in part order. A supplied whole-file SHA-1
+  is sent at start; otherwise a replayable source is prehashed in a bounded pass. For a single-pass source
+  without a supplied digest, omit `large_file_sha1` and report whole-file verification unavailable.
+  Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D7. — Verify:
+  `unknown_length_replayable_multipart_hashes_before_start`, `unknown_stream_preserves_caller_supplied_sha1`,
+  and `unknown_length_stream_dispatches_single_and_multipart_at_threshold`.
 - **R7.** Slab reading MUST be backpressured by the concurrency bound of `large.concurrent_parts`; at most
   `concurrency` slabs plus the one being filled MAY be buffered. — Verify:
   `stream_memory_bounded_by_concurrency` with a counting buffer gauge and a fast reader.
@@ -76,8 +77,9 @@ failure (R9; blazer has no client-side check, B2 rejects part 10,001) and cancel
   read error, non-retryable. — Verify: `stream_part_retry_from_buffer` and
   `stream_source_error_cancels_and_is_not_retried`.
 - **R9.** A stream that would need more than 10,000 parts MUST fail with `InvalidConfig` naming the limit,
-  cancel the large file, and not upload part 10,001. — Verify: `stream_exceeding_10000_parts_fails` using
-  a minimum-size part configuration in a mock-sized test.
+  cancel the large file, and not upload part 10,001. — Verify:
+  `unknown_stream_part_limit_rejects_part_10001` and
+  `unknown_stream_limit_cancels_without_uploading_extra_part` with a mock-sized limit.
 - **R10.** Dropping the future MUST stop reading the source, abort in-flight parts and cancel the large
   file. — Verify: `stream_drop_stops_reading_and_cancels`.
 
@@ -88,8 +90,9 @@ is full or EOF. The first slab decides the path: a short or exact-length-with-EO
 `files-upload` single-request path (a peek read of one byte distinguishes "exactly one part" from "more
 data"); otherwise a `LargeUpload` job starts and each slab is handed, with its part number and SHA-1, to
 the concurrent engine (`large-concurrent-parts`) after a permit is acquired. A fixed pool of
-`concurrency + 1` buffers provides the memory bound. File info carries `large_file_sha1` only if the caller supplied it. The slab
-pool and reader live in `src/large/stream.rs`.
+`concurrency + 1` buffers provides the memory bound. File info carries `large_file_sha1` when supplied or
+precomputed from a replayable source. The slab
+reader and scheduler live in `src/files/large_upload.rs`; the one-shot source is in `src/files/upload.rs`.
 
 ## How each constraint in the intent is met
 
@@ -103,8 +106,8 @@ pool and reader live in `src/large/stream.rs`.
 
 ## Open questions from the intent
 
-- `large_file_sha1` for unknown length: resolved, omitted unless the caller supplies the digest (R6). Source:
-  blazer `b2/writer.go:906-907`.
+- `large_file_sha1` for unknown length: Resolved: see
+  `docs/exec-plans/active/rust-sdk-build/decisions.md` §D7. (R6)
 - File-backed slab buffer: resolved, not in the first version; in-memory only (R7). Blazer ships a file buffer; the
   deferral is a recommendation.
 

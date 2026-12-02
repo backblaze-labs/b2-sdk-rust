@@ -4,11 +4,45 @@
 //! download files covered by its prefix until expiry. An authorized URL uses the whole object name
 //! as its prefix, so it also authorizes longer names beginning with that name. It is not an
 //! exact-resource signed URL. Both values redact their `Debug` and `Display` output.
+//!
+//! # Raw-path sending recipe
+//!
+//! The default `reqwest-backend` feature provides a raw-path-preserving transport for native
+//! by-name URLs. This example needs direct `http`, `bytes`, `futures-util`, and `tokio` dependencies
+//! (Tokio's `io-util` feature). Pass a plain URL or `AuthorizedUrl::expose()` as `url`; do not log
+//! the latter because it contains a bearer token. The caller checks status and handles body errors;
+//! this low-level recipe does not add the SDK download helpers' retries or checksum verification.
+//!
+//! ```no_run
+//! # #[cfg(feature = "reqwest-backend")]
+//! use b2_sdk::transport::{HostPolicy, HttpTransport, ReqwestTransport};
+//! # #[cfg(feature = "reqwest-backend")]
+//! use futures_util::StreamExt;
+//! # #[cfg(feature = "reqwest-backend")]
+//! use tokio::io::AsyncWriteExt;
+//!
+//! # #[cfg(feature = "reqwest-backend")]
+//! async fn save_native_url(url: &str, mut output: impl tokio::io::AsyncWrite + Unpin)
+//!     -> Result<(), Box<dyn std::error::Error>>
+//! {
+//!     let request = http::Request::get(url).body(bytes::Bytes::new())?;
+//!     let transport = ReqwestTransport::new(HostPolicy::Strict)?;
+//!     let response = transport.execute_stream(request).await?;
+//!     if !response.status().is_success() {
+//!         return Err(format!("download returned HTTP {}", response.status()).into());
+//!     }
+//!     let mut body = response.into_body();
+//!     while let Some(chunk) = body.next().await {
+//!         output.write_all(&chunk?).await?;
+//!     }
+//!     Ok(())
+//! }
+//! ```
 
 use crate::Secret;
 use crate::client::Client;
 use crate::error::Error;
-use crate::types::{BucketId, BucketName};
+use crate::types::{BucketId, BucketName, bucket::BucketRef};
 use bytes::Bytes;
 use serde::Deserialize;
 use std::fmt;
@@ -55,8 +89,9 @@ impl UrlClient {
     }
 
     /// Build an unauthenticated URL using the current session's validated download host.
-    /// Names containing a `.` or `..` path segment are rejected because URL parsers normalize
-    /// those segments. See the [WHATWG URL path parser](https://url.spec.whatwg.org/#path-state).
+    /// The returned string preserves `.` and `..`; callers must use a client that preserves the
+    /// raw request path, because [URL parsers may normalize those segments](https://url.spec.whatwg.org/#path-state).
+    /// See the module's raw-path sending recipe for a supported way to send it.
     pub fn download_url(&self, bucket: &BucketName, name: &str) -> Result<String, Error> {
         let name = crate::codec::encode_download_name(name)?;
         Ok(format!(
@@ -126,14 +161,20 @@ impl UrlClient {
     }
 
     /// Obtain a prefix-scoped bearer credential URL; the entire name is the authorized prefix.
-    /// `bucket_id` and `bucket` must identify the same bucket.
+    /// The opaque bucket reference supplies the matched ID and name without a lookup.
+    /// Obtain it via `Bucket::bucket_ref` from a create, list, get or update response, or via
+    /// `Client::allowed_bucket_ref` for a named allowed bucket in the current session. Issuing the
+    /// token requires `shareFiles`. An unrestricted key generally needs `listBuckets` to obtain a
+    /// list/get response, or `writeBuckets` to update an already known ID; create also lists first
+    /// and needs both capabilities. A restricted key with a named allowed bucket needs no extra
+    /// bucket lookup or capability to obtain its reference. A reference may also be reused across
+    /// clients.
     /// The URL also authorizes files whose names start with that prefix, not just this file.
-    /// Names containing `.` or `..` path segments are rejected before requesting a token,
-    /// because URL parsers normalize those segments.
+    /// The returned string preserves `.` and `..`; use an HTTP client that does not normalize
+    /// the path when sending it.
     pub async fn auth_url(
         &self,
-        bucket_id: &BucketId,
-        bucket: &BucketName,
+        bucket: &BucketRef,
         name: &str,
         ttl: Duration,
         disposition: Option<&str>,
@@ -146,9 +187,9 @@ impl UrlClient {
         // Validate before issuing a credential, then use the current host after any auth refresh.
         crate::codec::encode_download_name(name)?;
         let token = self
-            .auth_token_with_disposition(bucket_id, name, ttl, disposition)
+            .auth_token_with_disposition(bucket.id(), name, ttl, disposition)
             .await?;
-        let url = self.download_url(bucket, name)?;
+        let url = self.download_url(bucket.name(), name)?;
         let mut url = format!("{url}?Authorization={}", form(token.expose()));
         if let Some(value) = disposition {
             url.push_str("&b2ContentDisposition=");

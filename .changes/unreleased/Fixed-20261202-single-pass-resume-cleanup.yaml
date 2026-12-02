@@ -1,0 +1,3 @@
+kind: Fixed
+body: Cancel newly started single-pass multipart uploads on failure when resume is enabled; report the unfinished file ID if cancellation fails.
+time: 2026-12-02T00:00:00Z

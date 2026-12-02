@@ -16,7 +16,7 @@ Wave: 3. Depends on: foundation (Wave 0). Pure functions, no client or transport
 - `src/lib.rs` — re-exports.
 - `Cargo.toml` — `hmac`, `sha2`, `subtle`/`hex` and `secrecy` only if not already present (no web-framework dependency).
 - `tests/webhook.rs` — tests below, plus a doc-test with the caller's capped read.
-- `tests/fixtures/v4/` — verbatim event-notification payload (all eleven fields), a batch with partial events and a delete without size, and unknown-field/unknown-type payloads.
+- `tests/fixtures/v4/` — verbatim event-notification payload (all eleven fields), a batch with partial events, a delete with a size, and a zero-size hide marker, and unknown-field/unknown-type payloads.
 - `.changes/unreleased/` — changie fragment.
 - `../rust-sdk-demo/src/capabilities/bucket_inbound_webhook.rs` — fill the stub.
 
@@ -58,3 +58,17 @@ This capability's **Done** condition is extended: `cargo run` in simulator mode 
 **every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
 Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
 remain the offline gate.
+
+
+## Verification details
+
+The [spec](../../../product-specs/features/bucket-inbound-webhook/spec.md) defines R1–R10; fixture
+paths above are planned files. The [B2 event reference](https://www.backblaze.com/docs/cloud-storage-event-notifications-reference-guide)
+states that deletes have non-null sizes and hide markers have size zero. Missing `objectSize` is
+tolerated as a partial event but does not identify its event type.
+
+Behavioral tests cannot prove timing safety. Require `Mac::verify_slice` from the HMAC library and
+a focused source-contract test that fails if that call is replaced; this is a regression guard, not
+a proof of constant-time execution. Review the cryptographic boundary and dependency separately.
+The public module is gated behind `unstable-data-plane`; document bounded reads, raw-byte input,
+replay/deduplication and the redacted error contract.

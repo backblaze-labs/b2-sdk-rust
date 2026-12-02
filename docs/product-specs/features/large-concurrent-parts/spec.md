@@ -26,8 +26,9 @@ themselves).
 ## Limits & caveats
 Concurrency must be 1 to 32; the default is 4. Peak memory for part buffers is `concurrency x part size`:
 at the 100 MB default part size and concurrency 4 that is 400 MB, and at 32 it is 3.2 GB. Large part sizes
-with high concurrency can exhaust memory; callers choose both. Parts complete out of order, but the
-finish call is always ordered. Upload URLs are not shared between in-flight parts.
+with high concurrency can exhaust memory; callers choose both. Unknown-length sources additionally
+may retain one lookahead slab, as specified in `large-unbound-incremental` R7. Parts complete out of
+order, but the finish call is always ordered. Upload URLs are not shared between in-flight parts.
 
 Sources: Core SDKs page §9 (parts at once, a small pool such as 4), the Go SDK usage guide
 (`ConcurrentUploads`), Gemini §3.2 (bounded concurrency, cancellation safety). Where the research and the
@@ -49,8 +50,9 @@ upper cap; the 1..=32 range is a recommendation (blazer silent).
   `concurrency_never_exceeds_bound`, a mock transport that records peak simultaneous `b2_upload_part`
   calls with 40 parts at concurrency 3 and asserts peak is 3.
 - **R3.** Peak buffered bytes MUST NOT exceed `concurrency x part size`; the buffer is released when the
-  part finishes or fails. — Verify: `concurrency_peak_buffered_bytes_bounded` using a counting allocator
-  or buffer-pool gauge.
+  part finishes or fails. For unknown-length streams the additional lookahead slab is governed by
+  `large-unbound-incremental` R7. — Verify: `blocked_parts_apply_backpressure_to_known_and_unknown_sources`
+  and `unknown_concurrency_one_buffers_at_most_one_lookahead_slab`.
 - **R4.** With `concurrency = 1` the upload MUST be equivalent to the sequential protocol. — Verify:
   `concurrency_1_matches_sequential_request_order`.
 - **R5.** Part results MUST be recorded by part number so `b2_finish_large_file` receives `partSha1Array`
@@ -79,7 +81,7 @@ reads and hashes the slice into a part buffer, then spawns a task that owns the 
 the part with its own URL and returns `(number, Sha1Digest)`. The loop also drains `join_next()` to
 surface the first error promptly. On error, `JoinSet::abort_all` runs and the large file is cancelled. A
 guard in the job aborts the set if the future is dropped. Results fill a `Vec<Option<Sha1Digest>>`
-indexed by part number. Code lives in `src/large/concurrent.rs`.
+indexed by part number. The option lives in `src/files/upload.rs`; the scheduler and abort guard live in `src/files/large_upload.rs`.
 
 ## How each constraint in the intent is met
 
