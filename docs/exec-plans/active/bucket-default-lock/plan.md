@@ -27,7 +27,7 @@ Also depends on: bucket-crud (Wave 1).
 3. Update: `default_retention` `Keep` omits the key; `Clear` sends `"defaultRetention":{"mode":null}` (recommendation, confirm live before release) (R3).
 4. Parse the `fileLockConfiguration` envelope; hidden is distinct from not-enabled; null mode or unit means no default; unknown mode maps to the catch-all (R4).
 5. Validation: zero period and mode-without-period (or the reverse) give `InvalidConfig` (R5).
-6. No disable path: never send `fileLockEnabled: false`; on update send `true` only when enabling a bucket that does not already have it (R6).
+6. No disable path: never send `fileLockEnabled: false`; on update pre-read the bucket and send `true` only when enabling a bucket that does not already have it (R6).
 7. Surface service errors via `b2_code()` (R7); never touch `b2_update_file_retention` (R8).
 8. Fill the demo stub, add the changie fragment, run `make verify`.
 
@@ -58,3 +58,24 @@ This capability's **Done** condition is extended: `cargo run` in simulator mode 
 **every** subcheck `PASS` (not a single stub flip). For a simulator-unsupported capability (see its
 Simulator-support note), the subchecks run in the gated live pass and the `MockTransport` unit tests
 remain the offline gate.
+
+
+## API, state read and documentation
+
+Keep the existing public `BucketCreate.file_lock_enabled: Option<bool>` for compatibility; omit
+`None` and `Some(false)` on serialization. Add an analogous update field: false is ignored and
+only true can request enablement. An enable update reads the bucket by ID, omits the flag when
+already enabled, and sends true when disabled. If the read fails or its envelope is hidden,
+return a typed unreadable-state error without an update. Use the read revision unless the caller
+provided one; test hidden, already-enabled, disabled, false and stale-revision paths.
+
+Keep `Bucket.file_lock_configuration` as raw data and add a typed accessor. Typed retention
+requires a mode and a period by construction. Reject zero duration before a network call and
+assert malformed response data cannot construct a mode without a period. The service owns the
+upper retention bound (including years conversion); surface its error unchanged. B2 documents
+[retention limits](https://www.backblaze.com/docs/cloud-storage-object-lock).
+
+Document the irreversible nature of Object Lock and compliance retention, the required
+permissions, clear's unconfirmed service behavior (tracked in #49), and the lack of a disable
+operation. Include a compiling example of create-with-lock followed by update-with-retention,
+Keep versus Clear, and invalid duration. Fixture names above are proposed new files.

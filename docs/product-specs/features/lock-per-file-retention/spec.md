@@ -29,7 +29,7 @@ The bucket must have Object Lock enabled, otherwise B2 rejects the call. The key
 `writeFileRetentions` capability (and `readFileRetentions` to read it back); B2 stays the authority. Extending
 retention is always allowed; shortening or clearing governance needs the bypass option; compliance can only be
 extended. The timestamp is milliseconds since the Unix epoch. The call sets absolute state, so repeating the
-same request is safe (recommendation, blazer silent).
+same request is in the shared idempotent retry set (blazer `base/base.go` `Idempotent`).
 
 Sources: Go SDK usage guide, "Apply Object Lock and legal hold"; B2 Object Lock documentation; blazer
 `docs/object-lock.md` and `b2/lock.go`.
@@ -43,10 +43,10 @@ Sources: Go SDK usage guide, "Apply Object Lock and legal hold"; B2 Object Lock 
   `update_retention_request_body` asserts the exact JSON against a mock transport.
 - **R2.** `RetentionMode` MUST serialize to the exact strings `governance` and `compliance` and carry an
   `Unknown(String)` catch-all that round-trips unrecognized modes on read without error. Passing `Unknown` to
-  `update_retention` MUST fail locally with `InvalidArgument` and send no request. — Verify:
+  `update_retention` MUST fail locally with `ErrorKind::InvalidConfig` and send no request. — Verify:
   `retention_mode_wire_strings`, `retention_mode_unknown_roundtrip` and `unknown_mode_rejected_without_request`.
 - **R3.** `retain_until` MUST be a `SystemTime`/`DateTime` converted to integer milliseconds since the Unix
-  epoch, sent as a JSON number; a value before the epoch MUST be rejected locally as `InvalidArgument`
+  epoch, sent as a JSON number; a value before the epoch MUST be rejected locally as `ErrorKind::InvalidConfig`
   (recommendation, blazer silent: it only rejects the zero time). — Verify:
   `retain_until_millis_conversion` and `retain_until_before_epoch_rejected`.
 - **R4.** `None` (clear retention) MUST send `"fileRetention": {"mode": null, "retainUntilTimestamp": null}`
@@ -55,7 +55,7 @@ Sources: Go SDK usage guide, "Apply Object Lock and legal hold"; B2 Object Lock 
   compliance retention is never clearable. — Verify: `clear_retention_body_has_null_mode_and_timestamp` and
   `clear_retention_without_bypass_sends_false`.
 - **R5.** The success response MUST be parsed into `UpdatedRetention { file_id, file_name, retention }`
-  (`#[non_exhaustive]`), preserving a null retention as `None`. Blazer discards this response, so the shape is
+  (`#[non_exhaustive]`), representing null as `FileRetentionState::Unset` and an unreadable envelope as `FileRetentionState::Unauthorized`. Blazer discards this response, so the shape is
   taken from the B2 API reference: the parser MUST accept `fileRetention` both as the flat
   `{ mode, retainUntilTimestamp }` object and as the read envelope `{ isClientAuthorizedToRead, value }`.
   — Verify: `update_retention_response_parsing` using a verbatim v4 fixture, plus
@@ -68,7 +68,7 @@ Sources: Go SDK usage guide, "Apply Object Lock and legal hold"; B2 Object Lock 
   `retention_unauthorized_not_unset` and `retention_unset_from_null_value`.
 - **R7.** A non-2xx response from B2 (for example Object Lock not enabled, compliance shortening, missing
   capability) MUST surface as a classified `Error` exposing `b2_code`, HTTP status and `request_id`, with
-  `is_retryable() == false` for 4xx; the SDK MUST NOT retry or alter the request. — Verify:
+  `is_retryable() == false` for permanent 4xx refusals; expired-token refresh and transient 408/429/5xx follow the shared idempotent retry policy, without changing the request. — Verify:
   `compliance_shortening_error_classified` using a mock 400 fixture.
 - **R8.** Empty `file_name` or `file_id` MUST be rejected locally before any request. — Verify:
   `empty_identifiers_rejected_without_request` (mock counts zero requests).
@@ -79,8 +79,8 @@ Sources: Go SDK usage guide, "Apply Object Lock and legal hold"; B2 Object Lock 
 
 ## Design (Rust, async)
 
-`FileRetention { mode: RetentionMode, retain_until: DateTime }` lives in `core-types`; the wire form uses
-`retainUntilTimestamp` in milliseconds. `files().update_retention` builds the request, calls the shared
+`FileRetention { mode: RetentionMode, retain_until: SystemTime }` lives in `core-types`; the wire form uses
+`retainUntilTimestamp` in milliseconds; pre-epoch or values exceeding signed 64-bit milliseconds are rejected locally. `files().update_retention` builds the request, calls the shared
 authorized JSON POST helper and deserializes the response. `UpdateRetentionOptions` is defined in
 `lock-bypass-governance` and defaults to no bypass. Errors are mapped by the shared classifier in
 `foundation/errors-retries`.
@@ -108,6 +108,8 @@ authorized JSON POST helper and deserializes the response. `UpdateRetentionOptio
 | Compliance never shortened | R4, R7 (service enforces, SDK never retries or rewrites) |
 | Async, v4, no new deps | R1, R10 |
 | Upload-time retention elsewhere | scope boundary, "What it does not do" |
+
+Per-file retention uses an absolute timestamp. The SDK checks timestamp representability; B2 validates the accepted timestamp range and returns any service error. The documented 1–3,000-day range for default bucket retention is not imposed on this per-file API. See [b2_update_file_retention](https://www.backblaze.com/apidocs/b2-update-file-retention).
 
 ## Open questions from the intent
 

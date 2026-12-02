@@ -4,19 +4,19 @@
 //! The default [`InMemoryStore`] holds it for the process; [`FileStore`] persists it as a JSON
 //! document. The application key is **never** stored — only the token and endpoints, exactly the
 //! fields blazer's `AuthData` persists. A corrupt, oversized (> 1 MiB) or key-mismatched file is a
-//! cache miss, not an error, so construction falls back to a fresh authorize.
-//! On Unix, existing FileStore parent directories must have no group, other, or special
-//! permission bits. An unsafe parent disables best-effort persistence, so new clients reauthorize.
+//! cache miss for `Client::new`; direct store loads report corruption as `SessionStoreError::Invalid`.
+//! Clearing is best-effort by key ID, without cross-process locking: another writer can race the
+//! identity check and removal. An unidentifiable corrupt cache is left in place until a later save.
 
 use crate::types::auth::Allowed;
 use crate::types::{AccountId, B2TimestampMillis};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 /// Maximum cached-session file size; a larger file is treated as corrupt (blazer
 /// `maxAccountInfoFileBytes = 1 << 20`).
@@ -68,117 +68,257 @@ impl fmt::Debug for StoredSession {
     }
 }
 
-/// A cache for an authorized session, keyed by application key ID.
-pub trait SessionStore: Send + Sync + fmt::Debug {
-    /// Returns a cached session for `application_key_id`, or `None` on any miss (absent, corrupt,
-    /// oversized or key-mismatched).
-    fn load(&self, application_key_id: &str) -> Option<StoredSession>;
-    /// Stores `session` on a best-effort basis. This method has no `Result`, so storage failures
-    /// are not reported to the caller. On Unix, [`FileStore`] silently disables persistence when
-    /// its parent directory has any group or other permission bit. Saves discard the error,
-    /// loads miss, and each new client using that store reauthorizes.
-    fn save(&self, session: &StoredSession);
+/// A failure loading, writing, or clearing a session cache.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SessionStoreError {
+    /// The stored document is corrupt, unsupported or too large.
+    Invalid(String),
+    /// A filesystem or other I/O failure, including unsafe permissions.
+    Io(std::io::Error),
+}
+impl fmt::Display for SessionStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(_) => f.write_str("invalid stored session"),
+            Self::Io(e) => write!(f, "session store I/O: {e}"),
+        }
+    }
+}
+impl std::error::Error for SessionStoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+impl From<std::io::Error> for SessionStoreError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
 }
 
-/// The default store: holds one session per key ID for the life of the process.
+/// A cache for authorized sessions. `Invalid` means corrupt data, not an I/O failure.
+/// Methods execute on the client's blocking pool; custom implementations must be thread-safe.
+pub trait SessionStore: Send + Sync + fmt::Debug {
+    /// Load a matching cached session, or return `None` for a missing or different key.
+    fn load(&self, application_key_id: &str) -> Result<Option<StoredSession>, SessionStoreError>;
+    /// Save a session; construction failures are returned, refresh failures are queued as warnings.
+    fn save(&self, session: &StoredSession) -> Result<(), SessionStoreError>;
+    /// Clear a stale session for this key. A missing entry is not an error; refresh failures are queued as warnings.
+    fn clear(&self, application_key_id: &str) -> Result<(), SessionStoreError>;
+}
+
+/// The default in-memory session cache.
 #[derive(Debug, Default)]
 pub struct InMemoryStore {
     sessions: Mutex<HashMap<String, StoredSession>>,
 }
-
 impl InMemoryStore {
-    /// Creates an empty store.
+    /// Creates an empty cache.
     pub fn new() -> Self {
         Self::default()
     }
 }
-
 impl SessionStore for InMemoryStore {
-    fn load(&self, application_key_id: &str) -> Option<StoredSession> {
-        self.sessions
+    fn load(&self, id: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+        Ok(self
+            .sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(application_key_id)
-            .cloned()
+            .get(id)
+            .cloned())
     }
-
-    fn save(&self, session: &StoredSession) {
+    fn save(&self, session: &StoredSession) -> Result<(), SessionStoreError> {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(session.application_key_id.clone(), session.clone());
+        Ok(())
     }
-}
-
-/// A file-backed store. Writes a JSON document atomically with a private parent directory (0700) and
-/// a private file (0600) on Unix. Reuses a session only for the same key ID with all fields present.
-/// Existing Unix parents must already have no group, other, or special permission bits.
-/// With an unsafe parent, best-effort saves silently discard the error and loads miss.
-/// A bare filename such as `session.json` uses the current directory as its parent.
-#[derive(Debug)]
-pub struct FileStore {
-    path: PathBuf,
-}
-
-impl FileStore {
-    /// Creates a store backed by `path`. The file is read and written lazily.
-    ///
-    /// On Unix, use a dedicated private parent directory (0700). For a bare filename, the parent
-    /// is the current directory. Any group, other, or special permission bit on the parent
-    /// silently disables persistence: [`SessionStore::save`] discards the error and returns `()`,
-    /// [`SessionStore::load`] returns `None`, and each new client using this store reauthorizes.
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
-    }
-
-    fn try_load(&self, application_key_id: &str) -> Option<StoredSession> {
-        let parent = self
-            .path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        validate_private_parent(parent).ok()?;
-        let meta = std::fs::metadata(&self.path).ok()?;
-        if !meta.is_file() || !private_file_mode(&meta) || meta.len() > MAX_BYTES {
-            return None;
-        }
-        let bytes = std::fs::read(&self.path).ok()?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return None;
-        }
-        let session: StoredSession = serde_json::from_slice(&bytes).ok()?;
-        (session.application_key_id == application_key_id).then_some(session)
-    }
-
-    fn try_save(&self, session: &StoredSession) -> std::io::Result<()> {
-        let parent = self
-            .path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        create_private_parent_if_missing(parent)?;
-        validate_private_parent(parent)?;
-
-        let json = serde_json::to_vec(session)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        let mut temp = create_private_temp_file(parent)?;
-        temp.write_all(&json)?;
-        temp.as_file().sync_all()?;
-        persist_temp_file(temp, &self.path)?;
+    fn clear(&self, id: &str) -> Result<(), SessionStoreError> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         Ok(())
     }
 }
 
-impl SessionStore for FileStore {
-    fn load(&self, application_key_id: &str) -> Option<StoredSession> {
-        self.try_load(application_key_id)
+/// File-backed authorization cache. The caller supplies the path and keeps its directory private.
+/// It contains a bearer token, but never the application key; it is not encrypted at rest.
+/// On Unix the parent must have no group, other, or special permission bits.
+/// An existing session file must be exactly 0600. A bare filename uses the current directory.
+/// On Windows mode bits do not enforce privacy; use a directory protected by an appropriate ACL.
+/// Corrupt or oversized data is `Invalid` and is treated as a cache miss by `Client::new`; I/O
+/// errors, including unsafe permissions, are returned. Concurrent processes use atomic replacement
+/// rather than cross-process locks, so the last complete write wins. A keyed clear checks the
+/// cached key before removing it, but that check is not atomic with a concurrent process's write;
+/// avoid sharing one cache path between different application keys.
+/// When migrating from a store that accepted loose modes, use a dedicated private directory
+/// (0700 on Unix) and a 0600 session file. The store does not change existing permissions.
+/// FileStore::new is infallible and does not access the filesystem. Validation occurs during
+/// Client::new or the first direct store operation; unsafe modes return a session-store I/O error.
+/// This follows [blazer's cache mode checks](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/accountinfo.go#L263-L295).
+///
+/// ```no_run
+/// use std::sync::Arc;
+/// use b2_sdk::{Client, ClientOptions, ErrorKind};
+/// use b2_sdk::auth::FileStore;
+/// # async fn example() -> Result<(), b2_sdk::Error> {
+/// let store = Arc::new(FileStore::new("/private/path/session.json"));
+/// let client = Client::new("key-id", "application-key", ClientOptions::new().session_store(store)).await;
+/// match client {
+///     Ok(_client) => {},
+///     Err(e) if e.kind() == ErrorKind::SessionStore => return Err(e),
+///     Err(e) => return Err(e),
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct FileStore {
+    path: PathBuf,
+    gate: Mutex<()>,
+}
+impl FileStore {
+    /// Create a file store. The path is not opened until the first store operation.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            gate: Mutex::new(()),
+        }
     }
-
-    fn save(&self, session: &StoredSession) {
-        let _ = self.try_save(session);
+    fn parent(&self) -> &Path {
+        self.path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+    }
+    fn read_locked(&self, id: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+        if !private_dir(self.parent(), false)? {
+            return Ok(None);
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = match opts.open(&self.path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let meta = file.metadata()?;
+        check_private_file(&meta)?;
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "session path is not a file",
+            )
+            .into());
+        }
+        if meta.len() > MAX_BYTES {
+            return Err(SessionStoreError::Invalid("oversized document".into()));
+        }
+        let mut bytes = Zeroizing::new(Vec::new());
+        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(SessionStoreError::Invalid("oversized document".into()));
+        }
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|_| SessionStoreError::Invalid("invalid JSON".into()))?;
+        if value.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+            return Err(SessionStoreError::Invalid("unsupported version".into()));
+        }
+        value
+            .as_object_mut()
+            .ok_or_else(|| SessionStoreError::Invalid("invalid document".into()))?
+            .remove("version");
+        let session: StoredSession = serde_json::from_value(value)
+            .map_err(|_| SessionStoreError::Invalid("incomplete document".into()))?;
+        Ok((session.application_key_id == id).then_some(session))
+    }
+    // The test-only callback synchronizes a second process precisely after the key read.
+    fn clear_locked(
+        &self,
+        id: &str,
+        #[cfg(test)] after_match: impl FnOnce(),
+    ) -> Result<(), SessionStoreError> {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        // This read and removal are not an atomic compare-and-delete across processes.
+        match self.read_locked(id) {
+            Ok(None) | Err(SessionStoreError::Invalid(_)) => return Ok(()),
+            Ok(Some(_)) => (),
+            Err(error) => return Err(error),
+        }
+        #[cfg(test)]
+        after_match();
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn save_locked(&self, session: &StoredSession) -> Result<(), SessionStoreError> {
+        let mut value = serde_json::to_value(session)
+            .map_err(|_| SessionStoreError::Invalid("cannot encode document".into()))?;
+        value
+            .as_object_mut()
+            .ok_or_else(|| SessionStoreError::Invalid("invalid document".into()))?
+            .insert("version".into(), 1.into());
+        let bytes = Zeroizing::new(
+            serde_json::to_vec(&value)
+                .map_err(|_| SessionStoreError::Invalid("cannot encode document".into()))?,
+        );
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(SessionStoreError::Invalid("oversized document".into()));
+        }
+        private_dir(self.parent(), true)?;
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "session path is not a regular file",
+                    )
+                    .into());
+                }
+                check_private_file(&meta)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        let mut temp = create_private_temp_file(self.parent())?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        persist_file(temp, &self.path)?;
+        Ok(())
     }
 }
-
+impl SessionStore for FileStore {
+    fn load(&self, id: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.read_locked(id)
+    }
+    fn save(&self, session: &StoredSession) -> Result<(), SessionStoreError> {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_locked(session)
+    }
+    fn clear(&self, id: &str) -> Result<(), SessionStoreError> {
+        #[cfg(test)]
+        {
+            self.clear_locked(id, || {})
+        }
+        #[cfg(not(test))]
+        {
+            self.clear_locked(id)
+        }
+    }
+}
 fn create_private_temp_file(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
     // tempfile uses a random sibling name and exclusive create_new semantics. On Unix its
     // OpenOptions mode is at most 0600, so the file is private from the first open.
@@ -193,55 +333,6 @@ fn create_private_temp_file(parent: &Path) -> std::io::Result<tempfile::NamedTem
             .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(temp)
-}
-
-fn persist_temp_file(temp: tempfile::NamedTempFile, target: &Path) -> std::io::Result<()> {
-    let (file, temp_path) = temp.into_parts();
-    drop(file); // Close before the atomic replacement, as required on Windows.
-    let mut candidate = Some(temp_path);
-    retry_windows_sharing_violation(
-        || {
-            let path = candidate
-                .take()
-                .expect("failed persist restores the temporary path for retry");
-            match path.persist(target) {
-                Ok(()) => Ok(()),
-                Err(error) => {
-                    candidate = Some(error.path);
-                    Err(error.error)
-                }
-            }
-        },
-        cfg!(windows),
-    )
-}
-
-fn retry_windows_sharing_violation(
-    mut rename: impl FnMut() -> std::io::Result<()>,
-    windows: bool,
-) -> std::io::Result<()> {
-    let mut last_error = match rename() {
-        Ok(()) => return Ok(()),
-        Err(error) => error,
-    };
-    if !windows || !is_windows_sharing_violation(&last_error) {
-        return Err(last_error);
-    }
-
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(1));
-        match rename() {
-            Ok(()) => return Ok(()),
-            Err(error) if is_windows_sharing_violation(&error) => last_error = error,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(last_error)
-}
-
-fn is_windows_sharing_violation(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(32 | 33))
 }
 
 fn create_private_parent_if_missing(parent: &Path) -> std::io::Result<()> {
@@ -261,14 +352,7 @@ fn create_private_parent(parent: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     match builder.create(parent) {
-        Ok(()) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
-            }
-            Ok(())
-        }
+        Ok(()) => restore_parent_mode(parent),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let ancestor = parent
@@ -276,50 +360,258 @@ fn create_private_parent(parent: &Path) -> std::io::Result<()> {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
             create_private_parent_if_missing(ancestor)?;
-            create_private_parent(parent)
+            match builder.create(parent) {
+                Ok(()) => restore_parent_mode(parent),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(error) => Err(error),
+            }
         }
         Err(error) => Err(error),
     }
 }
 
-fn validate_private_parent(parent: &Path) -> std::io::Result<()> {
-    let metadata = std::fs::metadata(parent)?;
-    if !metadata.is_dir() {
+fn restore_parent_mode(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn private_dir(path: &Path, create: bool) -> Result<bool, SessionStoreError> {
+    if create {
+        create_private_parent_if_missing(path)?;
+    }
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    if !meta.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "session parent is not a directory",
-        ));
+        )
+        .into());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o7077 != 0 {
+        if meta.permissions().mode() & 0o7077 != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "session directory must have no group, other, or special permission bits",
-            ));
+                format!(
+                    "session directory {} must have no group, other, or special permission bits",
+                    path.display()
+                ),
+            )
+            .into());
         }
     }
+    Ok(true)
+}
+fn check_private_file(meta: &std::fs::Metadata) -> Result<(), SessionStoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o7777 != 0o600 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "session file must have mode 0600",
+            )
+            .into());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
     Ok(())
 }
-
-#[cfg(unix)]
-fn private_file_mode(metadata: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    metadata.permissions().mode() & 0o7777 == 0o600
+#[cfg(not(windows))]
+fn persist_file(temp: tempfile::NamedTempFile, path: &Path) -> Result<(), SessionStoreError> {
+    temp.persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error.into())
 }
 
-#[cfg(not(unix))]
-fn private_file_mode(_metadata: &std::fs::Metadata) -> bool {
-    true
+#[cfg(windows)]
+fn persist_file(temp: tempfile::NamedTempFile, path: &Path) -> Result<(), SessionStoreError> {
+    let mut candidate = Some(temp);
+    retry_windows_sharing_violation(|| {
+        match candidate
+            .take()
+            .expect("a failed persist returns the temporary file")
+            .persist(path)
+        {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                candidate = Some(error.file);
+                Err(error.error)
+            }
+        }
+    })
+    .map_err(Into::into)
+}
+
+#[cfg(any(windows, test))]
+fn retry_windows_sharing_violation(
+    mut persist: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match persist() {
+            Err(error)
+                if matches!(error.raw_os_error(), Some(32 | 33))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::persist_file;
+    use std::io::Write;
+
+    fn synthetic_session(key: &str, token: &str) -> super::StoredSession {
+        serde_json::from_value(serde_json::json!({
+            "applicationKeyId": key, "accountId": "synthetic-account", "authorizationToken": token,
+            "apiUrl": "https://api000.backblazeb2.com", "downloadUrl": "https://f000.backblazeb2.com",
+            "s3ApiUrl": "https://s3.us-west-000.backblazeb2.com", "recommendedPartSize": 100000000,
+            "absoluteMinimumPartSize": 5000000, "allowed": {"buckets": null, "capabilities": ["listBuckets"], "namePrefix": null}
+        })).unwrap()
+    }
+
+    #[test]
+    fn subprocess_replaces_cache_helper() {
+        use super::SessionStore;
+        let Some(path) = std::env::var_os("B2_SDK_TEST_REPLACE_CACHE") else {
+            return;
+        };
+        super::FileStore::new(path)
+            .save(&synthetic_session("key-b", "token-b"))
+            .unwrap();
+    }
+
+    #[test]
+    fn separate_process_replacement_interleaves_with_keyed_clear() {
+        use super::SessionStore;
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = dir.path().join("session.json");
+        let store = super::FileStore::new(&path);
+        store.save(&synthetic_session("key-a", "token-a")).unwrap();
+        let replace_in_process = || {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "auth::store::persistence_tests::subprocess_replaces_cache_helper",
+                    "--nocapture",
+                ])
+                .env("B2_SDK_TEST_REPLACE_CACHE", &path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "writer subprocess failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let other = super::FileStore::new(&path);
+            assert_eq!(
+                other.load("key-b").unwrap().unwrap().authorization_token,
+                "token-b"
+            );
+            assert!(
+                other.load("key-a").unwrap().is_none(),
+                "a wrong-key session is never adopted"
+            );
+        };
+        // A has checked key-a, then a distinct process atomically writes key-b before A removes.
+        store.clear_locked("key-a", replace_in_process).unwrap();
+        assert!(store.load("key-a").unwrap().is_none());
+        assert!(
+            store.load("key-b").unwrap().is_none(),
+            "documented race is a cache miss"
+        );
+        // A fresh replacement from another process is retained when clearing the wrong key.
+        replace_in_process();
+        store.clear("key-a").unwrap();
+        assert_eq!(
+            store.load("key-b").unwrap().unwrap().authorization_token,
+            "token-b"
+        );
+        store.clear("key-b").unwrap();
+        store.clear("key-b").unwrap();
+        assert!(store.load("key-b").unwrap().is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            replace_in_process();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(matches!(
+                store.clear("key-b"),
+                Err(super::SessionStoreError::Io(_))
+            ));
+            assert!(path.exists());
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[test]
+    fn keyed_clear_reports_remove_failure() {
+        use super::SessionStore;
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = dir.path().join("session.json");
+        let store = super::FileStore::new(&path);
+        store.save(&synthetic_session("key-a", "token-a")).unwrap();
+        // Replace the checked file with a directory before remove_file; this fails on Unix and Windows.
+        let result = store.clear_locked("key-a", || {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        });
+        assert!(matches!(result, Err(super::SessionStoreError::Io(_))));
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn failed_replacement_removes_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut temp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        temp.write_all(b"synthetic").unwrap();
+        let temporary_path = temp.path().to_owned();
+        assert!(persist_file(temp, dir.path()).is_err());
+        assert!(!temporary_path.exists());
+        assert!(dir.path().is_dir());
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use super::SessionStore;
     use super::{FileStore, StoredSession};
     use crate::types::{AccountId, auth::Allowed};
+
+    #[cfg(unix)]
+    fn io_kind(error: super::SessionStoreError) -> std::io::ErrorKind {
+        match error {
+            super::SessionStoreError::Io(error) => error.kind(),
+            other => panic!("expected an I/O error, got {other:?}"),
+        }
+    }
 
     fn private_temp_dir() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -355,18 +647,15 @@ mod tests {
         use std::cell::Cell;
 
         let attempts = Cell::new(0);
-        let result = super::retry_windows_sharing_violation(
-            || {
-                let attempt = attempts.get() + 1;
-                attempts.set(attempt);
-                if attempt == 1 {
-                    Err(std::io::Error::from_raw_os_error(32))
-                } else {
-                    Ok(())
-                }
-            },
-            true,
-        );
+        let result = super::retry_windows_sharing_violation(|| {
+            let attempt = attempts.get() + 1;
+            attempts.set(attempt);
+            if attempt == 1 {
+                Err(std::io::Error::from_raw_os_error(32))
+            } else {
+                Ok(())
+            }
+        });
 
         assert!(result.is_ok());
         assert_eq!(attempts.get(), 2);
@@ -469,12 +758,15 @@ mod tests {
         let path = parent.join("session.json");
         let store = FileStore::new(&path);
 
-        store.try_save(&session()).unwrap();
+        store.save(&session()).unwrap();
         let mut replacement = session();
         replacement.authorization_token = "updated-bearer-token".into();
-        store.try_save(&replacement).unwrap();
+        store.save(&replacement).unwrap();
 
-        let loaded = store.try_load("test-key-id").expect("session round-trips");
+        let loaded = store
+            .load("test-key-id")
+            .unwrap()
+            .expect("session round-trips");
         assert_eq!(loaded.authorization_token, "updated-bearer-token");
         assert_eq!(loaded.api_url, "https://api.example.test");
         #[cfg(unix)]
@@ -498,10 +790,10 @@ mod tests {
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let store = FileStore::new(parent.join("session.json"));
 
-        let result = store.try_save(&session());
+        let result = store.save(&session());
 
         assert_eq!(
-            result.unwrap_err().kind(),
+            io_kind(result.unwrap_err()),
             std::io::ErrorKind::PermissionDenied
         );
         assert_eq!(
@@ -525,7 +817,7 @@ mod tests {
             0o755
         );
         assert_eq!(
-            super::validate_private_parent(&parent).unwrap_err().kind(),
+            io_kind(super::private_dir(&parent, false).unwrap_err()),
             std::io::ErrorKind::PermissionDenied
         );
         assert!(!parent.join("session.json").exists());
@@ -540,16 +832,25 @@ mod tests {
         let path = dir.path().join("session.json");
         let store = FileStore::new(&path);
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        store.save(&session());
-        assert!(!path.exists(), "best-effort save must not write the cache");
-        assert!(store.load("test-key-id").is_none());
+        assert_eq!(
+            io_kind(store.save(&session()).unwrap_err()),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(!path.exists(), "save must not write the cache");
+        assert_eq!(
+            io_kind(store.load("test-key-id").unwrap_err()),
+            std::io::ErrorKind::PermissionDenied
+        );
 
         // An already cached session must also be ignored if the directory becomes permissive.
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        store.save(&session());
-        assert!(store.load("test-key-id").is_some());
+        store.save(&session()).unwrap();
+        assert!(store.load("test-key-id").unwrap().is_some());
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(store.load("test-key-id").is_none());
+        assert_eq!(
+            io_kind(store.load("test-key-id").unwrap_err()),
+            std::io::ErrorKind::PermissionDenied
+        );
     }
 
     #[cfg(unix)]
@@ -566,9 +867,7 @@ mod tests {
                 mode
             );
             assert_eq!(
-                super::validate_private_parent(dir.path())
-                    .unwrap_err()
-                    .kind(),
+                io_kind(super::private_dir(dir.path(), false).unwrap_err()),
                 std::io::ErrorKind::PermissionDenied,
                 "parent mode {mode:#o} must be rejected"
             );
@@ -582,14 +881,14 @@ mod tests {
 
         let dir = private_temp_dir();
         let path = dir.path().join("session.json");
-        FileStore::new(&path).try_save(&session()).unwrap();
+        FileStore::new(&path).save(&session()).unwrap();
         for bit in [0o1000, 0o2000, 0o4000] {
             let mode = 0o600 | bit;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
             let metadata = std::fs::metadata(&path).unwrap();
             assert_eq!(metadata.permissions().mode() & 0o7777, mode);
             assert!(
-                !super::private_file_mode(&metadata),
+                super::check_private_file(&metadata).is_err(),
                 "file mode {mode:#o} must be rejected"
             );
         }
@@ -606,11 +905,12 @@ mod tests {
         std::fs::write(&victim, b"preserve this file").unwrap();
         symlink(&victim, path.with_extension("tmp")).unwrap();
 
-        FileStore::new(&path).try_save(&session()).unwrap();
+        FileStore::new(&path).save(&session()).unwrap();
 
         assert_eq!(std::fs::read(&victim).unwrap(), b"preserve this file");
         let loaded = FileStore::new(&path)
-            .try_load("test-key-id")
+            .load("test-key-id")
+            .unwrap()
             .expect("session was saved");
         assert_eq!(loaded.authorization_token, "test-bearer-token");
     }
@@ -623,9 +923,12 @@ mod tests {
         let dir = private_temp_dir();
         let path = dir.path().join("session.json");
         let store = FileStore::new(&path);
-        store.try_save(&session()).unwrap();
+        store.save(&session()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        assert!(store.try_load("test-key-id").is_none());
+        assert_eq!(
+            io_kind(store.load("test-key-id").unwrap_err()),
+            std::io::ErrorKind::PermissionDenied
+        );
     }
 }

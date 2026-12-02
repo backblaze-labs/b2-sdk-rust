@@ -1,0 +1,7 @@
+error[E0559]: variant `CopyMetadata::Copy` has no field named `content_type`
+ --> tests/ui/copy_metadata_fields.rs:3:34
+  |
+3 |     let _ = CopyMetadata::Copy { content_type: "text/plain".into() };
+  |                                  ^^^^^^^^^^^^ `CopyMetadata::Copy` does not have this field
+  |
+  = note: all struct fields are already assigned

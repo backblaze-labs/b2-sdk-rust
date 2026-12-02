@@ -1,0 +1,5 @@
+error[E0599]: no method named `source_sse` found for struct `CopyPartOptions` in the current scope
+ --> tests/ui/copy_part_sse.rs:4:40
+  |
+4 |     let _ = CopyPartOptions::default().source_sse(SseCustomerKey::new([0; 32]), None);
+  |                                        ^^^^^^^^^^ method not found in `CopyPartOptions`

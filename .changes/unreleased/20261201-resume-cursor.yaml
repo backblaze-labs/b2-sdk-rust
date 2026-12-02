@@ -1,0 +1,3 @@
+kind: Fixed
+body: Reject never-issued unfinished-upload cursors in the simulator while retaining cancelled cursors.
+time: 2026-12-01T00:00:00Z

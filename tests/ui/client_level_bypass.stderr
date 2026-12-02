@@ -1,0 +1,5 @@
+error[E0599]: no method named `with_bypass_governance` found for struct `ClientOptions` in the current scope
+ --> tests/ui/client_level_bypass.rs:4:34
+  |
+4 |     let _ = ClientOptions::new().with_bypass_governance(BypassGovernance);
+  |                                  ^^^^^^^^^^^^^^^^^^^^^^ method not found in `ClientOptions`

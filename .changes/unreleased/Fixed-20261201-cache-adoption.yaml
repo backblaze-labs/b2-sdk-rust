@@ -1,0 +1,3 @@
+kind: Fixed
+body: Validate cached session identity and token avoid blocking on non-file cache paths, and recover from corrupt cached sessions during refresh.
+time: 2026-12-01T00:50:00Z

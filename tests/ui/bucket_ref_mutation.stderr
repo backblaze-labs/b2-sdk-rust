@@ -1,0 +1,5 @@
+error[E0616]: field `id` of struct `BucketRef` is private
+ --> tests/ui/bucket_ref_mutation.rs:3:15
+  |
+3 |     reference.id = BucketId::new("other").unwrap();
+  |               ^^ private field

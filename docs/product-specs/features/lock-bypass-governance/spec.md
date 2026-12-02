@@ -58,8 +58,7 @@ Sources: Go SDK usage guide, "Apply Object Lock and legal hold" and the delete-o
 - **R6.** Setting the marker more than once on one options value is idempotent; there is no nil or
   partial option state in Rust, so a half-set bypass is unrepresentable. — Verify:
   `duplicate_bypass_option_idempotent`.
-- **R7.** Bypass requests MUST be logged at `debug` as the operation and file ID only, never with
-  credentials (recommendation, blazer silent). — Verify: `bypass_log_has_no_secrets` using a canary marker.
+- **R7.** The SDK emits no log output for bypass requests; the explicit typed opt-in is the audit control, and the application owns audit logging. — Verify: `governance_audit_contract_is_explicit_and_has_no_logging_dependency` and the wire assertions for the explicit marker.
 - **R8.** Token refresh on an expired token MUST apply to both calls through the shared request path. —
   Verify: `bypass_delete_refreshes_expired_token`.
 - **R9.** The public futures MUST be `Send`. — Verify: `bypass_calls_futures_are_send`.
@@ -91,6 +90,8 @@ in `foundation/errors-retries` maps the service refusal; this feature adds no ne
 | Async, v4, no new deps | R2, R9 |
 
 ## Open questions from the intent
+
+- Audit logging: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D4.
 
 - Typed option versus bool: resolved, a typed marker in per-call options on both calls. (R1, R5)
 - Wire form when unset: resolved, delete omits the field, retention sends `false`. (R2, R3)

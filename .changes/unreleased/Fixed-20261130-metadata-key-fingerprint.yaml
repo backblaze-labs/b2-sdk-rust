@@ -1,0 +1,3 @@
+kind: Fixed
+body: Keep customer-key fingerprints private and redact them from metadata diagnostics.
+time: 2026-11-30T20:31:00-06:00

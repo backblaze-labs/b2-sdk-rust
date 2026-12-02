@@ -84,9 +84,11 @@ source of truth when memory or documentation of v1 to v3 shapes conflicts with v
   `uploadTimestamp`, `action`, `contentSha1`, `contentLength`, `fileInfo`), `list_file_names` (`files`,
   `nextFileName`), `list_buckets` (`buckets`) and a B2 error body; field names verified against blazer
   `internal/b2types/b2types.go`.
-  They MUST contain no real credentials. — Verify: a round-trip test deserializes every fixture and
-  re-serializes it to JSON equal (after sorting keys) to the original, and a secret-scan check finds no
-  `K00…` or `005…` credential pattern.
+  They MUST contain no real credentials. — Verify: fixture tests deserialize each shape and compare the
+  reconstructed JSON (after sorting keys) to the original; upload URL responses deliberately do not
+  implement `Serialize` because they contain a token, so that synthetic fixture is reconstructed only
+  after explicit token exposure in the test. A compile-fail test prevents accidental response
+  serialization, and a secret-scan check finds no `K00…` or `005…` credential pattern.
 - **R8.** The authorize types MUST parse the v4 nesting (`apiInfo.storageApi` with `apiUrl`,
   `downloadUrl`, `s3ApiUrl`, `recommendedPartSize`, `absoluteMinimumPartSize`, `capabilities`, and
   `allowed` with `buckets[]` of `{id, name}`, `capabilities`, `namePrefix`; top-level `accountId`,

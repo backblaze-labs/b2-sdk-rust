@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "applicationKeyId": "synthetic-id",
+  "accountId": "synthetic-account",
+  "authorizationToken": "synthetic-token",
+  "apiUrl": "https://api000.backblazeb2.com",
+  "downloadUrl": "https://f000.backblazeb2.com",
+  "s3ApiUrl": "https://s3.us-west-000.backblazeb2.com",
+  "recommendedPartSize": 100000000,
+  "absoluteMinimumPartSize": 5000000,
+  "allowed": {
+    "buckets": [
+      {
+        "id": "bucket-id",
+        "name": "synthetic-bucket"
+      }
+    ],
+    "capabilities": [
+      "listBuckets"
+    ],
+    "namePrefix": "prefix/"
+  },
+  "applicationKeyExpirationTimestamp": null
+}

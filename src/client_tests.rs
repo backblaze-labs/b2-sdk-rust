@@ -698,8 +698,18 @@ async fn r8_file_store_round_trip_skips_authorize() {
 #[tokio::test]
 async fn r8_corrupt_file_reauthorizes_cleanly() {
     let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let path = dir.path().join("session.json");
     std::fs::write(&path, b"}{ this is not valid json").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let store: Arc<dyn SessionStore> = Arc::new(crate::auth::FileStore::new(&path));
 
     let sim = Simulator::new();
@@ -727,11 +737,24 @@ async fn r8_corrupt_file_reauthorizes_cleanly() {
 #[tokio::test]
 async fn r8_oversized_file_is_a_cache_miss() {
     let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let path = dir.path().join("session.json");
     std::fs::write(&path, vec![b'x'; (1 << 20) + 1]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let store = crate::auth::FileStore::new(&path);
     assert!(
-        store.load("000000000000000000000000").is_none(),
+        matches!(
+            store.load("000000000000000000000000"),
+            Err(crate::auth::SessionStoreError::Invalid(_))
+        ),
         "a file over 1 MiB is treated as corrupt"
     );
 }
@@ -873,4 +896,234 @@ async fn send_api_retries_a_transient_503_then_succeeds() {
         1,
         "a transient 503 is retried by the executor, never re-authorized"
     );
+}
+
+// keys-crud R1: account-wide and single-bucket keys require the v3 create endpoint.
+#[tokio::test]
+async fn keys_create_uses_v3_and_preserves_v4_for_other_calls() {
+    #[derive(Debug)]
+    struct Paths(std::sync::Mutex<Vec<String>>);
+    impl HttpTransport for Paths {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let path = request.uri().path().to_owned();
+            self.0.lock().unwrap().push(path.clone());
+            let body = if path.ends_with("b2_authorize_account") {
+                Bytes::copy_from_slice(MASTER.as_bytes())
+            } else {
+                empty_body()
+            };
+            Box::pin(async move { Ok(reply(200, body)) })
+        }
+    }
+    let paths = Arc::new(Paths(std::sync::Mutex::new(Vec::new())));
+    let client = Client::new(
+        "000000000000000000000000",
+        "app-key",
+        ClientOptions::new().transport(paths.clone()),
+    )
+    .await
+    .unwrap();
+    client
+        .send_api_versioned(3, "b2_create_key", empty_body())
+        .await
+        .unwrap();
+    client.send_api("b2_list_keys", empty_body()).await.unwrap();
+    let seen = paths.0.lock().unwrap();
+    assert_eq!(seen[1], "/b2api/v3/b2_create_key");
+    assert_eq!(seen[2], "/b2api/v4/b2_list_keys");
+}
+
+#[tokio::test]
+async fn persistence_warning_queue_bounds_memory_and_reports_overflow() {
+    let client = sim_client(&Simulator::new(), "app-key").await;
+    for number in 0..65 {
+        record_persistence_warning(
+            &client.inner.persistence_warnings,
+            if number % 2 == 0 {
+                PersistenceOperation::Clear
+            } else {
+                PersistenceOperation::Save
+            },
+            Error::new(ErrorKind::SessionStore, format!("warning-{number}")),
+        );
+    }
+    let report = client.take_persistence_warnings();
+    assert_eq!(report.warnings.len(), 64);
+    assert_eq!(report.dropped, 1);
+    for (number, warning) in report.warnings.iter().enumerate() {
+        assert_eq!(
+            warning.error.to_string(),
+            format!("session store error: warning-{number}")
+        );
+        assert_eq!(
+            warning.operation,
+            if number % 2 == 0 {
+                PersistenceOperation::Clear
+            } else {
+                PersistenceOperation::Save
+            }
+        );
+    }
+    let empty = client.take_persistence_warnings();
+    assert!(empty.warnings.is_empty());
+    assert_eq!(empty.dropped, 0);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_refresh_store_failures_coalesce_and_stale_cache_recovers() {
+    use crate::auth::FileStore;
+    use std::os::unix::fs::PermissionsExt;
+    const N: usize = 16;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("session.json");
+    let store = Arc::new(FileStore::new(&path));
+    let sim = Simulator::new();
+    let transport: Arc<dyn HttpTransport> = Arc::new(BarrierTransport {
+        inner: sim.clone(),
+        barrier: tokio::sync::Barrier::new(N),
+        seen: AtomicUsize::new(0),
+        gate_n: N,
+    });
+    let client = Client::new(
+        "synthetic-id",
+        "app-key",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(store.clone()),
+    )
+    .await
+    .unwrap();
+    let stale = std::fs::read(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut tasks = Vec::new();
+    for _ in 0..N {
+        let client = client.clone();
+        tasks.push(tokio::spawn(async move {
+            client.post_json("b2_list_buckets", empty_body()).await
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap().unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(sim.calls().get("b2_authorize_account"), Some(&2));
+    let report = client.take_persistence_warnings();
+    assert_eq!(
+        report
+            .warnings
+            .iter()
+            .map(|w| w.operation)
+            .collect::<Vec<_>>(),
+        [PersistenceOperation::Clear, PersistenceOperation::Save]
+    );
+    assert_eq!(report.dropped, 0);
+    assert_eq!(std::fs::read(&path).unwrap(), stale);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let restarted_sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_list_buckets",
+        1,
+        401,
+        "expired_auth_token",
+        "expired",
+    )]);
+    let restarted = Client::new(
+        "synthetic-id",
+        "app-key",
+        ClientOptions::new()
+            .transport(Arc::new(restarted_sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(store),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !restarted_sim.calls().contains_key("b2_authorize_account"),
+        "restart first adopts the unchanged cache"
+    );
+    assert_eq!(
+        restarted
+            .post_json("b2_list_buckets", empty_body())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        restarted_sim.calls().get("b2_authorize_account"),
+        Some(&1),
+        "expired cache forces a fresh authorization"
+    );
+    assert!(restarted.take_persistence_warnings().warnings.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn coalesced_refresh_failures_produce_one_warning_per_step() {
+    #[derive(Debug, Default)]
+    struct FailingRefreshStore {
+        saves: AtomicUsize,
+    }
+    impl SessionStore for FailingRefreshStore {
+        fn load(&self, _: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+            Ok(None)
+        }
+        fn save(&self, _: &StoredSession) -> Result<(), SessionStoreError> {
+            if self.saves.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err(SessionStoreError::Io(std::io::Error::other("save failure")))
+            }
+        }
+        fn clear(&self, _: &str) -> Result<(), SessionStoreError> {
+            Err(SessionStoreError::Io(std::io::Error::other(
+                "clear failure",
+            )))
+        }
+    }
+    const N: usize = 16;
+    let sim = Simulator::new();
+    let transport: Arc<dyn HttpTransport> = Arc::new(BarrierTransport {
+        inner: sim.clone(),
+        barrier: tokio::sync::Barrier::new(N),
+        seen: AtomicUsize::new(0),
+        gate_n: N,
+    });
+    let client = Client::new(
+        "synthetic-id",
+        "app-key",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(Arc::new(FailingRefreshStore::default())),
+    )
+    .await
+    .unwrap();
+    let mut tasks = Vec::new();
+    for _ in 0..N {
+        let client = client.clone();
+        tasks.push(tokio::spawn(async move {
+            client.post_json("b2_list_buckets", empty_body()).await
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap().unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(sim.calls().get("b2_authorize_account"), Some(&2));
+    let report = client.take_persistence_warnings();
+    assert_eq!(
+        report
+            .warnings
+            .iter()
+            .map(|w| w.operation)
+            .collect::<Vec<_>>(),
+        [PersistenceOperation::Clear, PersistenceOperation::Save]
+    );
+    assert_eq!(report.dropped, 0);
 }

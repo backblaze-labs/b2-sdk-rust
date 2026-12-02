@@ -1,0 +1,3 @@
+kind: Fixed
+body: Stop and drain local filesystem walks and hashing before returning from a cancelled sync.
+time: 2026-12-01T00:00:00Z
