@@ -1,3 +1,6 @@
 kind: Fixed
-body: Create session-cache files privately with unique atomic replacement, and reject unsafe existing directories or loose-mode session files.
+body: >-
+  **Breaking:** On Unix, point FileStore at a dedicated private directory (0700).
+  Persistence is silently disabled in directories with group, other, or special permission bits.
+  Session-cache files are written privately with unique atomic replacement and must have mode 0600.
 time: 2026-12-02T14:35:00.000000-06:00

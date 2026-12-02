@@ -71,7 +71,10 @@ pub trait SessionStore: Send + Sync + fmt::Debug {
     /// Returns a cached session for `application_key_id`, or `None` on any miss (absent, corrupt,
     /// oversized or key-mismatched).
     fn load(&self, application_key_id: &str) -> Option<StoredSession>;
-    /// Stores `session`. Best-effort: a failure leaves the cache empty rather than erroring.
+    /// Stores `session` on a best-effort basis. This method has no `Result`, so storage failures
+    /// are not reported to the caller. On Unix, [`FileStore`] silently disables persistence when
+    /// its parent directory has any group or other permission bit. Saves discard the error,
+    /// loads miss, and each new client using that store reauthorizes.
     fn save(&self, session: &StoredSession);
 }
 
@@ -114,6 +117,11 @@ pub struct FileStore {
 
 impl FileStore {
     /// Creates a store backed by `path`. The file is read and written lazily.
+    ///
+    /// On Unix, use a dedicated private parent directory (0700). For a bare filename, the parent
+    /// is the current directory. Any group, other, or special permission bit on the parent
+    /// silently disables persistence: [`SessionStore::save`] discards the error and returns `()`,
+    /// [`SessionStore::load`] returns `None`, and each new client using this store reauthorizes.
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
@@ -168,10 +176,18 @@ impl SessionStore for FileStore {
 
 fn create_private_temp_file(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
     // tempfile uses a random sibling name and exclusive create_new semantics. On Unix its
-    // OpenOptions mode is 0600, so the file is private at creation rather than after chmod.
-    tempfile::Builder::new()
+    // OpenOptions mode is at most 0600, so the file is private from the first open.
+    let temp = tempfile::Builder::new()
         .prefix(".b2-session-")
-        .tempfile_in(parent)
+        .tempfile_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Restore owner bits removed by the umask before any session data is written.
+        temp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(temp)
 }
 
 fn persist_temp_file(temp: tempfile::NamedTempFile, target: &Path) -> std::io::Result<()> {
@@ -254,10 +270,10 @@ fn validate_private_parent(parent: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
+        if metadata.permissions().mode() & 0o7077 != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "session directory must have no group/other permissions",
+                "session directory must have no group, other, or special permission bits",
             ));
         }
     }
@@ -267,7 +283,7 @@ fn validate_private_parent(parent: &Path) -> std::io::Result<()> {
 #[cfg(unix)]
 fn private_file_mode(metadata: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    metadata.permissions().mode() & 0o777 == 0o600
+    metadata.permissions().mode() & 0o7777 == 0o600
 }
 
 #[cfg(not(unix))]
