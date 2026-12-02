@@ -37,7 +37,7 @@ fn secret_debug_and_display_use_redaction_marker() {
 fn stored_session_debug_redacts_token() {
     let value: b2_sdk::auth::store::StoredSession = serde_json::from_value(serde_json::json!({
         "applicationKeyId":"key-id", "accountId":"account", "authorizationToken":"stored-token-canary",
-        "apiUrl":"https://api.backblazeb2.com", "downloadUrl":"https://f000.backblazeb2.com",
+        "apiUrl":"https://api.backblazeb2.com/stored-token-canary", "downloadUrl":"https://f000.backblazeb2.com/stored-token-canary",
         "s3ApiUrl":"https://s3.backblazeb2.com", "recommendedPartSize":5000000,
         "absoluteMinimumPartSize":5000000, "allowed":{"buckets":null,"capabilities":[],"namePrefix":null}
     })).unwrap();
@@ -69,6 +69,7 @@ fn invalid_endpoint_errors_do_not_echo_credentials() {
     for url in [
         "https://bad host/path-token-canary",
         "relative/path-token-canary",
+        "/path-token-canary",
     ] {
         let error =
             b2_sdk::transport::host::validate(url, b2_sdk::transport::host::HostPolicy::Strict)
@@ -85,4 +86,17 @@ fn rejected_host_errors_do_not_echo_credentials() {
     )
     .unwrap_err();
     assert!(!format!("{error:?} {error}").contains("host-token-canary"));
+}
+
+#[test]
+fn account_endpoint_debug_does_not_echo_credentials() {
+    let mut value: AuthorizeAccountResponse =
+        serde_json::from_str(include_str!("fixtures/v4/authorize_account_master.json")).unwrap();
+    value.api_info.storage_api.api_url =
+        "https://api.backblazeb2.com/?token=endpoint-canary".into();
+    value.api_info.storage_api.download_url = "https://f000.backblazeb2.com/endpoint-canary".into();
+    value.api_info.storage_api.s3_api_url = "https://s3.backblazeb2.com/endpoint-canary".into();
+    redacted(&value, "endpoint-canary");
+    redacted(&value.api_info, "endpoint-canary");
+    redacted(&value.api_info.storage_api, "endpoint-canary");
 }

@@ -26,12 +26,12 @@ pub struct AuthorizeAccountResponse {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ApiInfo {
-    /// The Storage (Native) API details.
+    /// The Storage (Native) API details. Endpoint URLs are redacted in `Debug`.
     pub storage_api: StorageApi,
 }
 
 /// `apiInfo.storageApi`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct StorageApi {
@@ -87,6 +87,24 @@ impl std::fmt::Debug for AuthorizeAccountResponse {
                 &self.application_key_expiration_timestamp,
             )
             .field("api_info", &self.api_info)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for StorageApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageApi")
+            .field("storage_api", &self.storage_api)
+            .field("api_url", &"[REDACTED]")
+            .field("download_url", &"[REDACTED]")
+            .field("s3_api_url", &"[REDACTED]")
+            .field("recommended_part_size", &self.recommended_part_size)
+            .field(
+                "absolute_minimum_part_size",
+                &self.absolute_minimum_part_size,
+            )
+            .field("capabilities", &self.capabilities)
+            .field("allowed", &self.allowed)
             .finish()
     }
 }
