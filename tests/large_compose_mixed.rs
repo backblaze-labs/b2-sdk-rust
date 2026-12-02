@@ -1044,7 +1044,7 @@ async fn compose_parts_processed_sequentially() {
     assert_eq!(file.content_length, 5_000_001);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn compose_bounds_stalled_cleanup() {
     let sim = Simulator::new();
     let bucket = sim.seed("compose-cleanup-timeout");
@@ -1076,7 +1076,6 @@ async fn compose_bounds_stalled_cleanup() {
     tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
         .await
         .unwrap();
-    tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(29)).await;
     tokio::task::yield_now().await;
     assert!(!job.is_finished(), "cleanup timed out before 30 seconds");
@@ -1338,4 +1337,43 @@ async fn compose_rejects_each_inconsistent_upload_part_response_field() {
             "field {field}"
         );
     }
+}
+
+#[tokio::test]
+async fn pre_cancelled_compose_sends_no_start_or_cancel_request() {
+    use b2_sdk::files::compose::ComposeCancellation;
+    let sim = Simulator::new();
+    let bucket = sim.seed("compose-pre-cancel");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let token = ComposeCancellation::new();
+    token.cancel();
+    let parts = vec![
+        ComposePart::upload(
+            Box::new(std::io::Cursor::new(vec![1; 5_000_000])),
+            5_000_000,
+        ),
+        ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
+    ];
+    let error = client
+        .files()
+        .compose(
+            &bucket,
+            "out",
+            parts,
+            ComposeOptions::default().cancellation(token),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Cancelled);
+    assert_eq!(sim.calls().get("b2_start_large_file"), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
