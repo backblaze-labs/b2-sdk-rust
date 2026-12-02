@@ -113,6 +113,13 @@ mod debug_tests {
         );
         for output in [format!("{session:?}"), format!("{session:#?}")] {
             assert!(!output.contains("session-canary"));
+            for host in [
+                "api.backblazeb2.com",
+                "f000.backblazeb2.com",
+                "s3.backblazeb2.com",
+            ] {
+                assert!(output.contains(host));
+            }
             assert!(output.contains("[REDACTED]"));
         }
     }

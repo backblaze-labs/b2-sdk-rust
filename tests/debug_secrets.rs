@@ -24,6 +24,7 @@ fn upload_response_debug_redacts_token_and_url() {
         "bucketId":"bucket", "uploadUrl":"https://example.invalid/?Authorization=upload-token-canary", "authorizationToken":"upload-token-canary"
     })).unwrap();
     redacted(&value, "upload-token-canary");
+    assert!(format!("{value:?}").contains("example.invalid"));
 }
 
 #[test]
@@ -42,6 +43,7 @@ fn stored_session_debug_redacts_token() {
         "absoluteMinimumPartSize":5000000, "allowed":{"buckets":null,"capabilities":[],"namePrefix":null}
     })).unwrap();
     redacted(&value, "stored-token-canary");
+    assert!(format!("{value:?}").contains("api.backblazeb2.com"));
 }
 
 #[test]
@@ -158,4 +160,41 @@ async fn ordinary_connection_failure_preserves_url() {
         .await
         .unwrap_err();
     assert!(format!("{error:?} {error}").contains(&url));
+}
+
+#[test]
+fn diagnostics_hide_only_credential_components() {
+    for url in [
+        "https://key:pa ss@api.backblazeb2.com/path",
+        "https://api.backblazeb2.com/?X-Amz-Signature=pa%20ss&part=1",
+    ] {
+        let value: UploadUrlResponse = serde_json::from_value(serde_json::json!({
+            "bucketId":"bucket", "uploadUrl":url, "authorizationToken":"wire-secret"
+        }))
+        .unwrap();
+        let output = format!("{value:?}");
+        assert!(!output.contains("pa ss") && !output.contains("pa%20ss"));
+        assert!(output.contains("api.backblazeb2.com"));
+    }
+}
+
+#[test]
+fn validation_diagnostics_preserve_unsigned_parts_of_signed_urls() {
+    for url in [
+        "https://bad host/path?token=credential-canary",
+        "/path?token=credential-canary",
+        "http://api.backblazeb2.com/path?token=credential-canary",
+        "https://api.backblazeb2.com:8443/path?token=credential-canary",
+        "https://rejected.invalid/path?token=credential-canary",
+        "https://key:credential-canary@api.backblazeb2.com/path",
+    ] {
+        let error = b2_sdk::transport::host::validate(url, b2_sdk::transport::HostPolicy::Strict)
+            .unwrap_err();
+        let output = format!("{error:?} {error}");
+        assert!(!output.contains("credential-canary"));
+        assert!(
+            output.contains("/path"),
+            "missing endpoint diagnostic: {output}"
+        );
+    }
 }

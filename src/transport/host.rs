@@ -44,7 +44,10 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
         ))
     })?;
     if authority.as_str().contains('@') {
-        return Err(Error::invalid_url_host("URL must not contain userinfo"));
+        return Err(Error::invalid_url_host(format!(
+            "URL must not contain userinfo: {}",
+            crate::secret::redact_url(url)
+        )));
     }
 
     let host = uri.host().ok_or_else(|| {
@@ -77,7 +80,8 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
     }
     if host != APEX && !host.ends_with(SUFFIX) {
         return Err(Error::invalid_url_host(format!(
-            "host {host} is not a backblazeb2.com endpoint"
+            "host {host} is not a backblazeb2.com endpoint: {}",
+            crate::secret::redact_url(url)
         )));
     }
     Ok(uri)

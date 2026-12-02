@@ -43,8 +43,20 @@ impl<T> From<T> for Secret<T> {
 
 /// Preserve endpoint diagnostics while hiding bearer credentials in signed URL queries.
 pub(crate) fn redact_url(value: &str) -> std::borrow::Cow<'_, str> {
-    let Some((base, query)) = value.split_once('?') else {
-        return std::borrow::Cow::Borrowed(value);
+    let authority_start = value.find("://").map_or(0, |index| index + 3);
+    let authority_end = value[authority_start..]
+        .find(['/', '?', '#'])
+        .map_or(value.len(), |index| authority_start + index);
+    let safe = match value[authority_start..authority_end].rfind('@') {
+        Some(index) => std::borrow::Cow::Owned(format!(
+            "{}[REDACTED]@{}",
+            &value[..authority_start],
+            &value[authority_start + index + 1..]
+        )),
+        None => std::borrow::Cow::Borrowed(value),
+    };
+    let Some((base, query)) = safe.split_once('?') else {
+        return safe;
     };
     let (query, fragment) = query.split_once('#').unwrap_or((query, ""));
     let mut changed = false;
@@ -55,6 +67,9 @@ pub(crate) fn redact_url(value: &str) -> std::borrow::Cow<'_, str> {
             let decoded = crate::codec::decode_info(name).unwrap_or_else(|_| name.to_owned());
             if decoded.eq_ignore_ascii_case("authorization")
                 || decoded.eq_ignore_ascii_case("token")
+                || decoded.eq_ignore_ascii_case("x-amz-signature")
+                || decoded.eq_ignore_ascii_case("x-amz-security-token")
+                || decoded.eq_ignore_ascii_case("signature")
             {
                 changed = true;
                 format!("{name}=[REDACTED]")
@@ -65,7 +80,7 @@ pub(crate) fn redact_url(value: &str) -> std::borrow::Cow<'_, str> {
         .collect::<Vec<_>>()
         .join("&");
     if !changed {
-        return std::borrow::Cow::Borrowed(value);
+        return safe;
     }
     let suffix = if fragment.is_empty() {
         String::new()
