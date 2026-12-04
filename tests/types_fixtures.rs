@@ -150,22 +150,24 @@ fn v4_authorize_master() {
 }
 
 #[test]
-fn v4_authorize_restricted() {
+fn v4_authorize_restricted_populates_public_allowed_scope() {
     let one = documented_authorize("authorize_account_single_bucket");
-    let a = &one.api_info.storage_api.allowed;
     assert_eq!(
-        a.capabilities,
+        one.api_info.storage_api.allowed.capabilities,
         [
             Capability::ListFiles,
             Capability::ReadFiles,
             Capability::WriteFiles
         ]
     );
-    let b = a.buckets.as_ref().unwrap();
+    let b = one.api_info.storage_api.allowed.buckets.as_ref().unwrap();
     assert_eq!(b.len(), 1);
     assert_eq!(b[0].id.as_str(), "4a48fe8875c6214145260818");
     assert_eq!(b[0].name.as_deref(), Some("example-bucket"));
-    assert_eq!(a.name_prefix.as_deref(), Some("photos/"));
+    assert_eq!(
+        one.api_info.storage_api.allowed.name_prefix.as_deref(),
+        Some("photos/")
+    );
     assert_eq!(
         one.application_key_expiration_timestamp.unwrap().0,
         1_893_456_000_000

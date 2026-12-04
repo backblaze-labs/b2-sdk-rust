@@ -1,2 +1,2 @@
 kind: Fixed
-body: Decode v4 account authorization responses for master and restricted application keys using the capabilities in apiInfo.storageApi.allowed.
+body: "Breaking change to public authorization types: StorageApi no longer exposes capabilities or scope directly. Read capabilities, buckets, and name_prefix from storage_api.allowed, matching the B2 v4 apiInfo.storageApi.allowed response."
