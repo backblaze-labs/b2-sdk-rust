@@ -123,7 +123,10 @@ async fn sync_uploads_new_files_then_skips_identical_without_deleting_cloud_only
 }
 
 #[derive(Debug)]
-struct UnverifiedListing(Simulator);
+struct UnverifiedListing {
+    sim: Simulator,
+    listed_digest: Option<&'static str>,
+}
 impl b2_sdk::transport::HttpTransport for UnverifiedListing {
     fn execute(
         &self,
@@ -134,12 +137,14 @@ impl b2_sdk::transport::HttpTransport for UnverifiedListing {
     > {
         let is_listing = request.uri().path().ends_with("b2_list_file_names");
         Box::pin(async move {
-            let mut response = b2_sdk::transport::HttpTransport::execute(&self.0, request).await?;
+            let mut response = b2_sdk::transport::HttpTransport::execute(&self.sim, request).await?;
             if is_listing && response.status().is_success() {
                 let mut page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
                 for file in page["files"].as_array_mut().unwrap() {
                     if file["fileName"] == "prefix/a" {
-                        let digest = file["contentSha1"].as_str().unwrap();
+                        let digest = self
+                            .listed_digest
+                            .unwrap_or(file["contentSha1"].as_str().unwrap());
                         file["contentSha1"] =
                             serde_json::Value::String(format!("unverified:{digest}"));
                     }
@@ -156,7 +161,7 @@ impl b2_sdk::transport::HttpTransport for UnverifiedListing {
         '_,
         Result<http::Response<bytes::Bytes>, b2_sdk::transport::TransportError>,
     > {
-        b2_sdk::transport::HttpTransport::execute_upload(&self.0, request)
+        b2_sdk::transport::HttpTransport::execute_upload(&self.sim, request)
     }
 }
 
@@ -169,7 +174,10 @@ async fn sync_handles_unverified_list_checksum_and_continues_other_files() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(UnverifiedListing(sim.clone())))
+            .transport(Arc::new(UnverifiedListing {
+                sim: sim.clone(),
+                listed_digest: None,
+            }))
             .api_base("http://b2sim.invalid")
             .danger_accept_any_host(),
     )
@@ -200,6 +208,69 @@ async fn sync_handles_unverified_list_checksum_and_continues_other_files() {
     assert_eq!(result.skipped(), &["a"]);
     assert_eq!(result.uploaded(), &["b"]);
     assert_eq!(result.bytes_uploaded(), 3);
+}
+
+#[tokio::test]
+async fn sha1_sync_reuploads_when_unverified_digest_matches_but_length_differs() {
+    use b2_sdk::sync::Comparator;
+    use futures_util::StreamExt;
+
+    let sim = Simulator::new();
+    let bucket = sim.seed("sync-unverified-length");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(UnverifiedListing {
+                sim: sim.clone(),
+                listed_digest: Some("a9993e364706816aba3e25717850c26c9cd0d89d"),
+            }))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    client
+        .files()
+        .upload(
+            &bucket,
+            "prefix/a",
+            bytes::Bytes::from_static(b"x"),
+            b2_sdk::UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a"), b"abc").unwrap();
+
+    let result = sync(
+        &client,
+        &bucket,
+        "prefix",
+        root.path(),
+        SyncOptions::default().compare(Comparator::Sha1),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.uploaded(), &["a"]);
+    assert!(result.skipped().is_empty());
+    assert_eq!(result.bytes_uploaded(), 3);
+    let current = client.files().info_by_name(&bucket, "prefix/a").await.unwrap();
+    assert_eq!(current.version.content_length, 3);
+    let mut reader = client
+        .files()
+        .download_by_id(
+            &current.version.file_id,
+            b2_sdk::files::download::DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reader.next().await {
+        bytes.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(bytes, b"abc");
 }
 
 #[derive(Debug)]
