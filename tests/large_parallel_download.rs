@@ -806,7 +806,7 @@ fn parallel_target_debug_redacts_file_identity() {
 }
 
 #[tokio::test]
-async fn empty_name_response_requires_file_id() {
+async fn empty_name_response_without_file_id_succeeds() {
     let (client, mock) = setup().await;
     *mock.empty.lock().unwrap() = true;
     *mock.empty_200.lock().unwrap() = true;
@@ -815,16 +815,53 @@ async fn empty_name_response_requires_file_id() {
         bucket: BucketName::new("bucket").unwrap(),
         name: "name".into(),
     };
-    let error = match client
+    let mut reader = client
         .files()
         .parallel_download(target, ParallelDownloadOptions::default())
         .await
-    {
-        Ok(_) => panic!("accepted an unpinned empty object"),
-        Err(error) => error,
-    };
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+        .unwrap();
+    assert!(reader.next().await.is_none());
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn simulator_parallel_download_empty_by_name_succeeds() {
+    let simulator = b2_sdk::transport::Simulator::new();
+    let bucket = simulator.seed("parallel-empty");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(simulator.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    client
+        .files()
+        .upload(
+            &bucket,
+            "empty",
+            Bytes::new(),
+            b2_sdk::UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let mut reader = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Name {
+                bucket: BucketName::new("parallel-empty").unwrap(),
+                name: "empty".into(),
+            },
+            ParallelDownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(reader.next().await.is_none());
+    assert_eq!(reader.metadata().content_length, 0);
 }
 
 #[tokio::test]
