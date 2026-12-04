@@ -771,8 +771,11 @@ impl FilesClient {
                 .download_error(response, &path, sse_headers.as_ref())
                 .await);
         }
+        if range.is_none() && response.status() == http::StatusCode::PARTIAL_CONTENT {
+            return Err(range_error(0, "unsolicited partial response"));
+        }
         let headers = response.headers();
-        let length = if range.is_some() || response.status() == http::StatusCode::PARTIAL_CONTENT {
+        let length = if range.is_some() {
             validate_range_reply(
                 response.status(),
                 headers,

@@ -365,7 +365,7 @@ async fn checksum_verification_full_partial_and_large() {
             true,
             "a9993e364706816aba3e25717850c26c9cd0d89d",
             None,
-            DownloadOptions::default(),
+            DownloadOptions::default().range(0, 3),
             false,
         ),
         (
