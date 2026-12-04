@@ -255,6 +255,7 @@ async fn range_validation_rejects_bad_replies() {
         }
     }
     let cases = [
+        (0, -1, 206, Some("3"), Some("bytes 0-2/3")),
         (0, -1, 206, Some("2"), Some("bytes 2-3/6")),
         (0, -1, 206, Some("2"), Some("bytes 0-1/6")),
         (0, -1, 206, Some("2"), Some("bytes 1-2/2")),
