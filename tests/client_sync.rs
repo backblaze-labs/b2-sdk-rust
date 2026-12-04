@@ -137,7 +137,8 @@ impl b2_sdk::transport::HttpTransport for UnverifiedListing {
     > {
         let is_listing = request.uri().path().ends_with("b2_list_file_names");
         Box::pin(async move {
-            let mut response = b2_sdk::transport::HttpTransport::execute(&self.sim, request).await?;
+            let mut response =
+                b2_sdk::transport::HttpTransport::execute(&self.sim, request).await?;
             if is_listing && response.status().is_success() {
                 let mut page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
                 for file in page["files"].as_array_mut().unwrap() {
@@ -162,6 +163,15 @@ impl b2_sdk::transport::HttpTransport for UnverifiedListing {
         Result<http::Response<bytes::Bytes>, b2_sdk::transport::TransportError>,
     > {
         b2_sdk::transport::HttpTransport::execute_upload(&self.sim, request)
+    }
+    fn execute_stream(
+        &self,
+        request: http::Request<bytes::Bytes>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<b2_sdk::transport::ResponseBody>, b2_sdk::transport::TransportError>,
+    > {
+        b2_sdk::transport::HttpTransport::execute_stream(&self.sim, request)
     }
 }
 
@@ -256,7 +266,11 @@ async fn sha1_sync_reuploads_when_unverified_digest_matches_but_length_differs()
     assert_eq!(result.uploaded(), &["a"]);
     assert!(result.skipped().is_empty());
     assert_eq!(result.bytes_uploaded(), 3);
-    let current = client.files().info_by_name(&bucket, "prefix/a").await.unwrap();
+    let current = client
+        .files()
+        .info_by_name(&bucket, "prefix/a")
+        .await
+        .unwrap();
     assert_eq!(current.version.content_length, 3);
     let mut reader = client
         .files()

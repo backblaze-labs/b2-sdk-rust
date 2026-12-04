@@ -163,6 +163,9 @@ fn remote_matches(
         Comparator::Sha1 => {
             let local =
                 digest.ok_or_else(|| crate::Error::invalid_config("sync SHA-1 is missing"))?;
+            if size != remote.content_length {
+                return Ok(false);
+            }
             let remote_digest = match remote.content_sha1 {
                 ContentSha1::Digest(value) | ContentSha1::Unverified(value) => Some(value),
                 _ => match remote.file_info.get("large_file_sha1") {
