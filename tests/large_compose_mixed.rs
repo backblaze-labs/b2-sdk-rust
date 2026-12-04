@@ -247,6 +247,7 @@ async fn compose_cancels_started_file_if_source_is_short() {
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::StreamIo);
     assert!(error.to_string().contains("shorter"));
+    assert!(error.orphaned_file_id().is_none());
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
@@ -290,6 +291,32 @@ async fn compose_reports_cleanup_failure_without_masking_original() {
         "cleanup cause missing: {error}"
     );
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+    assert_compose_orphan_id(&client, &bucket, &error).await;
+}
+
+async fn assert_compose_orphan_id(
+    client: &Client,
+    bucket: &b2_sdk::types::BucketId,
+    error: &b2_sdk::Error,
+) {
+    let response = client
+        .send_api(
+            "b2_list_unfinished_large_files",
+            bytes::Bytes::from(serde_json::json!({"bucketId": bucket}).to_string()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    let files = page["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["fileName"], "out");
+    let id = files[0]["fileId"].as_str().expect("unfinished file ID");
+    assert_eq!(
+        error.orphaned_file_id().map(b2_sdk::types::FileId::as_str),
+        Some(id),
+        "compose error must identify the unfinished upload",
+    );
 }
 
 #[derive(Debug)]
@@ -1157,12 +1184,16 @@ async fn compose_bounds_stalled_cleanup() {
         ComposePart::upload(Box::new(std::io::Cursor::new(vec![1])), 5_000_000),
         ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
     ];
-    let job = tokio::spawn(async move {
-        client
-            .files()
-            .compose(&bucket, "out", parts, ComposeOptions::default())
-            .await
-    });
+    let job = {
+        let client = client.clone();
+        let bucket = bucket.clone();
+        tokio::spawn(async move {
+            client
+                .files()
+                .compose(&bucket, "out", parts, ComposeOptions::default())
+                .await
+        })
+    };
     tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
         .await
         .unwrap();
@@ -1173,6 +1204,7 @@ async fn compose_bounds_stalled_cleanup() {
     let error = job.await.unwrap().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::StreamIo);
     assert!(error.to_string().contains("cleanup failed or timed out"));
+    assert_compose_orphan_id(&client, &bucket, &error).await;
 }
 
 #[tokio::test]
