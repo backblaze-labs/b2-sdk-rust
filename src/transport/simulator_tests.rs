@@ -627,6 +627,33 @@ async fn concurrent_uploads_to_simulator() {
 }
 
 #[tokio::test]
+async fn rejected_bucket_create_leaves_name_available() {
+    let sim = Simulator::new();
+    let create = json!({
+        "accountId": ACCOUNT_ID,
+        "bucketName": "atomic-create",
+        "bucketType": "allPrivate",
+    });
+    let mut invalid = create.clone();
+    invalid["defaultServerSideEncryption"] = json!({"mode": "SSE-C", "algorithm": "AES256"});
+    let response = api(&sim, "b2_create_bucket", invalid).await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        json_of(&response)["message"],
+        "unsupported default encryption"
+    );
+
+    let listed = api(&sim, "b2_list_buckets", json!({"accountId": ACCOUNT_ID})).await;
+    assert_eq!(listed.status(), 200);
+    let retry = api(&sim, "b2_create_bucket", create).await;
+    assert_eq!(
+        (json_of(&listed)["buckets"].clone(), retry.status().as_u16()),
+        (json!([]), 200),
+        "the rejected bucket must be absent from the listing and its name must be reusable",
+    );
+}
+
+#[tokio::test]
 async fn bucket_error_responses_match_b2_shape() {
     let sim = Simulator::new();
     let r = api(
