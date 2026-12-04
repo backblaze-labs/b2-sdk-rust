@@ -3,10 +3,11 @@ use crate::error::Error;
 use crate::files::FilesClient;
 use crate::files::upload::{UploadBody, UploadOptions, UploadResult, UploadVerification};
 use crate::transport::RequestBody;
-use crate::types::{BucketId, FileId, Sha1Digest, file::FileVersion};
+use crate::types::{BucketId, Encryption, FileId, Sha1Digest, file::FileVersion};
 use bytes::{Bytes, BytesMut};
 use futures_util::StreamExt;
 use http::{HeaderValue, Request, header};
+use serde::Deserialize;
 use sha1::{Digest, Sha1};
 
 fn checked_part_size(size: u64, address_limit: u64) -> Result<usize, Error> {
@@ -262,8 +263,12 @@ impl FilesClient {
                             }
                         }
                     }
-                    None if mode == Some("none")
-                        || (mode == Some("SSE-B2") && algorithm == Some("AES256")) => {}
+                    None if (mode == Some("SSE-B2") && algorithm == Some("AES256"))
+                        || (encryption.get("mode").is_some()
+                            && matches!(
+                                Encryption::deserialize(encryption),
+                                Ok(Encryption::None)
+                            )) => {}
                     None => {
                         return Err(Error::invalid_config(
                             "unfinished upload encryption cannot be verified",
