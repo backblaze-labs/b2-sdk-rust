@@ -972,15 +972,11 @@ async fn checksum_error_waits_for_terminal_progress_before_returning() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        reader.next().await.unwrap().unwrap(),
-        Bytes::from_static(b"abc")
-    );
+    let mut completion = tokio::spawn(async move { reader.next().await });
     tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
         .await
         .unwrap()
         .unwrap();
-    let mut completion = tokio::spawn(async move { reader.next().await });
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(100), &mut completion)
             .await
