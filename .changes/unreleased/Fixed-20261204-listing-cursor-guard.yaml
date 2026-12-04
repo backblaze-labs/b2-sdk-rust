@@ -1,0 +1,3 @@
+kind: Fixed
+body: Stop file and application-key listing when a page repeats the cursor used to request it, including pages with entries.
+time: 2026-12-04T00:00:00Z

@@ -210,7 +210,8 @@ async fn list_versions_follows_both_cursor_fields() {
             200,
             page(vec![row("a", "1", "upload")], Some("a"), Some("2")),
         ),
-        (200, page(vec![row("a", "2", "hide")], None, None)),
+        (200, page(vec![row("a", "2", "hide")], Some("a"), Some("3"))),
+        (200, page(vec![row("a", "3", "upload")], None, None)),
     ])
     .await;
     let entries: Vec<_> = client
@@ -219,11 +220,15 @@ async fn list_versions_follows_both_cursor_fields() {
         .unwrap()
         .collect()
         .await;
+    assert_eq!(entries.len(), 3);
     assert!(matches!(&entries[1], Ok(FileEntry::HideMarker(_))));
+    assert!(matches!(&entries[2], Ok(FileEntry::File(_))));
     let calls = mock.calls.lock().unwrap();
     assert_eq!(calls[0].0, "/b2api/v4/b2_list_file_versions");
     assert_eq!(calls[1].1["startFileName"], "a");
     assert_eq!(calls[1].1["startFileId"], "2");
+    assert_eq!(calls[2].1["startFileName"], "a");
+    assert_eq!(calls[2].1["startFileId"], "3");
 }
 
 #[tokio::test]
@@ -297,6 +302,79 @@ async fn non_advancing_empty_page_errors() {
     assert!(format!("{error}").contains("did not advance"));
     assert!(stream.next().await.is_none());
     assert_eq!(mock.calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn non_advancing_nonempty_name_page_errors_without_repeating_entries() {
+    let (client, mock, bucket) = scripted(vec![
+        (
+            200,
+            page(vec![row("first", "1", "upload")], Some("same"), None),
+        ),
+        (
+            200,
+            page(vec![row("again", "2", "upload")], Some("same"), None),
+        ),
+    ])
+    .await;
+    let stream = client
+        .files()
+        .list_names(&bucket, ListOptions::default())
+        .unwrap();
+    futures_util::pin_mut!(stream);
+    assert!(stream.next().await.unwrap().is_ok());
+    let error = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("listing must finish polling")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(format!("{error}").contains("did not advance"));
+    assert!(stream.next().await.is_none());
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1["startFileName"], "same");
+}
+
+#[tokio::test]
+async fn non_advancing_nonempty_version_page_errors_without_repeating_entries() {
+    let (client, mock, bucket) = scripted(vec![
+        (
+            200,
+            page(
+                vec![row("first", "1", "upload")],
+                Some("same"),
+                Some("cursor-id"),
+            ),
+        ),
+        (
+            200,
+            page(
+                vec![row("again", "2", "upload")],
+                Some("same"),
+                Some("cursor-id"),
+            ),
+        ),
+    ])
+    .await;
+    let stream = client
+        .files()
+        .list_versions(&bucket, ListOptions::default())
+        .unwrap();
+    futures_util::pin_mut!(stream);
+    assert!(stream.next().await.unwrap().is_ok());
+    let error = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("listing must finish polling")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(format!("{error}").contains("did not advance"));
+    assert!(stream.next().await.is_none());
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1["startFileName"], "same");
+    assert_eq!(calls[1].1["startFileId"], "cursor-id");
 }
 
 #[tokio::test]

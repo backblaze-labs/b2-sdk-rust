@@ -173,6 +173,66 @@ async fn list_follows_cursor_until_null_and_yields_last_batch() {
 }
 
 #[tokio::test]
+async fn repeated_key_cursor_errors_for_nonempty_and_empty_pages() {
+    use futures_util::StreamExt;
+    use std::collections::VecDeque;
+
+    #[derive(Debug)]
+    struct Pages {
+        responses: Mutex<VecDeque<&'static str>>,
+        requests: Mutex<Vec<serde_json::Value>>,
+    }
+    impl HttpTransport for Pages {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let response = if request.uri().path().ends_with("b2_authorize_account") {
+                include_str!("fixtures/v4/authorize_account_master.json")
+            } else {
+                let mut requests = self.requests.lock().unwrap();
+                requests.push(serde_json::from_slice(request.body()).unwrap());
+                assert!(requests.len() <= 2, "listing made an unbounded request");
+                self.responses.lock().unwrap().pop_front().unwrap()
+            };
+            Box::pin(async move { Ok(Response::new(Bytes::copy_from_slice(response.as_bytes()))) })
+        }
+    }
+
+    let first = r#"{"keys":[{"applicationKeyId":"k1","keyName":"one","capabilities":[]}],"nextApplicationKeyId":"same"}"#;
+    for repeated in [
+        r#"{"keys":[{"applicationKeyId":"k2","keyName":"again","capabilities":[]}],"nextApplicationKeyId":"same"}"#,
+        r#"{"keys":[],"nextApplicationKeyId":"same"}"#,
+    ] {
+        let mock = Arc::new(Pages {
+            responses: Mutex::new(VecDeque::from([first, repeated])),
+            requests: Mutex::new(vec![]),
+        });
+        let client = Client::new(
+            "key-id",
+            "secret",
+            ClientOptions::new().transport(mock.clone()),
+        )
+        .await
+        .unwrap();
+        let stream = client.keys().list(Some(2)).unwrap();
+        futures_util::pin_mut!(stream);
+        assert_eq!(stream.next().await.unwrap().unwrap().key_name, "one");
+        let error = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+            .await
+            .expect("listing must finish polling")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert!(format!("{error}").contains("did not advance"));
+        assert!(stream.next().await.is_none());
+        let requests = mock.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1]["startApplicationKeyId"], "same");
+    }
+}
+
+#[tokio::test]
 async fn delete_by_id_and_not_found() {
     use b2_sdk::types::ApplicationKeyId;
     #[derive(Debug, Default)]
