@@ -234,6 +234,20 @@ mod response_regressions {
     }
 
     #[test]
+    fn malformed_headers_report_field_path_for_response_and_validation() {
+        let mut value = rule();
+        value["allowedHeaders"] = json!(7);
+        let mut bucket: Bucket = serde_json::from_str(include_str!("../../tests/fixtures/v4/create_bucket.json")).unwrap();
+        bucket.cors_rules = vec![value.clone()];
+        let response_error = bucket.typed_cors_rules().unwrap_err().to_string();
+        let validation_error = validate_rules(Some(&[value])).unwrap_err().to_string();
+        for error in [response_error, validation_error] {
+            assert!(error.contains("allowedHeaders"), "missing field path: {error}");
+            assert!(error.contains("invalid type"), "missing serde reason: {error}");
+        }
+    }
+
+    #[test]
     fn response_null_allowed_headers() {
         let mut value = rule();
         value["allowedHeaders"] = Value::Null;
