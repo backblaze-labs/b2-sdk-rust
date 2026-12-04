@@ -92,15 +92,29 @@ pub struct CorsRule {
     allowed_origins: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     allowed_operations: Vec<CorsOperation>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_headers_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     allowed_headers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_headers_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     expose_headers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_age_seconds: Option<u32>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
+fn null_headers_as_empty<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 impl CorsRule {
     /// Construct a rule with the required name, origins, operations and maximum age in seconds.
     pub fn new(
@@ -207,4 +221,44 @@ pub(super) fn validate_rules(rules: Option<&[Value]>) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod response_regressions {
+    use super::*;
+    use serde_json::json;
+
+    fn rule() -> Value {
+        json!({"corsRuleName":"example", "allowedOrigins":["https://example.com"],
+            "allowedOperations":["b2_download_file_by_name"], "maxAgeSeconds":0})
+    }
+
+    #[test]
+    fn response_null_allowed_headers() {
+        let mut value = rule();
+        value["allowedHeaders"] = Value::Null;
+        let parsed: CorsRule = serde_json::from_value(value).unwrap();
+        assert!(parsed.allowed_header_names().is_empty());
+    }
+
+    #[test]
+    fn response_null_expose_headers() {
+        let mut value = rule();
+        value["exposeHeaders"] = Value::Null;
+        let parsed: CorsRule = serde_json::from_value(value).unwrap();
+        assert!(parsed.exposed_header_names().is_empty());
+    }
+
+    #[test]
+    fn response_two_rules_keep_zero_age_and_unknown_values() {
+        let mut other = rule();
+        other["corsRuleName"] = json!("other-rule");
+        other["allowedOperations"] = json!(["future_operation"]);
+        other["futureField"] = json!({"value": 7});
+        let rules: Vec<CorsRule> = serde_json::from_value(json!([rule(), other.clone()])).unwrap();
+        assert_eq!(rules[0].max_age_seconds(), Some(0));
+        assert!(rules[0].allowed_header_names().is_empty());
+        assert!(rules[0].exposed_header_names().is_empty());
+        assert_eq!(serde_json::to_value(&rules[1]).unwrap(), other);
+    }
 }
