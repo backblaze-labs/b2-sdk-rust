@@ -183,8 +183,9 @@ impl Bucket {
             .iter()
             .cloned()
             .map(|value| {
-                serde_json::from_value(value)
-                    .map_err(|_| Error::serialization("invalid CORS rule in bucket response"))
+                serde_json::from_value(value).map_err(|error| {
+                    Error::serialization(format!("invalid CORS rule in bucket response: {error}"))
+                })
             })
             .collect()
     }
@@ -193,7 +194,7 @@ pub(super) fn validate_rules(rules: Option<&[Value]>) -> Result<(), Error> {
     let mut names = HashSet::new();
     for value in rules.unwrap_or_default() {
         let rule: CorsRule = serde_json::from_value(value.clone())
-            .map_err(|_| Error::invalid_config("invalid CORS rule"))?;
+            .map_err(|error| Error::invalid_config(format!("invalid CORS rule: {error}")))?;
         if rule.name.is_empty()
             || rule.allowed_origins.is_empty()
             || rule.allowed_operations.is_empty()
