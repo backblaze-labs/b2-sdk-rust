@@ -1,0 +1,2 @@
+kind: Fixed
+body: Accept null optional CORS header lists in bucket responses and include decoding details in CORS errors.
