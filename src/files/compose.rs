@@ -164,8 +164,10 @@ impl FilesClient {
     ///
     /// Uploaded parts are spooled to temporary files so their contents can be retried without
     /// buffering an entire part in memory. Caller-provided metadata is not independently verified.
-    /// Explicit failures and cooperative cancellation await bounded cleanup. If this future is
-    /// dropped or panics, cleanup is best effort and needs the captured runtime to remain alive.
+    /// Explicit failures and cooperative cancellation await bounded cleanup. If cancellation of a
+    /// started upload fails or times out, the error exposes its ID via [`Error::orphaned_file_id`].
+    /// If this future is dropped or panics, cleanup is best effort and needs the captured runtime
+    /// to remain alive.
     /// A lost start or finish response can leave the remote outcome unknown.
     pub async fn compose(
         &self,
@@ -272,8 +274,8 @@ impl FilesClient {
                 guard.id = None;
                 match cleanup {
                     Ok(Ok(())) => Err(error),
-                    Ok(Err(cleanup)) => Err(error.with_cleanup_error(&cleanup)),
-                    Err(_) => Err(error.with_cleanup_failure()),
+                    Ok(Err(cleanup)) => Err(error.with_failed_upload_cleanup(&id, Some(&cleanup))),
+                    Err(_) => Err(error.with_orphaned_upload(&id)),
                 }
             }
         }

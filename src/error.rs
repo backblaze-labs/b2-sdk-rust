@@ -183,28 +183,29 @@ impl Error {
     }
 
     #[cfg(feature = "unstable-data-plane")]
-    pub(crate) fn with_cleanup_failure(mut self) -> Self {
-        self.0
-            .message
-            .push_str("; multipart cleanup failed or timed out");
-        self
+    pub(crate) fn with_orphaned_upload(self, id: &crate::types::FileId) -> Self {
+        self.with_failed_upload_cleanup(id, None)
     }
 
     #[cfg(feature = "unstable-data-plane")]
-    pub(crate) fn with_orphaned_upload(mut self, id: &crate::types::FileId) -> Self {
+    pub(crate) fn with_failed_upload_cleanup(
+        mut self,
+        id: &crate::types::FileId,
+        cleanup: Option<&Self>,
+    ) -> Self {
         self.0.orphaned_file_id = Some(id.clone());
-        self.0.message.push_str(&format!(
-            "; multipart cleanup failed or timed out; unfinished file ID: {}",
-            id.as_str()
-        ));
-        self
-    }
-
-    #[cfg(feature = "unstable-data-plane")]
-    pub(crate) fn with_cleanup_error(mut self, cleanup: &Self) -> Self {
+        if let Some(cleanup) = cleanup {
+            self.0
+                .message
+                .push_str(&format!("; multipart cleanup failed: {cleanup}"));
+        } else {
+            self.0
+                .message
+                .push_str("; multipart cleanup failed or timed out");
+        }
         self.0
             .message
-            .push_str(&format!("; multipart cleanup failed: {cleanup}"));
+            .push_str(&format!("; unfinished file ID: {}", id.as_str()));
         self
     }
 
@@ -546,6 +547,14 @@ impl Error {
     /// The `X-Bz-Request-Id` header, when present (R2).
     pub fn request_id(&self) -> Option<&str> {
         self.0.request_id.as_deref()
+    }
+
+    /// The ID of a started large file whose cancellation failed or timed out, when known.
+    ///
+    /// Use this ID to check whether the upload is still unfinished and retry cancellation if needed.
+    #[cfg(feature = "unstable-data-plane")]
+    pub fn orphaned_file_id(&self) -> Option<&crate::types::FileId> {
+        self.0.orphaned_file_id.as_ref()
     }
 
     /// The server-requested retry delay from `Retry-After`, parsed as integer seconds; a
