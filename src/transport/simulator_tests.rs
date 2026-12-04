@@ -403,6 +403,41 @@ async fn multipart_limits_are_enforced() {
 }
 
 #[tokio::test]
+async fn delimiter_pagination_includes_folder_at_next_page_boundary() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bk");
+    for name in ["a", "b/file", "c"] {
+        upload(&sim, &bucket, name, b"x").await;
+    }
+    for operation in ["b2_list_file_names", "b2_list_file_versions"] {
+        let mut cursor: Option<String> = None;
+        let mut names = Vec::new();
+        for _ in 0..4 {
+            let mut request = json!({"bucketId": bucket, "delimiter": "/", "maxFileCount": 1});
+            if let Some(name) = &cursor {
+                request["startFileName"] = json!(name);
+            }
+            let response = api(&sim, operation, request).await;
+            assert_eq!(response.status(), 200);
+            let page = json_of(&response);
+            names.extend(
+                page["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| f["fileName"].as_str().unwrap().to_owned()),
+            );
+            cursor = page["nextFileName"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert!(cursor.is_none(), "pagination did not terminate");
+        assert_eq!(names, ["a", "b/", "c"], "{operation}");
+    }
+}
+
+#[tokio::test]
 async fn list_paginates_and_delete_removes() {
     let sim = Simulator::new();
     let bucket = sim.seed("bk");
@@ -635,6 +670,33 @@ async fn concurrent_uploads_to_simulator() {
     assert_eq!(sim.calls()["b2_upload_file"], 16);
     let r = api(&sim, "b2_list_file_names", json!({"bucketId": bucket})).await;
     assert_eq!(json_of(&r)["files"].as_array().unwrap().len(), 16);
+}
+
+#[tokio::test]
+async fn rejected_bucket_create_leaves_name_available() {
+    let sim = Simulator::new();
+    let create = json!({
+        "accountId": ACCOUNT_ID,
+        "bucketName": "atomic-create",
+        "bucketType": "allPrivate",
+    });
+    let mut invalid = create.clone();
+    invalid["defaultServerSideEncryption"] = json!({"mode": "SSE-C", "algorithm": "AES256"});
+    let response = api(&sim, "b2_create_bucket", invalid).await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        json_of(&response)["message"],
+        "unsupported default encryption"
+    );
+
+    let listed = api(&sim, "b2_list_buckets", json!({"accountId": ACCOUNT_ID})).await;
+    assert_eq!(listed.status(), 200);
+    let retry = api(&sim, "b2_create_bucket", create).await;
+    assert_eq!(
+        (json_of(&listed)["buckets"].clone(), retry.status().as_u16()),
+        (json!([]), 200),
+        "the rejected bucket must be absent from the listing and its name must be reusable",
+    );
 }
 
 #[tokio::test]

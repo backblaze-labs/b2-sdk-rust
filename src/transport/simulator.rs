@@ -209,9 +209,9 @@ impl State {
         self.buckets.iter().position(|b| b.bucket_id.as_str() == id)
     }
 
-    fn create_bucket(&mut self, name: &str, bucket_type: BucketType) -> Bucket {
-        let id = format!("bkt{:021}", self.bump());
-        let bucket = Bucket {
+    fn new_bucket(&self, name: &str, bucket_type: BucketType) -> Bucket {
+        let id = format!("bkt{:021}", self.next + 1);
+        Bucket {
             account_id: AccountId::new(ACCOUNT_ID).unwrap(),
             bucket_id: BucketId::new(id).unwrap(),
             bucket_name: name.into(),
@@ -230,9 +230,12 @@ impl State {
             replication_configuration: None,
             #[cfg(feature = "unstable-data-plane")]
             bound_ref: None,
-        };
-        self.buckets.push(bucket.clone());
-        bucket
+        }
+    }
+
+    fn register_bucket(&mut self, bucket: Bucket) {
+        self.bump();
+        self.buckets.push(bucket);
     }
 
     fn find_file(&self, file_id: &str) -> Option<&StoredFile> {
@@ -273,8 +276,10 @@ impl Simulator {
         if let Some(b) = st.buckets.iter().find(|b| b.bucket_name == bucket_name) {
             return b.bucket_id.clone();
         }
-        st.create_bucket(bucket_name, BucketType::AllPrivate)
-            .bucket_id
+        let bucket = st.new_bucket(bucket_name, BucketType::AllPrivate);
+        let id = bucket.bucket_id.clone();
+        st.register_bucket(bucket);
+        id
     }
 
     /// Bucket names, sorted.
@@ -663,9 +668,9 @@ fn create_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
         ));
     }
     let ty = BucketType::from(field(&v, "bucketType")?.to_string());
-    let mut b = st.create_bucket(name, ty);
+    let mut b = st.new_bucket(name, ty);
     apply_bucket_settings(&mut b, &v)?;
-    *st.buckets.last_mut().unwrap() = b.clone();
+    st.register_bucket(b.clone());
     ok_json(&b)
 }
 
@@ -2212,10 +2217,10 @@ fn list_files(st: &mut State, req: &Request<Bytes>, versions: bool) -> Handled {
             }),
         })
         .collect();
-    // Resuming at a folder name would list the folder again, so step past everything under it.
+    // The cursor names the first row not yet shown, including a folder boundary.
     let (next_name, next_id) = match rest.first() {
         None => (Value::Null, Value::Null),
-        Some(Row::Folder(n)) => (json!(format!("{n}\u{10ffff}")), Value::Null),
+        Some(Row::Folder(n)) => (json!(n), Value::Null),
         Some(Row::File(f)) => (json!(f.version.file_name), json!(f.version.file_id)),
     };
     let mut out = json!({"files": entries, "nextFileName": next_name});
