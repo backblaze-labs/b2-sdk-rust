@@ -228,11 +228,7 @@ impl b2_sdk::transport::HttpTransport for MismatchedPart {
         self.calls.lock().unwrap().push(path.clone());
         let result = if path.ends_with("b2_list_unfinished_large_files") {
             Some(
-                serde_json::json!({"files":[{"fileName":"target","fileId":"unfinished-id","serverSideEncryption":{"mode":"none","algorithm":null}}],"nextFileId":null}),
-            )
-        } else if path.ends_with("b2_get_file_info") {
-            Some(
-                serde_json::json!({"fileId":"unfinished-id","fileName":"target","fileInfo":{},"contentType":"b2/x-auto"}),
+                serde_json::json!({"files":[{"fileName":"target","fileId":"unfinished-id","serverSideEncryption":{"mode":"none","algorithm":null},"fileInfo":{},"contentType":"b2/x-auto"}],"nextFileId":null}),
             )
         } else if path.ends_with("b2_list_parts") {
             Some(
@@ -322,11 +318,7 @@ impl b2_sdk::transport::HttpTransport for ResumeExisting {
         let path = request.uri().path();
         let value = if path.ends_with("b2_list_unfinished_large_files") {
             Some(
-                serde_json::json!({"files":[{"fileName":"target","fileId":self.file_id,"serverSideEncryption":{"mode":self.encryption_mode,"algorithm":"AES256","customerKeyMd5":"y4HAEFCYWuvAXWFTtA1Qpg=="}}],"nextFileId":null}),
-            )
-        } else if path.ends_with("b2_get_file_info") {
-            Some(
-                serde_json::json!({"fileId":self.file_id,"fileName":"target","fileInfo":self.file_info,"contentType":self.content_type,"legalHold":self.legal_hold,"fileRetention":{"isClientAuthorizedToRead":true,"value":{"mode":"governance","retainUntilTimestamp":1900000000000i64}}}),
+                serde_json::json!({"files":[{"fileName":"target","fileId":self.file_id,"serverSideEncryption":{"mode":self.encryption_mode,"algorithm":"AES256","customerKeyMd5":"y4HAEFCYWuvAXWFTtA1Qpg=="},"fileInfo":self.file_info,"contentType":self.content_type,"legalHold":self.legal_hold,"fileRetention":{"isClientAuthorizedToRead":true,"value":{"mode":"governance","retainUntilTimestamp":1900000000000i64}}}],"nextFileId":null}),
             )
         } else if path.ends_with("b2_list_parts") {
             Some(
@@ -848,11 +840,7 @@ impl b2_sdk::transport::HttpTransport for SseListing {
         self.calls.lock().unwrap().push(path.clone());
         let value = if path.ends_with("b2_list_unfinished_large_files") {
             Some(
-                serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","serverSideEncryption":{"mode":"SSE-C","algorithm":"AES256","customerKeyMd5":self.reported_md5}}],"nextFileId":null}),
-            )
-        } else if path.ends_with("b2_get_file_info") {
-            Some(
-                serde_json::json!({"fileId":"existing-id","fileName":"target","fileInfo":self.stored_id.map(|id| serde_json::json!({"sse_c_key_id":id})).unwrap_or_else(|| serde_json::json!({}))}),
+                serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","serverSideEncryption":{"mode":"SSE-C","algorithm":"AES256","customerKeyMd5":self.reported_md5},"fileInfo":self.stored_id.map(|id| serde_json::json!({"sse_c_key_id":id})).unwrap_or_else(|| serde_json::json!({}))}],"nextFileId":null}),
             )
         } else {
             None
@@ -961,11 +949,7 @@ impl b2_sdk::transport::HttpTransport for WrongWholeChecksum {
         let path = request.uri().path();
         let value = if path.ends_with("b2_list_unfinished_large_files") {
             Some(
-                serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","serverSideEncryption":{"mode":"none","algorithm":null}}],"nextFileId":null}),
-            )
-        } else if path.ends_with("b2_get_file_info") {
-            Some(
-                serde_json::json!({"fileId":"existing-id","fileName":"target","fileInfo":{"large_file_sha1":"0000000000000000000000000000000000000000"}}),
+                serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","serverSideEncryption":{"mode":"none","algorithm":null},"fileInfo":{"large_file_sha1":"0000000000000000000000000000000000000000"}}],"nextFileId":null}),
             )
         } else if path.ends_with("b2_list_parts") {
             Some(serde_json::json!({"parts":[],"nextPartNumber":null}))
@@ -1038,11 +1022,7 @@ impl b2_sdk::transport::HttpTransport for LockListing {
         self.calls.lock().unwrap().push(path.clone());
         let value = if path.ends_with("b2_list_unfinished_large_files") {
             Some(
-                serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","serverSideEncryption":{"mode":"none","algorithm":null}}],"nextFileId":null}),
-            )
-        } else if path.ends_with("b2_get_file_info") {
-            Some(
-                serde_json::json!({"fileId":"existing-id","fileName":"target","fileInfo":{},"contentType":"video/mp4","legalHold":self.hold,"fileRetention":self.retention}),
+                serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","serverSideEncryption":{"mode":"none","algorithm":null},"fileInfo":{},"contentType":"video/mp4","legalHold":self.hold,"fileRetention":self.retention}],"nextFileId":null}),
             )
         } else {
             None
@@ -1203,10 +1183,8 @@ impl b2_sdk::transport::HttpTransport for PagedParts {
         let path = request.uri().path();
         let value = if path.ends_with("b2_list_unfinished_large_files") {
             Some(
-                serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","serverSideEncryption":{"mode":"none","algorithm":null}}],"nextFileId":null}),
+                serde_json::json!({"files":[{"fileName":"target","fileId":"existing-id","serverSideEncryption":{"mode":"none","algorithm":null},"fileInfo":{}}],"nextFileId":null}),
             )
-        } else if path.ends_with("b2_get_file_info") {
-            Some(serde_json::json!({"fileId":"existing-id","fileName":"target","fileInfo":{}}))
         } else if path.ends_with("b2_list_parts") {
             let input: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
             let start = input["startPartNumber"].as_u64().unwrap();
@@ -2292,7 +2270,9 @@ async fn resume_reuses_uploaded_part_with_null_encryption_mode() {
         .await
         .unwrap();
     assert_eq!(result.file_id.as_str(), id);
+    assert_eq!(result.content_length, 5_000_001);
     let calls = sim.calls();
+    assert_eq!(calls.get("b2_get_file_info"), None);
     assert_eq!(calls.get("b2_start_large_file"), Some(&1));
     assert_eq!(calls.get("b2_list_parts"), Some(&1));
     assert_eq!(calls.get("b2_upload_part"), Some(&2)); // Seeded part and missing part.

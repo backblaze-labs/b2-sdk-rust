@@ -275,19 +275,14 @@ impl FilesClient {
                         ));
                     }
                 }
-                let request = serde_json::json!({"fileId": id}).to_string();
-                let response = self
-                    .client
-                    .send_api("b2_get_file_info", Bytes::from(request))
-                    .await?;
-                if !response.status().is_success() {
-                    return Err(Error::from_api_response(&response));
-                }
-                let info: serde_json::Value = serde_json::from_slice(response.body())
-                    .map_err(|_| Error::serialization("invalid unfinished file info"))?;
+                // Live B2 returned 404 not_found for an unfinished ID in b2_get_file_info
+                // (2026-12-04, SDK rev 0bafefe, demo live run; issue #89).
+                // The matched listing entry supplies the metadata for resume.
                 if options.content_type_explicit
                     && options.content_type != "b2/x-auto"
-                    && info.get("contentType").and_then(serde_json::Value::as_str)
+                    && unfinished
+                        .get("contentType")
+                        .and_then(serde_json::Value::as_str)
                         != Some(options.content_type.as_str())
                 {
                     return Err(Error::invalid_config(
@@ -295,7 +290,7 @@ impl FilesClient {
                     ));
                 }
                 if let Some((mode, millis)) = options.retention_wire()? {
-                    let envelope = info.get("fileRetention").ok_or_else(|| {
+                    let envelope = unfinished.get("fileRetention").ok_or_else(|| {
                         Error::invalid_config("unfinished retention is unavailable")
                     })?;
                     let value = envelope.get("value");
@@ -316,7 +311,7 @@ impl FilesClient {
                     }
                 }
                 if let Some(hold) = &options.legal_hold {
-                    let envelope = info.get("legalHold").ok_or_else(|| {
+                    let envelope = unfinished.get("legalHold").ok_or_else(|| {
                         Error::invalid_config("unfinished legal hold is unavailable")
                     })?;
                     if envelope
@@ -331,7 +326,7 @@ impl FilesClient {
                         ));
                     }
                 }
-                let stored = info
+                let stored = unfinished
                     .get("fileInfo")
                     .and_then(serde_json::Value::as_object)
                     .ok_or_else(|| Error::serialization("unfinished upload file info missing"))?;

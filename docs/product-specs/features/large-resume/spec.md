@@ -102,8 +102,9 @@ the listed length as well as the SHA-1, and detecting mismatches before the firs
 
 `resume` is a step before part scheduling in the `LargeUpload` job. `find_unfinished` calls
 `b2_list_unfinished_large_files` (paginated by `startFileId`), requests `namePrefix = name` and keeps exact-name
-matches; more than one fails (R3). The settings of R7 are checked on the single match: encryption from the
-listing entry, and retention, legal hold and the SSE-C key ID from `b2_get_file_info` on its `fileId`. `existing_parts` pages `b2_list_parts` (`startPartNumber`, `maxPartCount` 1,000) into a `BTreeMap<u32, PartInfo>`. The planner
+matches; more than one fails (R3). The SDK verifies content type, encryption, file info, retention, and
+legal hold from the matching listing entry. B2 rejects `b2_get_file_info` on unfinished IDs.
+`existing_parts` pages `b2_list_parts` (`startPartNumber`, `maxPartCount` 1,000) into a `BTreeMap<u32, PartInfo>`. The planner
 hashes each source slice, consults the map (a mismatch fails per R5) and produces a `to_upload` set; the concurrent engine uploads
 only that set, and the finish array merges reused and new digests. The SSE-C key ID is carried in the
 upload options; the SDK compares it with the ID stored in file info when the original upload started

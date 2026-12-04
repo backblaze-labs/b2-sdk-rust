@@ -2233,9 +2233,6 @@ fn list_files(st: &mut State, req: &Request<Bytes>, versions: bool) -> Handled {
 fn get_file_info(st: &mut State, req: &Request<Bytes>) -> Handled {
     let v = body_json(req)?;
     let id = field(&v, "fileId")?;
-    if let Some(large) = st.large.get(id) {
-        return ok_json(&unfinished_value(id, large));
-    }
     let f = st
         .find_file(id)
         .ok_or_else(|| err(404, "not_found", format!("file {id} not found")))?;
