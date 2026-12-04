@@ -196,6 +196,10 @@ type ResumeFuture =
     Pin<Box<dyn Future<Output = (Result<http::Response<ResponseBody>, Error>, u32)> + Send>>;
 
 /// A streaming response and its metadata.
+///
+/// For a whole object with a usable SHA-1, the checksum is verified before returning
+/// the final chunk (during setup for an empty object). On mismatch, the reader
+/// returns an error in place of that chunk. Discard any bytes already read.
 pub struct DownloadReader {
     metadata: DownloadMetadata,
     body: ResponseBody,
@@ -309,13 +313,11 @@ impl DownloadReader {
         Ok(())
     }
 
-    fn finish(&mut self) -> Option<Result<Bytes, Error>> {
+    fn finish(&mut self) -> Result<(), Error> {
         self.finished = true;
         if self.remaining != Some(0) {
             self.verification = Verification::Unavailable;
-            return Some(Err(Error::stream_io(
-                "download ended before Content-Length",
-            )));
+            return Err(Error::stream_io("download ended before Content-Length"));
         }
         if self.full_object
             && let Some(expected) = &self.expected_sha1
@@ -324,13 +326,13 @@ impl DownloadReader {
             let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
             if actual != *expected {
                 self.verification = Verification::Failed;
-                return Some(Err(Error::checksum_mismatch("download SHA-1 mismatch")));
+                return Err(Error::checksum_mismatch("download SHA-1 mismatch"));
             }
             self.verification = Verification::Verified;
-            return None;
+            return Ok(());
         }
         self.verification = Verification::Unavailable;
-        None
+        Ok(())
     }
 }
 impl DownloadReader {
@@ -365,7 +367,7 @@ impl DownloadReader {
                 }
             }
             if self.remaining == Some(0) {
-                return Poll::Ready(self.finish());
+                return Poll::Ready(self.finish().err().map(Err));
             }
             match self.body.as_mut().poll_next(cx) {
                 Poll::Ready(Some(Ok(chunk))) => {
@@ -377,6 +379,9 @@ impl DownloadReader {
                     }
                     self.transferred += n as u64;
                     self.hasher.update(&chunk[..n]);
+                    if self.remaining == Some(0) {
+                        return Poll::Ready(Some(self.finish().map(|()| chunk.slice(..n))));
+                    }
                     return Poll::Ready(Some(Ok(chunk.slice(..n))));
                 }
                 Poll::Ready(Some(Err(_))) => {
@@ -408,7 +413,7 @@ impl DownloadReader {
                             }
                         }
                     }
-                    return Poll::Ready(self.finish());
+                    return Poll::Ready(self.finish().err().map(Err));
                 }
                 Poll::Pending => return Poll::Pending,
             }
@@ -766,6 +771,9 @@ impl FilesClient {
                 .download_error(response, &path, sse_headers.as_ref())
                 .await);
         }
+        if range.is_none() && response.status() == http::StatusCode::PARTIAL_CONTENT {
+            return Err(range_error(0, "unsolicited partial response"));
+        }
         let headers = response.headers();
         let length = if range.is_some() {
             validate_range_reply(
@@ -836,7 +844,7 @@ impl FilesClient {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         let resume_id = pinned_id.or_else(|| file_id.clone());
-        Ok(DownloadReader {
+        let mut reader = DownloadReader {
             metadata: DownloadMetadata {
                 content_length: length,
                 file_id,
@@ -865,6 +873,10 @@ impl FilesClient {
             progress: None,
             progress_finish: None,
             progress_terminal: None,
-        })
+        };
+        if length == 0 {
+            reader.finish()?;
+        }
+        Ok(reader)
     }
 }

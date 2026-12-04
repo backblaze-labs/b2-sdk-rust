@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 struct Mock {
     requests: Mutex<Vec<(String, String, String)>>,
     headers: Mutex<Vec<http::HeaderMap>>,
-    wrong_sha1: Mutex<bool>,
+    payload: Option<(&'static [u8], &'static str)>,
 }
 impl HttpTransport for Mock {
     fn execute(&self, _: Request<Bytes>) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
@@ -33,22 +33,17 @@ impl HttpTransport for Mock {
             req.headers()["authorization"].to_str().unwrap().into(),
             req.headers()["accept-encoding"].to_str().unwrap().into(),
         ));
-        let stream: ResponseBody = Box::pin(futures_util::stream::iter(vec![Ok(
-            Bytes::from_static(b"abc"),
-        )]));
+        let (bytes, digest) = self
+            .payload
+            .unwrap_or((b"abc", "a9993e364706816aba3e25717850c26c9cd0d89d"));
+        let stream: ResponseBody =
+            Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(bytes))]));
         let response = Response::builder()
             .status(200)
-            .header("content-length", "3")
+            .header("content-length", bytes.len())
             .header("content-type", "text/plain")
             .header("x-bz-file-id", "file-canary-sensitive")
-            .header(
-                "x-bz-content-sha1",
-                if *self.wrong_sha1.lock().unwrap() {
-                    "0000000000000000000000000000000000000000"
-                } else {
-                    "a9993e364706816aba3e25717850c26c9cd0d89d"
-                },
-            )
+            .header("x-bz-content-sha1", digest)
             .body(stream)
             .unwrap();
         Box::pin(async move { Ok(response) })
@@ -1179,26 +1174,75 @@ async fn missing_sse_key_400_preserves_error_and_hint() {
 }
 
 #[tokio::test]
-async fn by_id_reports_checksum_mismatch() {
-    let mock = Arc::new(Mock::default());
-    *mock.wrong_sha1.lock().unwrap() = true;
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
-        .await
-        .unwrap();
+async fn exact_length_read_withholds_corrupt_final_chunk() {
+    use tokio::io::AsyncReadExt;
+
+    let mock = Mock {
+        payload: Some((b"axc", "a9993e364706816aba3e25717850c26c9cd0d89d")),
+        ..Mock::default()
+    };
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(mock)),
+    )
+    .await
+    .unwrap();
     let mut reader = client
         .files()
         .download_by_id(&FileId::new("id").unwrap(), DownloadOptions::default())
         .await
         .unwrap();
+    let mut buf = vec![0; reader.metadata().content_length as usize];
+    let err = reader
+        .read_exact(&mut buf)
+        .await
+        .expect_err("corrupt exact-length read succeeded");
     assert_eq!(
-        reader.next().await.unwrap().unwrap(),
-        Bytes::from_static(b"abc")
-    );
-    assert_eq!(
-        reader.next().await.unwrap().unwrap_err().kind(),
+        err.get_ref()
+            .unwrap()
+            .downcast_ref::<b2_sdk::Error>()
+            .unwrap()
+            .kind(),
         b2_sdk::ErrorKind::ChecksumMismatch
     );
+    assert_eq!(buf, [0; 3], "corrupt final chunk reached the caller");
     assert_eq!(reader.verification(), Verification::Failed);
+    assert!(reader.next().await.is_none());
+}
+
+#[tokio::test]
+async fn empty_object_checksum_resolves_during_setup() {
+    for (digest, valid) in [
+        ("a9993e364706816aba3e25717850c26c9cd0d89d", false),
+        ("da39a3ee5e6b4b0d3255bfef95601890afd80709", true),
+    ] {
+        let mock = Mock {
+            payload: Some((b"", digest)),
+            ..Mock::default()
+        };
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().transport(Arc::new(mock)),
+        )
+        .await
+        .unwrap();
+        let result = client
+            .files()
+            .download_by_id(&FileId::new("id").unwrap(), DownloadOptions::default())
+            .await;
+        if valid {
+            let mut reader = result.unwrap();
+            assert_eq!(reader.verification(), Verification::Verified);
+            assert!(reader.next().await.is_none());
+        } else {
+            assert_eq!(
+                result.err().expect("accepted corrupt empty object").kind(),
+                b2_sdk::ErrorKind::ChecksumMismatch
+            );
+        }
+    }
 }
 
 #[tokio::test]

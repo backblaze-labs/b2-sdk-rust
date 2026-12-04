@@ -255,6 +255,11 @@ async fn range_validation_rejects_bad_replies() {
         }
     }
     let cases = [
+        (0, -1, 206, Some("3"), Some("bytes 0-2/3")),
+        (0, -1, 206, Some("2"), Some("bytes 2-3/6")),
+        (0, -1, 206, Some("2"), Some("bytes 0-1/6")),
+        (0, -1, 206, Some("2"), Some("bytes 1-2/2")),
+        (0, -1, 206, Some("2"), None),
         (2, 3, 200, Some("3"), None),
         (0, 3, 200, Some("4"), None),
         (2, 3, 206, Some("3"), Some("bytes 1-3/5")),
@@ -347,12 +352,22 @@ async fn checksum_verification_full_partial_and_large() {
             Box::pin(async move {
                 let (parts, body) = future.await?.into_parts();
                 let stream: b2_sdk::transport::ResponseBody =
-                    Box::pin(futures_util::stream::once(async move { Ok(body) }));
+                    Box::pin(futures_util::stream::iter([
+                        Ok(body.slice(..1)),
+                        Ok(body.slice(1..)),
+                    ]));
                 Ok(Response::from_parts(parts, stream))
             })
         }
     }
     let cases = [
+        (
+            true,
+            "a9993e364706816aba3e25717850c26c9cd0d89d",
+            None,
+            DownloadOptions::default().range(0, 3),
+            false,
+        ),
         (
             false,
             "0000000000000000000000000000000000000000",
@@ -423,27 +438,27 @@ async fn checksum_verification_full_partial_and_large() {
                     .as_deref()
             );
         }
-        assert_eq!(
-            reader.next().await.unwrap().unwrap(),
-            Bytes::from_static(b"abc")
-        );
-        let end = reader.next().await;
+        assert_eq!(reader.next().await.unwrap().unwrap(), &b"a"[..]);
+        assert_eq!(reader.verification(), Verification::Pending);
+        let final_chunk = reader.next().await.unwrap();
         if mismatch {
             assert_eq!(
-                end.unwrap().unwrap_err().kind(),
+                final_chunk.unwrap_err().kind(),
                 b2_sdk::ErrorKind::ChecksumMismatch
             );
+            assert_eq!(reader.verification(), Verification::Failed);
         } else {
-            assert!(end.is_none());
+            assert_eq!(final_chunk.unwrap(), &b"bc"[..]);
             assert_eq!(
                 reader.verification(),
-                if large.is_some() || digest.starts_with("unverified:") {
+                if large.is_some() || digest != "none" {
                     Verification::Verified
                 } else {
                     Verification::Unavailable
                 }
             );
         }
+        assert!(reader.next().await.is_none());
     }
 }
 
