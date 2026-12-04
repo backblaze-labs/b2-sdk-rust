@@ -2218,10 +2218,10 @@ fn list_files(st: &mut State, req: &Request<Bytes>, versions: bool) -> Handled {
             }),
         })
         .collect();
-    // Resuming at a folder name would list the folder again, so step past everything under it.
+    // The cursor names the first row not yet shown, including a folder boundary.
     let (next_name, next_id) = match rest.first() {
         None => (Value::Null, Value::Null),
-        Some(Row::Folder(n)) => (json!(format!("{n}\u{10ffff}")), Value::Null),
+        Some(Row::Folder(n)) => (json!(n), Value::Null),
         Some(Row::File(f)) => (json!(f.version.file_name), json!(f.version.file_id)),
     };
     let mut out = json!({"files": entries, "nextFileName": next_name});
