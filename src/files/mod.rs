@@ -296,7 +296,7 @@ impl FilesClient {
     {
         self.list(bucket, options, false)
     }
-    /// List all file versions, including hidden and unfinished versions.
+    /// List file versions and hide markers. Use `b2_list_unfinished_large_files` to enumerate unfinished uploads.
     pub fn list_versions(
         &self,
         bucket: &BucketId,
@@ -389,10 +389,10 @@ impl FilesClient {
                 } else {
                     None
                 };
-                if page.files.is_empty()
-                    && next_name.is_some()
-                    && next_name == state.cursor_name
-                    && next_id == state.cursor_id
+                if crate::listing::cursor_did_not_advance(
+                    state.cursor_name.as_deref(),
+                    next_name.as_deref(),
+                ) && next_id == state.cursor_id
                 {
                     return Err(Error::serialization("file listing cursor did not advance"));
                 }

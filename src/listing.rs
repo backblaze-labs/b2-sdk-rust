@@ -3,6 +3,11 @@ use crate::error::Error;
 use std::collections::VecDeque;
 use std::future::Future;
 
+/// A returned continuation cursor must differ from the cursor used for this page.
+pub(crate) fn cursor_did_not_advance(requested: Option<&str>, next: Option<&str>) -> bool {
+    next.is_some() && requested == next
+}
+
 pub(crate) fn paginate<S, T, F, Fut>(
     initial: S,
     fetch: F,

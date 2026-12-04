@@ -242,9 +242,16 @@ impl KeysClient {
             }
             let page: ListPage = serde_json::from_slice(response.body())
                 .map_err(|_| Error::serialization("parsing key listing response"))?;
-            state.cursor = page
+            let next_cursor = page
                 .next_application_key_id
                 .filter(|cursor| !cursor.is_empty());
+            if crate::listing::cursor_did_not_advance(
+                state.cursor.as_deref(),
+                next_cursor.as_deref(),
+            ) {
+                return Err(Error::serialization("key listing cursor did not advance"));
+            }
+            state.cursor = next_cursor;
             let done = state.cursor.is_none();
             Ok((state, page.keys.into(), done))
         }))

@@ -210,7 +210,8 @@ async fn list_versions_follows_both_cursor_fields() {
             200,
             page(vec![row("a", "1", "upload")], Some("a"), Some("2")),
         ),
-        (200, page(vec![row("a", "2", "hide")], None, None)),
+        (200, page(vec![row("a", "2", "hide")], Some("a"), Some("3"))),
+        (200, page(vec![row("a", "3", "upload")], None, None)),
     ])
     .await;
     let entries: Vec<_> = client
@@ -219,11 +220,15 @@ async fn list_versions_follows_both_cursor_fields() {
         .unwrap()
         .collect()
         .await;
+    assert_eq!(entries.len(), 3);
     assert!(matches!(&entries[1], Ok(FileEntry::HideMarker(_))));
+    assert!(matches!(&entries[2], Ok(FileEntry::File(_))));
     let calls = mock.calls.lock().unwrap();
     assert_eq!(calls[0].0, "/b2api/v4/b2_list_file_versions");
     assert_eq!(calls[1].1["startFileName"], "a");
     assert_eq!(calls[1].1["startFileId"], "2");
+    assert_eq!(calls[2].1["startFileName"], "a");
+    assert_eq!(calls[2].1["startFileId"], "3");
 }
 
 #[tokio::test]
