@@ -441,7 +441,7 @@ impl FilesClient {
                 let mut metadata = reader.metadata().clone();
                 let total = reader.object_total().unwrap_or(0);
                 let id = metadata.file_id.clone();
-                if id.is_none() {
+                if total > 0 && id.is_none() {
                     return Err(Error::stream_io("download response has no file ID to pin"));
                 }
                 let attempts = reader.attempts();
