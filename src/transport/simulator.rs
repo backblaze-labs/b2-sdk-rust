@@ -1429,10 +1429,7 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
 }
 
 fn unfinished_value(id: &str, large: &LargeFile) -> Value {
-    let encryption = match &large.encryption {
-        None | Some(Encryption::None) => json!({"mode":null,"algorithm":null}),
-        Some(encryption) => json!(encryption),
-    };
+    let encryption = large.encryption.as_ref().unwrap_or(&Encryption::None);
     json!({"accountId":ACCOUNT_ID,"action":"start","bucketId":large.bucket_id,
         "contentLength":0,"contentMd5":null,"contentSha1":"none","contentType":large.content_type,
         "fileId":id,"fileInfo":large.file_info,"fileName":large.file_name,

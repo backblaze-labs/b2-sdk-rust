@@ -2203,6 +2203,45 @@ async fn seed_unfinished_part(sim: &Simulator, bucket: &b2_sdk::types::BucketId)
     id
 }
 
+#[derive(Debug)]
+struct NullEncryptionListing(Simulator);
+
+impl b2_sdk::transport::HttpTransport for NullEncryptionListing {
+    fn execute(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        let is_listing = request
+            .uri()
+            .path()
+            .ends_with("b2_list_unfinished_large_files");
+        Box::pin(async move {
+            let mut response = self.0.execute(request).await?;
+            if is_listing && response.status().is_success() {
+                let mut page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+                for file in page["files"].as_array_mut().unwrap() {
+                    file["serverSideEncryption"]["mode"] = serde_json::Value::Null;
+                }
+                *response.body_mut() = Bytes::from(page.to_string());
+            }
+            Ok(response)
+        })
+    }
+
+    fn execute_upload(
+        &self,
+        request: http::Request<b2_sdk::transport::RequestBody>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        self.0.execute_upload(request)
+    }
+}
+
 #[tokio::test]
 async fn resume_reuses_uploaded_part_with_null_encryption_mode() {
     use b2_sdk::transport::HttpTransport;
@@ -2218,7 +2257,10 @@ async fn resume_reuses_uploaded_part_with_null_encryption_mode() {
             serde_json::json!({"bucketId":bucket,"namePrefix":"target"}).to_string(),
         ))
         .unwrap();
-    let response = sim.execute(request).await.unwrap();
+    let response = NullEncryptionListing(sim.clone())
+        .execute(request)
+        .await
+        .unwrap();
     assert!(response.status().is_success());
     let listing: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
     assert_eq!(listing["files"][0]["fileId"], id);
@@ -2231,7 +2273,7 @@ async fn resume_reuses_uploaded_part_with_null_encryption_mode() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
+            .transport(Arc::new(NullEncryptionListing(sim.clone())))
             .api_base("http://b2sim.invalid")
             .danger_accept_any_host(),
     )
