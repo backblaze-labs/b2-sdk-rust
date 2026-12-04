@@ -2202,6 +2202,61 @@ async fn seed_unfinished_part(sim: &Simulator, bucket: &b2_sdk::types::BucketId)
     assert!(sim.execute(request).await.unwrap().status().is_success());
     id
 }
+
+#[tokio::test]
+async fn resume_reuses_uploaded_part_with_null_encryption_mode() {
+    use b2_sdk::transport::HttpTransport;
+
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-null-encryption");
+    let id = seed_unfinished_part(&sim, &bucket).await;
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/b2api/v4/b2_list_unfinished_large_files")
+        .header("authorization", "simulator-token")
+        .body(Bytes::from(
+            serde_json::json!({"bucketId":bucket,"namePrefix":"target"}).to_string(),
+        ))
+        .unwrap();
+    let response = sim.execute(request).await.unwrap();
+    assert!(response.status().is_success());
+    let listing: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    assert_eq!(listing["files"][0]["fileId"], id);
+    assert_eq!(
+        listing["files"][0]["serverSideEncryption"],
+        serde_json::json!({"mode":null,"algorithm":null})
+    );
+
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let mut source = vec![1; 5_000_000];
+    source.push(3);
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(source),
+            UploadOptions::default().part_size(5_000_000).resume(true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.file_id.as_str(), id);
+    let calls = sim.calls();
+    assert_eq!(calls.get("b2_start_large_file"), Some(&1));
+    assert_eq!(calls.get("b2_list_parts"), Some(&1));
+    assert_eq!(calls.get("b2_upload_part"), Some(&2)); // Seeded part and missing part.
+    assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
+}
+
 fn existing_fixture(sim: Simulator, file_id: String) -> ResumeExisting {
     ResumeExisting {
         sim,
