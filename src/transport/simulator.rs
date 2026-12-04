@@ -19,7 +19,6 @@
 
 use super::{BoxFuture, HttpTransport, ResponseBody, TransportError};
 use crate::codec;
-use crate::types::auth::AuthorizeAccountResponse;
 use crate::types::bucket::{Bucket, ListBucketsResponse};
 use crate::types::error_body::ErrorBody;
 use crate::types::file::FileVersion;
@@ -485,13 +484,13 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
 }
 
 fn authorize() -> Handled {
-    let mut a: AuthorizeAccountResponse = serde_json::from_str(AUTHORIZE_TEMPLATE).unwrap();
-    a.authorization_token = TOKEN.into();
-    let s = &mut a.api_info.storage_api;
-    s.api_url = ORIGIN.into();
-    s.download_url = ORIGIN.into();
-    s.s3_api_url = ORIGIN.into();
-    ok_json(&a)
+    let mut response: Value = serde_json::from_str(AUTHORIZE_TEMPLATE).unwrap();
+    response["authorizationToken"] = json!(TOKEN);
+    let storage = &mut response["apiInfo"]["storageApi"];
+    for url in ["apiUrl", "downloadUrl", "s3ApiUrl"] {
+        storage[url] = json!(ORIGIN);
+    }
+    ok_json(&response)
 }
 
 fn body_json(req: &Request<Bytes>) -> Result<Value, Reply> {

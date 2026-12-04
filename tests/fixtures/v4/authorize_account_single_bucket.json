@@ -4,13 +4,11 @@
   "applicationKeyExpirationTimestamp": 1893456000000,
   "apiInfo": {
     "storageApi": {
-      "storageApi": "storage",
       "apiUrl": "https://api000.backblazeb2.com",
       "downloadUrl": "https://f000.backblazeb2.com",
       "s3ApiUrl": "https://s3.us-west-000.backblazeb2.com",
       "recommendedPartSize": 100000000,
       "absoluteMinimumPartSize": 5000000,
-      "capabilities": ["listFiles","readFiles","writeFiles"],
       "allowed": {
         "buckets": [{"id": "4a48fe8875c6214145260818", "name": "example-bucket"}],
         "capabilities": ["listFiles","readFiles","writeFiles"],

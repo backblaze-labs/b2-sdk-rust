@@ -4,16 +4,14 @@
   "applicationKeyExpirationTimestamp": null,
   "apiInfo": {
     "storageApi": {
-      "storageApi": "storage",
       "apiUrl": "https://api000.backblazeb2.com",
       "downloadUrl": "https://f000.backblazeb2.com",
       "s3ApiUrl": "https://s3.us-west-000.backblazeb2.com",
       "recommendedPartSize": 100000000,
       "absoluteMinimumPartSize": 5000000,
-      "capabilities": ["listKeys","writeKeys","deleteKeys","listBuckets","readBuckets","writeBuckets","deleteBuckets","listFiles","readFiles","shareFiles","writeFiles","deleteFiles"],
       "allowed": {
         "buckets": null,
-        "capabilities": ["listKeys","writeKeys","deleteKeys","listBuckets","readBuckets","writeBuckets","deleteBuckets","listFiles","readFiles","shareFiles","writeFiles","deleteFiles"],
+        "capabilities": ["listKeys","writeKeys","deleteKeys","listAllBucketNames","listBuckets","readBuckets","writeBuckets","deleteBuckets","readBucketRetentions","writeBucketRetentions","readBucketEncryption","writeBucketEncryption","readBucketReplications","writeBucketReplications","readBucketNotifications","writeBucketNotifications","listFiles","readFiles","shareFiles","writeFiles","deleteFiles","readFileLegalHolds","writeFileLegalHolds","readFileRetentions","writeFileRetentions","bypassGovernance"],
         "namePrefix": null
       }
     }

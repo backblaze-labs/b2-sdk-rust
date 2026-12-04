@@ -1,0 +1,2 @@
+kind: Fixed
+body: Decode v4 account authorization responses for master and restricted application keys using the capabilities in apiInfo.storageApi.allowed.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::auth::AuthorizeAccountResponse;
 use crate::types::file::ListFileNamesResponse;
 use crate::types::upload::UploadUrlResponse;
 
@@ -93,7 +94,17 @@ async fn client_authorizes_against_simulator() {
     )
     .await;
     assert_eq!(r.status().as_u16(), 200);
-    let a: AuthorizeAccountResponse = serde_json::from_slice(r.body()).unwrap();
+    let wire: Value = serde_json::from_slice(r.body()).unwrap();
+    let storage = &wire["apiInfo"]["storageApi"];
+    assert!(storage.get("storageApi").is_none());
+    assert!(storage.get("capabilities").is_none());
+    assert!(
+        storage["allowed"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("listBuckets"))
+    );
+    let a: AuthorizeAccountResponse = serde_json::from_value(wire).unwrap();
     let s = &a.api_info.storage_api;
     assert_eq!(s.absolute_minimum_part_size, 5_000_000);
     assert_eq!(s.recommended_part_size, 100_000_000);
