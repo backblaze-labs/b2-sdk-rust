@@ -275,7 +275,8 @@ impl FilesClient {
                         ));
                     }
                 }
-                // B2 returns 404 for unfinished IDs in b2_get_file_info.
+                // Live B2 returned 404 not_found for an unfinished ID in b2_get_file_info
+                // (2026-12-04, SDK rev 0bafefe, demo live run; issue #89).
                 // The matched listing entry supplies the metadata for resume.
                 if options.content_type_explicit
                     && options.content_type != "b2/x-auto"
