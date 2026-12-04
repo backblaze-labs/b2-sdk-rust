@@ -134,13 +134,11 @@ fn auth_json(api_url: &str, download_url: &str, token: &str) -> String {
         "authorizationToken": token,
         "applicationKeyExpirationTimestamp": null,
         "apiInfo": {"storageApi": {
-            "storageApi": "storage",
             "apiUrl": api_url,
             "downloadUrl": download_url,
             "s3ApiUrl": "https://s3.us-west-000.backblazeb2.com",
             "recommendedPartSize": 100000000,
             "absoluteMinimumPartSize": 5000000,
-            "capabilities": ["listBuckets"],
             "allowed": {"buckets": null, "capabilities": ["listBuckets"], "namePrefix": null}
         }}
     })

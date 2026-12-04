@@ -30,13 +30,12 @@ pub struct ApiInfo {
     pub storage_api: StorageApi,
 }
 
-/// `apiInfo.storageApi`.
+/// The Native API endpoints, part sizes and key restrictions returned by
+/// [v4 authorization](https://www.backblaze.com/apidocs/b2-authorize-account).
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct StorageApi {
-    /// The API family marker (`storageApi` on the wire).
-    pub storage_api: String,
     /// Base URL for API calls.
     pub api_url: String,
     /// Base URL for downloads.
@@ -47,9 +46,7 @@ pub struct StorageApi {
     pub recommended_part_size: u64,
     /// Smallest allowed part size in bytes.
     pub absolute_minimum_part_size: u64,
-    /// Capabilities of the key.
-    pub capabilities: Vec<Capability>,
-    /// The key's scope.
+    /// The key's allowed buckets, capabilities and file-name prefix.
     pub allowed: Allowed,
 }
 
@@ -94,7 +91,6 @@ impl std::fmt::Debug for AuthorizeAccountResponse {
 impl std::fmt::Debug for StorageApi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StorageApi")
-            .field("storage_api", &self.storage_api)
             .field("api_url", &crate::secret::redact_url(&self.api_url))
             .field(
                 "download_url",
@@ -106,7 +102,6 @@ impl std::fmt::Debug for StorageApi {
                 "absolute_minimum_part_size",
                 &self.absolute_minimum_part_size,
             )
-            .field("capabilities", &self.capabilities)
             .field("allowed", &self.allowed)
             .finish()
     }

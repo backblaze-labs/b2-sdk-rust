@@ -88,7 +88,7 @@ fn r3_unknown_fields_are_ignored() {
 #[test]
 fn r4_unknown_capability_round_trips() {
     let mut v = common::json("authorize_account_master");
-    v["apiInfo"]["storageApi"]["capabilities"]
+    v["apiInfo"]["storageApi"]["allowed"]["capabilities"]
         .as_array_mut()
         .unwrap()
         .push(json!("writeQuantumBuckets"));
@@ -97,6 +97,7 @@ fn r4_unknown_capability_round_trips() {
         parsed
             .api_info
             .storage_api
+            .allowed
             .capabilities
             .contains(&Capability::Unknown("writeQuantumBuckets".into()))
     );
@@ -110,11 +111,31 @@ fn r4_unknown_bucket_type_round_trips() {
     assert_eq!(serde_json::to_value(&t).unwrap(), json!("quantum"));
 }
 
-#[test]
-fn r8_authorize_shapes() {
-    let load = |n| -> AuthorizeAccountResponse { serde_json::from_value(common::json(n)).unwrap() };
+// B2 v4 (https://www.backblaze.com/apidocs/b2-authorize-account) puts key
+// restrictions in storageApi.allowed. Partner API details are an optional sibling.
+fn documented_authorize(name: &str) -> AuthorizeAccountResponse {
+    let mut wire = common::json(name);
+    let storage = &wire["apiInfo"]["storageApi"];
+    for key in [
+        "storageApi",
+        "infoType",
+        "capabilities",
+        "bucketId",
+        "bucketName",
+    ] {
+        assert!(storage.get(key).is_none(), "unexpected storage field {key}");
+    }
+    wire["apiInfo"]["groupsApi"] = json!({
+        "groupsApiUrl": "https://api000.backblazeb2.com",
+        "infoType": "groupsApi",
+        "capabilities": ["all"]
+    });
+    serde_json::from_value(wire).unwrap()
+}
 
-    let m = load("authorize_account_master");
+#[test]
+fn v4_authorize_master() {
+    let m = documented_authorize("authorize_account_master");
     let s = &m.api_info.storage_api;
     assert_eq!(m.account_id.as_str(), "0123456789ab");
     assert_eq!(m.application_key_expiration_timestamp, None);
@@ -123,23 +144,36 @@ fn r8_authorize_shapes() {
     assert_eq!(s.s3_api_url, "https://s3.us-west-000.backblazeb2.com");
     assert_eq!(s.recommended_part_size, 100_000_000);
     assert_eq!(s.absolute_minimum_part_size, 5_000_000);
-    assert!(s.capabilities.contains(&Capability::ListKeys));
+    assert!(s.allowed.capabilities.contains(&Capability::ListKeys));
     assert_eq!(s.allowed.buckets, None);
     assert_eq!(s.allowed.name_prefix, None);
+}
 
-    let one = load("authorize_account_single_bucket");
-    let a = &one.api_info.storage_api.allowed;
-    let b = a.buckets.as_ref().unwrap();
+#[test]
+fn v4_authorize_restricted_populates_public_allowed_scope() {
+    let one = documented_authorize("authorize_account_single_bucket");
+    assert_eq!(
+        one.api_info.storage_api.allowed.capabilities,
+        [
+            Capability::ListFiles,
+            Capability::ReadFiles,
+            Capability::WriteFiles
+        ]
+    );
+    let b = one.api_info.storage_api.allowed.buckets.as_ref().unwrap();
     assert_eq!(b.len(), 1);
     assert_eq!(b[0].id.as_str(), "4a48fe8875c6214145260818");
     assert_eq!(b[0].name.as_deref(), Some("example-bucket"));
-    assert_eq!(a.name_prefix.as_deref(), Some("photos/"));
+    assert_eq!(
+        one.api_info.storage_api.allowed.name_prefix.as_deref(),
+        Some("photos/")
+    );
     assert_eq!(
         one.application_key_expiration_timestamp.unwrap().0,
         1_893_456_000_000
     );
 
-    let multi = load("authorize_account_multi_bucket");
+    let multi = documented_authorize("authorize_account_multi_bucket");
     let names: Vec<_> = multi
         .api_info
         .storage_api
@@ -157,7 +191,7 @@ fn r8_authorize_shapes() {
         ]
     );
 
-    let del = load("authorize_account_deleted_bucket");
+    let del = documented_authorize("authorize_account_deleted_bucket");
     let b = del.api_info.storage_api.allowed.buckets.unwrap();
     assert_eq!(b[0].name, None);
 }

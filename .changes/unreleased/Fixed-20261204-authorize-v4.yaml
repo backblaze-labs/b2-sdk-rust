@@ -1,0 +1,2 @@
+kind: Fixed
+body: "Breaking change to public authorization types: StorageApi no longer exposes capabilities or scope directly. Read capabilities, buckets, and name_prefix from storage_api.allowed, matching the B2 v4 apiInfo.storageApi.allowed response."

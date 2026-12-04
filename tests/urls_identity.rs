@@ -110,7 +110,6 @@ async fn named_allowed_bucket_does_not_require_list_permission() {
         "fixtures/v4/authorize_account_single_bucket.json"
     ))
     .unwrap();
-    auth["apiInfo"]["storageApi"]["capabilities"] = serde_json::json!(["shareFiles", "readFiles"]);
     auth["apiInfo"]["storageApi"]["allowed"]["capabilities"] =
         serde_json::json!(["shareFiles", "readFiles"]);
     let (client, transport) = client(&auth.to_string()).await;
