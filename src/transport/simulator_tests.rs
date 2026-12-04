@@ -2707,7 +2707,7 @@ async fn simulator_parts_listing_paginates_and_tracks_replacements() {
 }
 
 #[tokio::test]
-async fn simulator_unfinished_info_preserves_lock_and_encryption_metadata() {
+async fn simulator_unfinished_metadata_is_listed_but_file_info_returns_not_found() {
     let sim = Simulator::new();
     let bucket = sim.seed("unfinished-info");
     {
@@ -2725,9 +2725,22 @@ async fn simulator_unfinished_info_preserves_lock_and_encryption_metadata() {
     assert_eq!(start.status(), 200);
     let id = json_of(&start)["fileId"].as_str().unwrap().to_owned();
     let info = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
-    assert_eq!(info.status(), 200);
-    let value = json_of(&info);
+    assert_eq!(info.status(), 404);
+    assert_eq!(code(&info), "not_found");
+    let listed = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket,"namePrefix":"object"}),
+    )
+    .await;
+    assert_eq!(listed.status(), 200);
+    let page = json_of(&listed);
+    let rows = page["files"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let value = &rows[0];
+    assert_eq!(value["fileId"], id);
     assert_eq!(value["action"], "start");
+    assert_eq!(value["contentType"], "text/plain");
     assert_eq!(value["fileInfo"]["example"], "value");
     assert_eq!(value["serverSideEncryption"]["mode"], "none");
     assert_eq!(value["fileRetention"]["value"]["mode"], "governance");
