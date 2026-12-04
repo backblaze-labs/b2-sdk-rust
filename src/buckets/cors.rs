@@ -197,7 +197,7 @@ impl Bucket {
             .iter()
             .cloned()
             .map(|value| {
-                serde_json::from_value(value).map_err(|error| {
+                serde_path_to_error::deserialize(value).map_err(|error| {
                     Error::serialization(format!("invalid CORS rule in bucket response: {error}"))
                 })
             })
@@ -207,7 +207,7 @@ impl Bucket {
 pub(super) fn validate_rules(rules: Option<&[Value]>) -> Result<(), Error> {
     let mut names = HashSet::new();
     for value in rules.unwrap_or_default() {
-        let rule: CorsRule = serde_json::from_value(value.clone())
+        let rule: CorsRule = serde_path_to_error::deserialize(value.clone())
             .map_err(|error| Error::invalid_config(format!("invalid CORS rule: {error}")))?;
         if rule.name.is_empty()
             || rule.allowed_origins.is_empty()
@@ -237,13 +237,21 @@ mod response_regressions {
     fn malformed_headers_report_field_path_for_response_and_validation() {
         let mut value = rule();
         value["allowedHeaders"] = json!(7);
-        let mut bucket: Bucket = serde_json::from_str(include_str!("../../tests/fixtures/v4/create_bucket.json")).unwrap();
+        let mut bucket: Bucket =
+            serde_json::from_str(include_str!("../../tests/fixtures/v4/create_bucket.json"))
+                .unwrap();
         bucket.cors_rules = vec![value.clone()];
         let response_error = bucket.typed_cors_rules().unwrap_err().to_string();
         let validation_error = validate_rules(Some(&[value])).unwrap_err().to_string();
         for error in [response_error, validation_error] {
-            assert!(error.contains("allowedHeaders"), "missing field path: {error}");
-            assert!(error.contains("invalid type"), "missing serde reason: {error}");
+            assert!(
+                error.contains("allowedHeaders"),
+                "missing field path: {error}"
+            );
+            assert!(
+                error.contains("invalid type"),
+                "missing serde reason: {error}"
+            );
         }
     }
 
