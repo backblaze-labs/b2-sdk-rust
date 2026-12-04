@@ -392,6 +392,41 @@ async fn multipart_limits_are_enforced() {
 }
 
 #[tokio::test]
+async fn delimiter_pagination_includes_folder_at_next_page_boundary() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bk");
+    for name in ["a", "b/file", "c"] {
+        upload(&sim, &bucket, name, b"x").await;
+    }
+    for operation in ["b2_list_file_names", "b2_list_file_versions"] {
+        let mut cursor: Option<String> = None;
+        let mut names = Vec::new();
+        for _ in 0..4 {
+            let mut request = json!({"bucketId": bucket, "delimiter": "/", "maxFileCount": 1});
+            if let Some(name) = &cursor {
+                request["startFileName"] = json!(name);
+            }
+            let response = api(&sim, operation, request).await;
+            assert_eq!(response.status(), 200);
+            let page = json_of(&response);
+            names.extend(
+                page["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| f["fileName"].as_str().unwrap().to_owned()),
+            );
+            cursor = page["nextFileName"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert!(cursor.is_none(), "pagination did not terminate");
+        assert_eq!(names, ["a", "b/", "c"], "{operation}");
+    }
+}
+
+#[tokio::test]
 async fn list_paginates_and_delete_removes() {
     let sim = Simulator::new();
     let bucket = sim.seed("bk");
