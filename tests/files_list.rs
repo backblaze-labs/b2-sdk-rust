@@ -300,6 +300,79 @@ async fn non_advancing_empty_page_errors() {
 }
 
 #[tokio::test]
+async fn non_advancing_nonempty_name_page_errors_without_repeating_entries() {
+    let (client, mock, bucket) = scripted(vec![
+        (
+            200,
+            page(vec![row("first", "1", "upload")], Some("same"), None),
+        ),
+        (
+            200,
+            page(vec![row("again", "2", "upload")], Some("same"), None),
+        ),
+    ])
+    .await;
+    let stream = client
+        .files()
+        .list_names(&bucket, ListOptions::default())
+        .unwrap();
+    futures_util::pin_mut!(stream);
+    assert!(stream.next().await.unwrap().is_ok());
+    let error = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("listing must finish polling")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(format!("{error}").contains("did not advance"));
+    assert!(stream.next().await.is_none());
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1["startFileName"], "same");
+}
+
+#[tokio::test]
+async fn non_advancing_nonempty_version_page_errors_without_repeating_entries() {
+    let (client, mock, bucket) = scripted(vec![
+        (
+            200,
+            page(
+                vec![row("first", "1", "upload")],
+                Some("same"),
+                Some("cursor-id"),
+            ),
+        ),
+        (
+            200,
+            page(
+                vec![row("again", "2", "upload")],
+                Some("same"),
+                Some("cursor-id"),
+            ),
+        ),
+    ])
+    .await;
+    let stream = client
+        .files()
+        .list_versions(&bucket, ListOptions::default())
+        .unwrap();
+    futures_util::pin_mut!(stream);
+    assert!(stream.next().await.unwrap().is_ok());
+    let error = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("listing must finish polling")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(format!("{error}").contains("did not advance"));
+    assert!(stream.next().await.is_none());
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1["startFileName"], "same");
+    assert_eq!(calls[1].1["startFileId"], "cursor-id");
+}
+
+#[tokio::test]
 async fn refresh_mid_listing_resumes_cursor() {
     use std::sync::atomic::Ordering;
     let (client, mock, bucket) = scripted(vec![
