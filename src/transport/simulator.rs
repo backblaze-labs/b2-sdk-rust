@@ -210,9 +210,9 @@ impl State {
         self.buckets.iter().position(|b| b.bucket_id.as_str() == id)
     }
 
-    fn create_bucket(&mut self, name: &str, bucket_type: BucketType) -> Bucket {
-        let id = format!("bkt{:021}", self.bump());
-        let bucket = Bucket {
+    fn new_bucket(&self, name: &str, bucket_type: BucketType) -> Bucket {
+        let id = format!("bkt{:021}", self.next + 1);
+        Bucket {
             account_id: AccountId::new(ACCOUNT_ID).unwrap(),
             bucket_id: BucketId::new(id).unwrap(),
             bucket_name: name.into(),
@@ -231,9 +231,12 @@ impl State {
             replication_configuration: None,
             #[cfg(feature = "unstable-data-plane")]
             bound_ref: None,
-        };
-        self.buckets.push(bucket.clone());
-        bucket
+        }
+    }
+
+    fn register_bucket(&mut self, bucket: Bucket) {
+        self.bump();
+        self.buckets.push(bucket);
     }
 
     fn find_file(&self, file_id: &str) -> Option<&StoredFile> {
@@ -274,8 +277,10 @@ impl Simulator {
         if let Some(b) = st.buckets.iter().find(|b| b.bucket_name == bucket_name) {
             return b.bucket_id.clone();
         }
-        st.create_bucket(bucket_name, BucketType::AllPrivate)
-            .bucket_id
+        let bucket = st.new_bucket(bucket_name, BucketType::AllPrivate);
+        let id = bucket.bucket_id.clone();
+        st.register_bucket(bucket);
+        id
     }
 
     /// Bucket names, sorted.
@@ -664,9 +669,9 @@ fn create_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
         ));
     }
     let ty = BucketType::from(field(&v, "bucketType")?.to_string());
-    let mut b = st.create_bucket(name, ty);
+    let mut b = st.new_bucket(name, ty);
     apply_bucket_settings(&mut b, &v)?;
-    *st.buckets.last_mut().unwrap() = b.clone();
+    st.register_bucket(b.clone());
     ok_json(&b)
 }
 
