@@ -595,12 +595,17 @@ impl Error {
             && self.0.code.as_deref() == Some("conflict")
     }
 
-    /// Whether the service reported HTTP 404 or B2's HTTP 400 `file_not_present`.
+    /// Whether the service reported a missing resource, including an unknown application key.
     pub fn is_not_found(&self) -> bool {
         self.0.kind == ErrorKind::Api
             && (self.0.status == Some(404)
                 || (self.0.status == Some(400)
-                    && self.0.code.as_deref() == Some("file_not_present")))
+                    && (self.0.code.as_deref() == Some("file_not_present")
+                        || (self.0.code.as_deref() == Some("bad_request")
+                            && self
+                                .0
+                                .message
+                                .starts_with("application key does not exist:")))))
     }
 
     /// Whether deletion returned HTTP 401 `access_denied`. This can mean retention or a missing

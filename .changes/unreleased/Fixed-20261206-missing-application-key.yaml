@@ -1,0 +1,2 @@
+kind: Fixed
+body: Error::is_not_found now recognizes B2's missing application key response.
