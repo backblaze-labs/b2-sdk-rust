@@ -84,8 +84,8 @@ the listed length as well as the SHA-1, and detecting mismatches before the firs
   `large.concurrent_parts`, and `b2_finish_large_file` MUST receive the full ordered `partSha1Array`
   covering reused and new parts. — Verify: `resume_uploads_only_missing_and_finishes_ordered` asserting
   upload calls equal the missing count.
-- **R7.** Retention, legal-hold and encryption settings supplied explicitly MUST equal those of the
-  unfinished file; a mismatch MUST fail with `InvalidConfig` before any part is uploaded, and omitted lock
+- **R7.** Retention, legal-hold and encryption settings supplied explicitly MUST equal those in the
+  matching unfinished-upload listing entry; a mismatch MUST fail with `InvalidConfig` before any part is uploaded, and omitted lock
   options MUST preserve the unfinished file's settings. — Verify: `resume_rejects_legal_hold_mismatch`, `resume_rejects_retention_mismatch`,
   `resume_rejects_encryption_mode_mismatch`, `resume_rejects_same_mode_different_retention_timestamp`,
   `resume_rejects_unreadable_retention` and `resume_omitted_locks_preserved`.
