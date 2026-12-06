@@ -26,6 +26,14 @@ fn resp(status: u16, body: &str, headers: &[(&str, &str)]) -> Response<Bytes> {
 // --- R2: the accessors over synthetic payloads -----------------------------
 
 #[test]
+fn missing_application_key_is_not_found_but_other_bad_requests_are_not() {
+    let missing = Error::from_api_response(&resp(400, r#"{"code":"bad_request","message":"application key does not exist: key-id"}"#, &[]));
+    assert!(missing.is_not_found());
+    let unrelated = Error::from_api_response(&resp(400, r#"{"code":"bad_request","message":"invalid application key"}"#, &[]));
+    assert!(!unrelated.is_not_found());
+}
+
+#[test]
 fn r2_full_payload_parses_every_accessor() {
     let e = Error::from_api_response(&resp(
         503,
