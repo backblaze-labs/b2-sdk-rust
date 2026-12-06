@@ -33,7 +33,10 @@ refuse `b2_get_file_info` for an SSE-C file is not shown by blazer and is a reco
 surface any server error classified. A by-name lookup names the current visible version only: a name whose
 newest version is a hide marker, a missing name, an empty name and a name that merely shares a prefix are all
 not-found (blazer returns `fs.ErrNotExist`); a hide marker is reachable only by ID, where state is `hide`. `LastModified` maps from
-millisecond timestamps. An unfinished large file reports state `start`. Custom info is returned as the `fileInfo` map is delivered,
+millisecond timestamps. `b2_get_file_info` returns `404 not_found` for an unfinished large-file ID.
+Unfinished upload metadata, including state `start`, is available through
+`b2_list_unfinished_large_files`; its uploaded parts are available through `b2_list_parts`.
+Custom info is returned as the `fileInfo` map is delivered,
 with no decoding (blazer `GetFileInfoResponse.Info`). Retention and legal hold arrive in the
 `isClientAuthorizedToRead` envelope; when not authorized they are reported as unreadable, never as unset.
 See `enc-sse-c` for key handling.
@@ -53,7 +56,11 @@ See `enc-sse-c` for key handling.
 - **R3.** A large file's `contentSha1: "none"` MUST be modeled as absent, and `large_file_sha1` from
   custom info MUST be exposed separately. — Verify: `large_file_sha1_distinct_from_content_sha1`.
 - **R4.** The state MUST be an extensible enum (`start`, `upload`, `copy`, `hide`, `folder`, plus a
-  catch-all that preserves the raw string). — Verify: `state_enum_preserves_unknown`.
+  catch-all that preserves the raw string). `b2_get_file_info` on an unfinished large-file ID MUST
+  return not-found. Obtain unfinished metadata, including `start`, through
+  `b2_list_unfinished_large_files` and part metadata through `b2_list_parts`. — Verify:
+  `state_enum_preserves_unknown` and
+  `simulator_unfinished_metadata_is_listed_but_file_info_returns_not_found`.
 - **R5.** Neither info call MUST send any `X-Bz-Server-Side-Encryption-*` header; the response
   `serverSideEncryption` MUST be parsed into mode, algorithm and `customerKeyMd5` only, and a server error
   for an SSE-C file MUST be surfaced classified. — Verify: `info_sends_no_sse_headers` and

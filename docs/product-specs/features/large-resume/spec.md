@@ -40,8 +40,8 @@ Verified against blazer: resume lists unfinished files with a name prefix and ke
 (`b2/writer.go:458-466`; request `namePrefix`, `bucketId`, `startFileId`, `maxFileCount`, response `files`,
 `nextFileId`, `internal/b2types/b2types.go:466-476`); none found starts a new large file (`b2/writer.go:477-479`);
 more than one is an error and nothing is cancelled (`:466-475`); lock mismatch and encryption mode, algorithm and
-SSE-C key ID are checked before any part (`:480-485`, `:558-625`), with retention, legal hold and the SSE-C key ID
-read by `b2_get_file_info` on the unfinished `fileId` and encryption read from the listing entry; parts are listed with
+SSE-C key ID are checked before any part (`:480-485`, `:558-625`). The Rust SDK reads content type, file info,
+retention, legal hold, SSE-C key ID and encryption from the matching unfinished-file listing entry; parts are listed with
 `startPartNumber`, `maxPartCount` (blazer asks 100) and `nextPartNumber` until empty or 0 (`b2/writer.go:488-505`,
 `b2types.go:340-352`); a listed part is skipped only if its SHA-1 equals the local chunk's, otherwise the upload fails
 (`b2/writer.go:243-251`); listed parts beyond the source's part count fail (`b2/writer.go:872-878`); omitted lock
@@ -84,8 +84,8 @@ the listed length as well as the SHA-1, and detecting mismatches before the firs
   `large.concurrent_parts`, and `b2_finish_large_file` MUST receive the full ordered `partSha1Array`
   covering reused and new parts. — Verify: `resume_uploads_only_missing_and_finishes_ordered` asserting
   upload calls equal the missing count.
-- **R7.** Retention, legal-hold and encryption settings supplied explicitly MUST equal those of the
-  unfinished file; a mismatch MUST fail with `InvalidConfig` before any part is uploaded, and omitted lock
+- **R7.** Retention, legal-hold and encryption settings supplied explicitly MUST equal those in the
+  matching unfinished-upload listing entry; a mismatch MUST fail with `InvalidConfig` before any part is uploaded, and omitted lock
   options MUST preserve the unfinished file's settings. — Verify: `resume_rejects_legal_hold_mismatch`, `resume_rejects_retention_mismatch`,
   `resume_rejects_encryption_mode_mismatch`, `resume_rejects_same_mode_different_retention_timestamp`,
   `resume_rejects_unreadable_retention` and `resume_omitted_locks_preserved`.
