@@ -595,7 +595,9 @@ impl Error {
             && self.0.code.as_deref() == Some("conflict")
     }
 
-    /// Whether the service reported a missing resource, including an unknown application key.
+    /// Whether the service reported a missing resource. True for HTTP 404, for HTTP 400
+    /// `file_not_present`, and for HTTP 400 `bad_request` whose message begins
+    /// `application key does not exist:` (B2's response for an unknown application key).
     pub fn is_not_found(&self) -> bool {
         self.0.kind == ErrorKind::Api
             && (self.0.status == Some(404)
