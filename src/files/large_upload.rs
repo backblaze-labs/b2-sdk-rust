@@ -1025,13 +1025,23 @@ impl FilesClient {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
         }
-        self.finish_large(id, result?).await
+        self.finish_large_with_digest(id, result?, expected_digest)
+            .await
     }
 
     pub(super) async fn finish_large(
         &self,
         id: &FileId,
         hashes: Vec<String>,
+    ) -> Result<FileVersion, Error> {
+        self.finish_large_with_digest(id, hashes, None).await
+    }
+
+    async fn finish_large_with_digest(
+        &self,
+        id: &FileId,
+        hashes: Vec<String>,
+        expected_digest: Option<Sha1Digest>,
     ) -> Result<FileVersion, Error> {
         let finish = serde_json::json!({"fileId":id,"partSha1Array":hashes}).to_string();
         let (policy, sleeper, seed) = self.client.upload_retry_settings();
@@ -1067,11 +1077,15 @@ impl FilesClient {
                 }
                 let file: FileVersion = serde_json::from_slice(response.body())
                     .map_err(|_| Error::serialization("invalid file info response"))?;
-                if matches!(file.action, crate::types::FileAction::Upload) {
-                    Ok(Some(file))
-                } else {
-                    Ok(None)
-                }
+                // Finish validates the ordered part hashes. The info lookup has no
+                // part hashes, and fileInfo.large_file_sha1 was set at start, before
+                // another resumer could replace a part. Only a service-verified
+                // checksum here is evidence about the bytes that actually won.
+                let matches = file.file_id == *id
+                    && matches!(file.action, crate::types::FileAction::Upload)
+                    && matches!(file.content_sha1, crate::types::ContentSha1::Digest(actual)
+                        if Some(actual) == expected_digest);
+                Ok(matches.then_some(file))
             },
         )
         .await
@@ -1265,7 +1279,8 @@ impl FilesClient {
             while let Some(joined) = tasks.join_next().await {
                 check_part_task(joined)?;
             }
-            self.finish_large(&id, hashes).await
+            self.finish_large_with_digest(&id, hashes, expected_digest)
+                .await
         }
         .await;
         if result.is_err() {

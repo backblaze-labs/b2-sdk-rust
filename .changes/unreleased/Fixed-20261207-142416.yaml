@@ -1,0 +1,3 @@
+kind: Fixed
+body: After a multipart finish times out, require matching content identity before reporting success. Preserve the original timeout if the file lookup returns HTTP 404 or cannot establish which contents were committed.
+time: 2026-12-07T14:24:16.38468-06:00

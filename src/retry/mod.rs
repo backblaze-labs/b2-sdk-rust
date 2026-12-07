@@ -166,10 +166,10 @@ where
 
 /// Runs `b2_finish_large_file` with the timeout reconciliation (R9).
 ///
-/// On a timeout from the first finish, it retries once; if that retry returns a 400 (the first,
-/// timed-out call had in fact finalized the file), it calls `get_info()` and returns success when
-/// the file is finalized (`action == "upload"`, which the caller encodes as `Some`). Otherwise it
-/// returns the original timeout error. Any other outcome is returned as-is.
+/// After a timeout, retry the same file ID and ordered part hashes once. If the
+/// retry returns HTTP 400, `get_info` must return `Some` only for a finalized
+/// version with verified content identity. A missing file or inconclusive lookup
+/// preserves the original timeout. Other lookup errors propagate.
 pub async fn run_finish<T, FF, GF, Fin, Get>(
     policy: &RetryPolicy,
     sleeper: &dyn Sleeper,
@@ -196,9 +196,11 @@ where
 
     match finish(2).await {
         Ok(value) => Ok(value),
-        Err(err) if err.status() == Some(400) => match get_info().await? {
-            Some(finalized) => Ok(finalized),
-            None => Err(original),
+        Err(err) if err.status() == Some(400) => match get_info().await {
+            Ok(Some(finalized)) => Ok(finalized),
+            Ok(None) => Err(original),
+            Err(err) if err.status() == Some(404) => Err(original),
+            Err(err) => Err(err),
         },
         Err(err) => Err(err),
     }
