@@ -72,6 +72,10 @@ pub struct BucketCreate {
     pub replication_configuration: Option<Value>,
 }
 
+/// ```compile_fail
+/// use b2_sdk::buckets::BucketUpdate;
+/// let _ = BucketUpdate { ..Default::default() };
+/// ```
 /// Parameters for [`BucketsClient::update`]. `None` keeps the stored value; `Some(empty)` clears
 /// `bucket_info`, `cors_rules` or `lifecycle_rules`. Build with `..Default::default()`.
 #[derive(Debug, Clone, Default, Serialize)]
