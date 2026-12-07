@@ -676,3 +676,61 @@ async fn reqwest_upload_sends_exact_length_without_chunked_encoding() {
     );
     server.join().unwrap();
 }
+
+async fn oversized_buffered_response_error(path: &str, advertise_length: bool) {
+    const LENGTH: usize = 8 * 1024 * 1024 + 1;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut input = [0; 4096];
+        assert_ne!(socket.read(&mut input).unwrap(), 0);
+        let mut headers = String::from("HTTP/1.1 200 OK\r\nConnection: close\r\n");
+        if advertise_length {
+            headers.push_str(&format!("Content-Length: {LENGTH}\r\n"));
+        }
+        headers.push_str("\r\n");
+        socket.write_all(headers.as_bytes()).unwrap();
+        let chunk = [b'x'; 16_384];
+        for remaining in (1..=LENGTH).rev().step_by(chunk.len()) {
+            if let Err(error) = socket.write_all(&chunk[..remaining.min(chunk.len())]) {
+                // A bounded reader can close the connection before EOF.
+                assert!(matches!(
+                    error.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                ));
+                return;
+            }
+        }
+    });
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    let request = Request::get(format!("http://{address}{path}"))
+        .body(Bytes::new())
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), transport.execute(request))
+        .await
+        .expect("the buffered request must finish");
+    server.join().unwrap();
+    let error = result.err().expect("the oversized response was accepted");
+    assert!(error.to_string().contains("response is too large"));
+    assert_eq!(
+        b2_sdk::Error::from(error).kind(),
+        b2_sdk::ErrorKind::Timeout
+    );
+}
+
+#[tokio::test]
+async fn oversized_buffered_api_response_returns_error() {
+    oversized_buffered_response_error("/b2api/v4/b2_list_buckets", true).await;
+}
+
+#[tokio::test]
+async fn oversized_buffered_name_response_without_length_returns_error() {
+    oversized_buffered_response_error("/file/bucket/name", false).await;
+}

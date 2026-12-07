@@ -38,3 +38,30 @@ where
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{StreamExt, pin_mut};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn endlessly_advancing_empty_pages_hit_the_page_limit() {
+        let pages = AtomicUsize::new(0);
+        let stream = paginate(0_usize, |cursor| {
+            pages.fetch_add(1, Ordering::Relaxed);
+            // Give the unfixed paginator a terminal page so the regression fails promptly.
+            std::future::ready(Ok((cursor + 1, VecDeque::<()>::new(), cursor == 10_000)))
+        });
+        pin_mut!(stream);
+        let error = stream
+            .next()
+            .await
+            .expect("advancing cursors must hit the page limit")
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+        assert!(error.to_string().contains("page limit"));
+        assert!(stream.next().await.is_none());
+        assert_eq!(pages.load(Ordering::Relaxed), 10_000);
+    }
+}
