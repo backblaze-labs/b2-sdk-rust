@@ -38,3 +38,22 @@ where
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{StreamExt, pin_mut};
+
+    #[tokio::test]
+    async fn response_bounds_listing_yields_more_than_ten_thousand_pages() {
+        const PAGES: usize = 10_001;
+        let stream = paginate(1, |page| {
+            std::future::ready(Ok((page + 1, VecDeque::from([page]), page == PAGES)))
+        });
+        pin_mut!(stream);
+        for page in 1..=PAGES {
+            assert_eq!(stream.next().await.unwrap().unwrap(), page);
+        }
+        assert!(stream.next().await.is_none());
+    }
+}

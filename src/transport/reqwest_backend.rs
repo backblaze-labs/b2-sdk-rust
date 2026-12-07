@@ -33,6 +33,17 @@ use tower::Service;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default idle-pool timeout (Core SDKs §9).
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+// B2 documents up to 10,000 entries per page (maxFileCount) and a 7,000-byte
+// budget for each file name and its fileInfo. Including other metadata and
+// JSON encoding, a maximum-size list page is roughly 78–100 MB. B2 publishes
+// no response-body ceiling. The SDK sets this 256 MiB guard to leave headroom
+// for valid replies and bound buffering from hostile or faulty endpoints.
+// https://www.backblaze.com/apidocs/b2-list-file-names
+// https://www.backblaze.com/apidocs/b2-upload-file
+const API_RESPONSE_LIMIT: usize = 256 * 1024 * 1024;
+const FILE_NO_LENGTH_LIMIT: usize = 8 * 1024 * 1024;
+const FILE_RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
+const FILE_LENGTH_MARGIN: usize = 8 * 1024;
 
 type RawConnector = hyper_rustls::HttpsConnector<HttpConnector>;
 type RawPathClient = HyperClient<ConnectTimeout<RawConnector>, Full<Bytes>>;
@@ -126,6 +137,11 @@ impl Service<http::Uri> for ForwardProxyConnector {
 }
 
 /// The `reqwest` + `rustls` [`HttpTransport`], with raw-path name downloads.
+///
+/// Buffered API responses use the advertised body length, with a 256 MiB ceiling
+/// that also applies when the length is unknown. Buffered `/file/` responses use
+/// Content-Length plus 8 KiB, up to 64 MiB, or 8 MiB when no length is available.
+/// Use [`HttpTransport::execute_stream`] for large file bodies.
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
@@ -316,16 +332,10 @@ impl ReqwestTransport {
                     TransportError::outcome_unknown("sending upload failed")
                 }
             })?;
-        let status = response.status();
-        let headers = response.headers().clone();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|_| TransportError::outcome_unknown("reading upload response failed"))?;
-        let mut result = Response::new(body);
-        *result.status_mut() = status;
-        *result.headers_mut() = headers;
-        Ok(result)
+        buffer_api_response(response, |_| {
+            TransportError::outcome_unknown("reading upload response failed")
+        })
+        .await
     }
 
     async fn send(&self, request: Request<Bytes>) -> Result<Response<Bytes>, TransportError> {
@@ -333,14 +343,15 @@ impl ReqwestTransport {
         host::validate(&url, self.policy)
             .map_err(|e| TransportError::with_sanitized_diagnostic(e.to_string(), false))?;
         if request.uri().path().contains("/file/") {
-            let (parts, mut body) = self.send_raw_path(request).await?.into_parts();
-            let mut bytes = bytes::BytesMut::new();
-            while let Some(chunk) = body.next().await {
-                bytes.extend_from_slice(&chunk.map_err(|_| {
-                    TransportError::outcome_unknown("reading response body failed")
-                })?);
-            }
-            return Ok(Response::from_parts(parts, bytes.freeze()));
+            let (parts, body) = self.send_raw_path(request).await?.into_parts();
+            let limit = buffered_file_limit(&parts.headers);
+            let body = body.map(|chunk| {
+                chunk.map_err(|_| TransportError::outcome_unknown("reading response body failed"))
+            });
+            return Ok(Response::from_parts(
+                parts,
+                buffer_response_body(body, limit).await?,
+            ));
         }
 
         let (parts, body) = request.into_parts();
@@ -357,20 +368,85 @@ impl ReqwestTransport {
                 TransportError::with_sanitized_diagnostic(details, !connection_failure)
             })?;
 
-        let status = resp.status();
-        let headers = resp.headers().clone();
-        let body = resp.bytes().await.map_err(|e| {
+        let response_url = resp.url().clone();
+        buffer_api_response(resp, |error| {
+            // Streaming body errors can omit the response URL.
+            let error = if error.url().is_none() {
+                error.with_url(response_url.clone())
+            } else {
+                error
+            };
             TransportError::with_sanitized_diagnostic(
-                format!("reading response body: {:?}", redact_error_url(e)),
+                format!("reading response body: {:?}", redact_error_url(error)),
                 true,
             )
-        })?;
-
-        let mut out = Response::new(body);
-        *out.status_mut() = status;
-        *out.headers_mut() = headers;
-        Ok(out)
+        })
+        .await
     }
+}
+
+fn buffered_file_limit(headers: &http::HeaderMap) -> usize {
+    headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|length| length.parse::<u64>().ok())
+        .map_or(FILE_NO_LENGTH_LIMIT, |length| {
+            usize::try_from(length)
+                .unwrap_or(FILE_RESPONSE_LIMIT)
+                .saturating_add(FILE_LENGTH_MARGIN)
+                .min(FILE_RESPONSE_LIMIT)
+        })
+}
+
+async fn buffer_api_response(
+    response: reqwest::Response,
+    read_error: impl Fn(reqwest::Error) -> TransportError,
+) -> Result<Response<Bytes>, TransportError> {
+    let limit = match response.content_length() {
+        Some(length) if length > API_RESPONSE_LIMIT as u64 => {
+            return Err(TransportError::response_too_large());
+        }
+        Some(length) => length as usize,
+        None => API_RESPONSE_LIMIT,
+    };
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response
+        .bytes_stream()
+        .map(|chunk| chunk.map_err(&read_error));
+    let mut response = Response::new(buffer_response_body(body, limit).await?);
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    Ok(response)
+}
+
+async fn buffer_response_body(
+    body: impl futures_util::Stream<Item = Result<Bytes, TransportError>>,
+    limit: usize,
+) -> Result<Bytes, TransportError> {
+    futures_util::pin_mut!(body);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk?;
+        if chunk.len() > limit - bytes.len() {
+            return Err(TransportError::response_too_large());
+        }
+        let needed = bytes.len() + chunk.len();
+        if needed > bytes.capacity() {
+            // Keep amortized growth, but never request more capacity than the response limit.
+            let capacity = bytes.capacity().saturating_mul(2).max(needed).min(limit);
+            bytes
+                .try_reserve_exact(capacity - bytes.len())
+                .map_err(|_| {
+                    TransportError::with_sanitized_diagnostic(
+                        "allocating buffered response failed".into(),
+                        true,
+                    )
+                })?;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(bytes))
 }
 
 impl HttpTransport for ReqwestTransport {
@@ -411,7 +487,8 @@ fn redact_error_url(mut error: reqwest::Error) -> reqwest::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONNECT_TIMEOUT, ConnectTimeout};
+    use super::{CONNECT_TIMEOUT, ConnectTimeout, buffer_response_body, buffered_file_limit};
+    use bytes::Bytes;
     use std::future::{Pending, pending};
     use std::task::{Context, Poll};
     use tower::Service;
@@ -443,5 +520,25 @@ mod tests {
             error.downcast_ref::<std::io::Error>().unwrap().kind(),
             std::io::ErrorKind::TimedOut
         );
+    }
+
+    #[tokio::test]
+    async fn buffered_file_enforces_advertised_length_with_margin() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::CONTENT_LENGTH, "3".parse().unwrap());
+        let limit = buffered_file_limit(&headers);
+        let at_limit = Bytes::from(vec![b'x'; 3 + 8192]);
+        let body = futures_util::stream::iter([Ok(at_limit.clone())]);
+        assert_eq!(buffer_response_body(body, limit).await.unwrap(), at_limit);
+
+        let body = futures_util::stream::iter([Ok(at_limit), Ok(Bytes::from_static(b"x"))]);
+        let error = buffer_response_body(body, limit).await.unwrap_err();
+        assert!(error.to_string().contains("response is too large"));
+
+        headers.insert(
+            http::header::CONTENT_LENGTH,
+            u64::MAX.to_string().parse().unwrap(),
+        );
+        assert_eq!(buffered_file_limit(&headers), 64 * 1024 * 1024);
     }
 }

@@ -43,6 +43,7 @@ pub type ResponseBody =
 pub struct TransportError {
     message: String,
     outcome_unknown: bool,
+    response_too_large: bool,
     upload_unsupported: bool,
     diagnostic_is_sanitized: bool,
 }
@@ -53,6 +54,7 @@ impl TransportError {
         Self {
             message: message.into(),
             outcome_unknown: false,
+            response_too_large: false,
             upload_unsupported: false,
             diagnostic_is_sanitized: false,
         }
@@ -73,6 +75,16 @@ impl TransportError {
             ..Self::new(message)
         }
     }
+    #[cfg(feature = "reqwest-backend")]
+    fn response_too_large() -> Self {
+        Self {
+            response_too_large: true,
+            ..Self::with_sanitized_diagnostic("buffered response is too large".into(), false)
+        }
+    }
+    pub(crate) fn is_response_too_large(&self) -> bool {
+        self.response_too_large
+    }
     pub(crate) fn sanitized_diagnostic(&self) -> Option<&str> {
         self.diagnostic_is_sanitized.then_some(&self.message)
     }
@@ -80,6 +92,7 @@ impl TransportError {
         Self {
             message: "streaming upload not supported by transport".into(),
             outcome_unknown: false,
+            response_too_large: false,
             upload_unsupported: true,
             diagnostic_is_sanitized: false,
         }

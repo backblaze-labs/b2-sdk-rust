@@ -1,0 +1,4 @@
+kind: Security
+body: >-
+  Buffer API responses within an explicit SDK size bound and return over-limit
+  responses as non-retryable errors.

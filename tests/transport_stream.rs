@@ -676,3 +676,178 @@ async fn reqwest_upload_sends_exact_length_without_chunked_encoding() {
     );
     server.join().unwrap();
 }
+
+async fn buffered_wire_response(
+    path: &str,
+    content_length: Option<usize>,
+    write_body: impl FnOnce(&mut TcpStream) -> std::io::Result<()> + Send + 'static,
+) -> Result<http::Response<Bytes>, b2_sdk::transport::TransportError> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::task::spawn_blocking(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut input = [0; 4096];
+        assert_ne!(socket.read(&mut input).unwrap(), 0);
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n",
+            )
+            .unwrap();
+        if let Some(length) = content_length {
+            write!(socket, "Content-Length: {length}\r\n").unwrap();
+        }
+        socket.write_all(b"\r\n").unwrap();
+        if let Err(error) = write_body(&mut socket) {
+            // The bounded reader can close the connection before EOF.
+            assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                ),
+                "server write failed: {error}"
+            );
+        }
+    });
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    let request = Request::get(format!("http://{address}{path}"))
+        .body(Bytes::new())
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(15), transport.execute(request)).await;
+    drop(transport);
+    server.await.unwrap();
+    result.expect("the buffered request must finish")
+}
+
+fn write_body_bytes(socket: &mut TcpStream, length: usize) -> std::io::Result<()> {
+    let chunk = [b'x'; 64 * 1024];
+    for remaining in (1..=length).rev().step_by(chunk.len()) {
+        socket.write_all(&chunk[..remaining.min(chunk.len())])?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn response_bounds_accepts_maximum_entry_count_with_large_metadata() {
+    const ENTRIES: usize = 10_000;
+    const START: &str = "{\n  \"files\": [\n";
+    const END: &str = "\n  ],\n  \"nextFileName\": null\n}";
+
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/v4/list_file_names.json")).unwrap();
+    let mut entry = fixture["files"][0].clone();
+    entry["fileName"] = serde_json::json!("file-00000");
+    entry["fileInfo"] = serde_json::json!({"description": "x".repeat(6_930)});
+    let entry = serde_json::to_string_pretty(&entry).unwrap();
+    let (before_name, after_name) = entry.split_once("file-00000").unwrap();
+    let length = START.len() + ENTRIES * entry.len() + (ENTRIES - 1) * 2 + END.len();
+    assert!((70_000_000..80_000_000).contains(&length));
+    let before_name = before_name.to_owned();
+    let after_name = after_name.to_owned();
+    let response = buffered_wire_response(
+        "/b2api/v4/b2_list_file_names",
+        Some(length),
+        move |socket| {
+            let mut writer = std::io::BufWriter::new(socket);
+            writer.write_all(START.as_bytes())?;
+            for index in 0..ENTRIES {
+                if index != 0 {
+                    writer.write_all(b",\n")?;
+                }
+                write!(writer, "{before_name}file-{index:05}{after_name}")?;
+            }
+            writer.write_all(END.as_bytes())?;
+            writer.flush()
+        },
+    )
+    .await
+    .expect("a maximum-entry listing page must fit");
+    assert_eq!(response.body().len(), length);
+    assert!(response.body().ends_with(END.as_bytes()));
+}
+
+#[tokio::test]
+async fn response_bounds_over_ceiling_is_not_retried() {
+    use b2_sdk::retry::{self, CallClass, Idempotency, RetryPolicy, TokioSleeper};
+    use std::future::ready;
+
+    const LENGTH: usize = 256 * 1024 * 1024 + 1;
+    let error = buffered_wire_response("/b2api/v4/b2_list_file_names", None, |socket| {
+        write_body_bytes(socket, LENGTH)
+    })
+    .await
+    .expect_err("the oversized response was accepted");
+    assert!(error.to_string().contains("response is too large"));
+
+    let policy = RetryPolicy {
+        base: Duration::ZERO,
+        ..RetryPolicy::default()
+    };
+    let mut api_attempts = 0;
+    let api_error = retry::run(
+        &policy,
+        &TokioSleeper,
+        CallClass::Api,
+        Idempotency::Idempotent,
+        0,
+        |_| {
+            api_attempts += 1;
+            ready(Err::<(), _>(b2_sdk::Error::from(error.clone())))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(api_attempts, 1, "a permanent body rejection was retried");
+    assert!(!api_error.is_retryable());
+
+    let mut url_fetches = 0;
+    let mut upload_attempts = 0;
+    retry::run_upload(
+        &policy,
+        &TokioSleeper,
+        0,
+        || {
+            url_fetches += 1;
+            ready(Ok(()))
+        },
+        |(), _| {
+            upload_attempts += 1;
+            ready(Err::<(), _>(b2_sdk::Error::from(error.clone())))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(upload_attempts, 1);
+    assert_eq!(url_fetches, 1, "a permanent body rejection renewed the URL");
+}
+
+#[tokio::test]
+async fn response_bounds_oversized_name_response_without_length_returns_error() {
+    let error = buffered_wire_response("/file/bucket/name", None, |socket| {
+        write_body_bytes(socket, 8 * 1024 * 1024 + 1)
+    })
+    .await
+    .expect_err("the oversized name response was accepted");
+    assert!(error.to_string().contains("response is too large"));
+}
+
+#[tokio::test]
+async fn response_bounds_rejects_an_over_ceiling_advertised_length() {
+    let error = buffered_wire_response(
+        "/b2api/v4/b2_list_file_names",
+        Some(256 * 1024 * 1024 + 1),
+        |_| Ok(()),
+    )
+    .await
+    .expect_err("the oversized advertised length was accepted");
+    assert!(
+        error.to_string().contains("response is too large"),
+        "{error}"
+    );
+    assert!(!b2_sdk::Error::from(error).is_retryable());
+}
