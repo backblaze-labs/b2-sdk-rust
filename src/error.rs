@@ -761,39 +761,81 @@ fn sanitize_response_text(text: &str, credentials: &[Zeroizing<String>]) -> Opti
     Some(text.to_string())
 }
 
+fn trailing_backslashes(value: &str) -> usize {
+    value
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'\\')
+        .count()
+}
+
+fn quoted_value_end(value: &str, escapes: usize, quote: u8) -> Option<usize> {
+    let start = escapes + 1;
+    value[start..]
+        .match_indices(char::from(quote))
+        .find_map(|(index, _)| {
+            let index = start + index;
+            let slashes = trailing_backslashes(&value[..index]);
+            // Each JSON escaping layer doubles the backslashes. Extra pairs of
+            // literal backslashes can precede a closing, but not an inner quote.
+            (slashes >= escapes && (slashes - escapes).is_multiple_of(2 * start))
+                .then(|| index - escapes)
+        })
+}
+
+/// Find the boundary of a JSON container whose quote delimiters were escaped in the message.
+fn escaped_container_end(value: &str) -> Option<usize> {
+    let escapes = trailing_backslashes(&value[..value.find('"')?]);
+    if escapes == 0 {
+        return None;
+    }
+    let mut closing = Vec::new();
+    let mut offset = 0;
+    while let Some(index) = value[offset..].find(['[', '{', ']', '}', '"']) {
+        let index = offset + index;
+        match value.as_bytes()[index] {
+            b'[' => closing.push(b']'),
+            b'{' => closing.push(b'}'),
+            delimiter @ (b']' | b'}') if closing.pop()? == delimiter => {
+                if closing.is_empty() {
+                    return Some(index + 1);
+                }
+            }
+            b'"' if trailing_backslashes(&value[offset..index]) == escapes => {
+                let open = index - escapes;
+                let end = quoted_value_end(&value[open..], escapes, b'"')?;
+                offset = open + end + escapes + 1;
+                continue;
+            }
+            _ => return None,
+        }
+        offset = index + 1;
+    }
+    None
+}
+
+fn is_container(value: &str) -> bool {
+    value.starts_with(['{', '[']) && !value.starts_with("[REDACTED]")
+}
+
 /// Locate the value, leaving its surrounding quotes (including escaped quotes) intact.
 fn credential_value(value: &str) -> std::ops::Range<usize> {
     let escapes = value.bytes().take_while(|&byte| byte == b'\\').count();
     if let Some(&quote @ (b'"' | b'\'')) = value.as_bytes().get(escapes) {
-        let start = escapes + 1;
-        let end = value[start..]
-            .match_indices(char::from(quote))
-            .find_map(|(index, _)| {
-                let index = start + index;
-                let slashes = value.as_bytes()[..index]
-                    .iter()
-                    .rev()
-                    .take_while(|&&byte| byte == b'\\')
-                    .count();
-                // Each JSON escaping layer doubles the backslashes. Extra pairs of
-                // literal backslashes can precede a closing, but not an inner quote.
-                (slashes >= escapes && (slashes - escapes) % (2 * start) == 0)
-                    .then(|| index - escapes)
-            })
-            .unwrap_or(value.len());
-        return start..end;
+        return escapes + 1..quoted_value_end(value, escapes, quote).unwrap_or(value.len());
     }
-    if value.starts_with(['{', '[']) && !value.starts_with("[REDACTED]") {
+    if is_container(value) {
         let mut json =
             serde_json::Deserializer::from_str(value).into_iter::<serde::de::IgnoredAny>();
-        return 0..if matches!(json.next(), Some(Ok(_))) {
+        let end = if matches!(json.next(), Some(Ok(_))) {
             json.byte_offset()
         } else {
-            value.len()
+            escaped_container_end(value).unwrap_or(value.len())
         };
+        return 0..end;
     }
     let scheme = value.find(char::is_whitespace).unwrap_or(value.len());
-    let after_scheme = if ["basic", "bearer"]
+    let after_scheme = if ["basic", "bearer", "token"]
         .iter()
         .any(|s| value[..scheme].eq_ignore_ascii_case(s))
     {
@@ -820,6 +862,7 @@ fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> Str
         // A bare composite header has no reliable terminator in a one-line diagnostic.
         // A quoted label, as in JSON, lets the value parser use structural boundaries.
         let range = if matches!(field, CredentialField::Composite)
+            && !is_container(value)
             && !text[..separator].trim_end().ends_with(['"', '\''])
         {
             0..value.len()
