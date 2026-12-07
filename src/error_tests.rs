@@ -199,6 +199,28 @@ fn api_message_redacts_escaped_authorization_token_and_retains_reason() {
 }
 
 #[test]
+fn api_message_redacts_through_escaped_quotes_inside_a_value() {
+    let message = serde_json::json!({
+        "authorizationToken": format!(r#"prefix"{CANARY}"#),
+        "reason": "scope mismatch",
+    })
+    .to_string();
+    let nested = serde_json::to_string(&message).unwrap();
+    assert_api_message_redacted(
+        format!("bucket access denied: {nested}"),
+        r#"bucket access denied: "{\"authorizationToken\":\"[REDACTED]\",\"reason\":\"scope mismatch\"}""#,
+    );
+}
+
+#[test]
+fn api_message_redacts_unquoted_bearer_credentials() {
+    assert_api_message_redacted(
+        format!("bucket access denied: Authorization: Bearer {CANARY}; scope mismatch"),
+        "bucket access denied: Authorization: [REDACTED]; scope mismatch",
+    );
+}
+
+#[test]
 fn api_message_retains_benign_reason_and_b2_code() {
     let reason = r#"bucket access denied: {\"reason\":\"scope mismatch\"}"#;
     let body = serde_json::json!({"code": "access_denied", "message": reason});
