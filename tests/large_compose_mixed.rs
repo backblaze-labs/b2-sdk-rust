@@ -703,7 +703,7 @@ impl b2_sdk::transport::HttpTransport for LostComposeFinish {
     }
 }
 #[tokio::test(start_paused = true)]
-async fn finish_timeout_reconciles() {
+async fn finish_timeout_without_content_identity_stays_unknown() {
     let sim = Simulator::new();
     let bucket = sim.seed("compose-finish-reconcile");
     let client = Client::new(
@@ -726,12 +726,12 @@ async fn finish_timeout_reconciles() {
         ),
         ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
     ];
-    let file = client
+    let error = client
         .files()
         .compose(&bucket, "out", parts, ComposeOptions::default())
         .await
-        .unwrap();
-    assert_eq!(file.content_length, 5_000_001);
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
 }
