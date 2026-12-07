@@ -206,19 +206,37 @@ impl FilesClient {
         if let Some(value) = options.legal_hold {
             upload_options = upload_options.legal_hold(value);
         }
-        let (id, _) = if let Some(token) = &options.cancellation {
+        let start = if let Some(token) = &options.cancellation {
             let start = self.start_large_file(bucket, name, &upload_options);
             tokio::pin!(start);
             tokio::select! {
                 result = &mut start => result?,
                 _ = token.cancelled() => match tokio::time::timeout(std::time::Duration::from_secs(30), &mut start).await {
-                    Ok(Ok((id, headers))) => (id, headers),
+                    Ok(Ok(start)) => start,
                     _ => return Err(Error::new(crate::ErrorKind::Cancelled, "composition cancelled; start outcome may be unknown")),
                 },
             }
         } else {
             self.start_large_file(bucket, name, &upload_options).await?
         };
+        let (id, _) = self
+            .validate_large_file_start(start, &upload_options)
+            .await
+            .map_err(|error| {
+                if error.orphaned_file_id().is_none()
+                    && options
+                        .cancellation
+                        .as_ref()
+                        .is_some_and(|token| *token.0.borrow())
+                {
+                    Error::new(
+                        crate::ErrorKind::Cancelled,
+                        "composition cancelled during multipart start",
+                    )
+                } else {
+                    error
+                }
+            })?;
         let mut guard = CancelGuard {
             #[cfg(all(test, feature = "simulator"))]
             test_name: name.to_owned(),
@@ -313,9 +331,7 @@ impl Drop for CancelGuard {
         if let Some(id) = self.id.take() {
             let client = self.client.clone();
             self.runtime.spawn(async move {
-                let _ =
-                    tokio::time::timeout(std::time::Duration::from_secs(30), cancel(&client, &id))
-                        .await;
+                let _ = super::large_upload::cancel_large_file_in_background(&client, &id).await;
             });
         }
     }

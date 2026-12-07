@@ -2,6 +2,7 @@
 use crate::error::Error;
 use crate::files::FilesClient;
 use crate::files::upload::{UploadBody, UploadOptions, UploadResult, UploadVerification};
+use crate::retry::{self, CallClass};
 use crate::transport::RequestBody;
 use crate::types::{BucketId, Encryption, FileId, Sha1Digest, file::FileVersion};
 use bytes::{Bytes, BytesMut};
@@ -9,6 +10,7 @@ use futures_util::StreamExt;
 use http::{HeaderValue, Request, header};
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
+use std::time::Duration;
 
 fn checked_part_size(size: u64, address_limit: u64) -> Result<usize, Error> {
     if size > address_limit {
@@ -119,6 +121,66 @@ struct CancelOnDrop {
     tasks: Option<tokio::task::JoinSet<Result<(), Error>>>,
     cleanup_tracker: Option<crate::files::upload::CleanupTracker>,
 }
+impl CancelOnDrop {
+    /// Cancel now, returning whether cleanup failed. Keep the guard armed across the await.
+    async fn cancel(&mut self) -> bool {
+        let Some(id) = &self.id else { return false };
+        let failed = match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            cancel_large_file(&self.client, id),
+        )
+        .await
+        {
+            Ok(Ok(response)) => !response.status().is_success(),
+            _ => true,
+        };
+        self.id = None;
+        failed
+    }
+}
+
+async fn cancel_large_file(
+    client: &crate::Client,
+    id: &FileId,
+) -> Result<http::Response<Bytes>, Error> {
+    let body = serde_json::json!({"fileId": id}).to_string();
+    client
+        .send_api("b2_cancel_large_file", Bytes::from(body))
+        .await
+}
+
+/// Cancel a detached upload with a separate deadline for each API attempt.
+pub(super) async fn cancel_large_file_in_background(
+    client: &crate::Client,
+    id: &FileId,
+) -> Result<(), Error> {
+    const ENDPOINT: &str = "b2_cancel_large_file";
+    const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60);
+    let body = Bytes::from(serde_json::json!({"fileId": id}).to_string());
+    let (policy, sleeper, seed) = client.upload_retry_settings();
+    retry::run(
+        policy,
+        sleeper,
+        CallClass::Api,
+        retry::idempotency_of(ENDPOINT),
+        seed,
+        |_| async {
+            let response =
+                tokio::time::timeout(ATTEMPT_TIMEOUT, client.post_json(ENDPOINT, body.clone()))
+                    .await
+                    .map_err(|_| {
+                        Error::timeout("background multipart cancel attempt timed out")
+                    })??;
+            if !response.status().is_success() {
+                return Err(client.upload_response_error(&response, &[], None, false));
+            }
+            Ok(())
+        },
+    )
+    .await
+    .map_err(|error| error.with_orphaned_upload(id))
+}
+
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         let mut tasks = self.tasks.take();
@@ -129,30 +191,22 @@ impl Drop for CancelOnDrop {
             let client = self.client.clone();
             let completion = self.cleanup_tracker.as_ref().map(|tracker| tracker.start());
             handle.spawn(async move {
-                let cleanup = async {
-                    if let Some(tasks) = tasks.as_mut() {
-                        while tasks.join_next().await.is_some() {}
-                    }
-                    let body = serde_json::json!({"fileId": id}).to_string();
-                    client
-                        .send_api("b2_cancel_large_file", Bytes::from(body))
-                        .await
-                };
+                if let Some(tasks) = tasks.as_mut() {
+                    while tasks.join_next().await.is_some() {}
+                }
+                let failed = cancel_large_file_in_background(&client, &id).await.is_err();
                 if let Some(completion) = completion {
-                    let failed =
-                        match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup)
-                            .await
-                        {
-                            Ok(Ok(response)) => !response.status().is_success(),
-                            _ => true,
-                        };
                     completion.complete(failed);
-                } else {
-                    let _ = cleanup.await;
                 }
             });
         }
     }
+}
+
+pub(super) struct LargeFileStart {
+    file_id: FileId,
+    secure_headers: Option<http::HeaderMap>,
+    metadata_check: Result<(), Error>,
 }
 
 type ExistingParts = std::collections::BTreeMap<u64, (u64, String)>;
@@ -473,19 +527,27 @@ impl FilesClient {
             } else {
                 self.start_large_file(bucket, name, &options).await
             };
-            match started {
+            let start_outcome_unknown = started.is_err();
+            let validated = match started {
+                Ok(start) => self.validate_large_file_start(start, &options).await,
+                Err(error) => Err(error),
+            };
+            match validated {
                 Ok(value) => {
                     start_completion = completion;
                     value
                 }
                 Err(error) => {
                     if let Some(completion) = completion {
-                        completion.complete(true);
+                        completion
+                            .complete(start_outcome_unknown || error.orphaned_file_id().is_some());
                     }
-                    if options
-                        .cancel_signal
-                        .as_ref()
-                        .is_some_and(|signal| *signal.borrow())
+                    // Keep the failed cleanup visible in sync's per-file failures.
+                    if error.orphaned_file_id().is_none()
+                        && options
+                            .cancel_signal
+                            .as_ref()
+                            .is_some_and(|signal| *signal.borrow())
                     {
                         return Err(Error::new(
                             crate::ErrorKind::Cancelled,
@@ -520,21 +582,9 @@ impl FilesClient {
                     .cleanup_tracker
                     .as_ref()
                     .map(|tracker| tracker.start());
-                let cancel = serde_json::json!({"fileId":id}).to_string();
-                let failed = match tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
-                    self.client
-                        .send_api("b2_cancel_large_file", Bytes::from(cancel)),
-                )
-                .await
-                {
-                    Ok(Ok(response)) => !response.status().is_success(),
-                    _ => true,
-                };
-                guard.id = None;
-                cleanup_failed = failed;
+                cleanup_failed = guard.cancel().await;
                 if let Some(completion) = completion {
-                    completion.complete(failed);
+                    completion.complete(cleanup_failed);
                 }
             }
             let error = Error::new(
@@ -567,20 +617,7 @@ impl FilesClient {
             )
             .await;
         if result.is_err() {
-            let mut cleanup_failed = false;
-            if cancel_on_failure {
-                let cancel = serde_json::json!({"fileId":id}).to_string();
-                let cleanup = self
-                    .client
-                    .send_api("b2_cancel_large_file", Bytes::from(cancel));
-                cleanup_failed =
-                    match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
-                        Ok(Ok(response)) => !response.status().is_success(),
-                        _ => true,
-                    };
-            }
-            guard.id = None;
-            let result = if cleanup_failed {
+            let result = if guard.cancel().await {
                 result.map_err(|error| error.with_orphaned_upload(&id))
             } else {
                 result
@@ -764,7 +801,7 @@ impl FilesClient {
         bucket: &BucketId,
         name: &str,
         options: &UploadOptions,
-    ) -> Result<(FileId, Option<http::HeaderMap>), Error> {
+    ) -> Result<LargeFileStart, Error> {
         let encoded = crate::codec::encode_file_name(name)
             .map_err(|_| Error::invalid_config("invalid file name"))?;
         options.headers(&encoded)?;
@@ -810,9 +847,56 @@ impl FilesClient {
                 false,
             ));
         }
-        let start: FileVersion = serde_json::from_slice(response.body())
-            .map_err(|_| Error::serialization("invalid start large file response"))?;
-        Ok((start.file_id, secure_headers))
+        #[derive(serde::Deserialize)]
+        struct StartedFile {
+            #[serde(rename = "fileId")]
+            file_id: FileId,
+        }
+
+        let invalid = || Error::serialization("invalid start large file response");
+        let body = response.body();
+        // Require a named fileId. Serde also accepts positional arrays for structs.
+        if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(invalid());
+        }
+        let StartedFile { file_id } = serde_json::from_slice(body).map_err(|_| invalid())?;
+        let metadata_check = serde_json::from_slice::<FileVersion>(body)
+            .map(|_| ())
+            .map_err(|_| invalid());
+        Ok(LargeFileStart {
+            file_id,
+            secure_headers,
+            metadata_check,
+        })
+    }
+
+    /// Give cleanup its own deadline after the caller's wait for a start response ends.
+    pub(super) async fn validate_large_file_start(
+        &self,
+        start: LargeFileStart,
+        options: &UploadOptions,
+    ) -> Result<(FileId, Option<http::HeaderMap>), Error> {
+        let LargeFileStart {
+            file_id,
+            secure_headers,
+            metadata_check,
+        } = start;
+        if let Err(error) = metadata_check {
+            // Keep cleanup armed if the caller drops the future while cancellation is in flight.
+            let mut guard = CancelOnDrop {
+                client: self.client.clone(),
+                id: Some(file_id.clone()),
+                runtime: tokio::runtime::Handle::try_current().ok(),
+                tasks: None,
+                cleanup_tracker: options.cleanup_tracker.clone(),
+            };
+            return Err(if guard.cancel().await {
+                error.with_orphaned_upload(&file_id)
+            } else {
+                error
+            });
+        }
+        Ok((file_id, secure_headers))
     }
 
     async fn send_large_parts<B: UploadBody>(
@@ -1099,7 +1183,8 @@ impl FilesClient {
                 .file_info
                 .push(("large_file_sha1".into(), digest.to_string()));
         }
-        let (id, secure_headers) = self.start_large_file(bucket, name, &options).await?;
+        let start = self.start_large_file(bucket, name, &options).await?;
+        let (id, secure_headers) = self.validate_large_file_start(start, &options).await?;
         let mut guard = CancelOnDrop {
             client: self.client.clone(),
             // Unknown-length uploads cannot resume an existing file, so every start here is fresh.
@@ -1186,16 +1271,7 @@ impl FilesClient {
         if result.is_err() {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
-            let cancel = serde_json::json!({"fileId":id}).to_string();
-            let cleanup = self
-                .client
-                .send_api("b2_cancel_large_file", Bytes::from(cancel));
-            let failed =
-                match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
-                    Ok(Ok(response)) => !response.status().is_success(),
-                    _ => true,
-                };
-            if failed {
+            if guard.cancel().await {
                 result = result.map_err(|error| error.with_orphaned_upload(&id));
             }
         }
@@ -1364,6 +1440,522 @@ async fn read_slab_active(
         slab.extend_from_slice(&remainder.split_to(count));
     }
     Ok((slab.freeze(), false))
+}
+
+#[cfg(all(test, feature = "simulator"))]
+mod start_cleanup_tests {
+    use crate::files::compose::{ComposeCancellation, ComposeOptions, ComposePart};
+    use crate::transport::{BoxFuture, HttpTransport, ScriptedFailure, Simulator, TransportError};
+    use crate::{Client, ClientOptions, Error, ErrorKind, UploadOptions, UploadStream};
+    use bytes::Bytes;
+    use http::{Request, Response};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[derive(Clone, Debug)]
+    enum StartCancellation {
+        Upload(tokio::sync::watch::Sender<bool>),
+        Compose(ComposeCancellation),
+    }
+
+    #[derive(Clone, Debug)]
+    enum CancelReply {
+        Success,
+        Rejected,
+        Stalled(Arc<AtomicUsize>),
+    }
+
+    struct PendingCancel(Arc<AtomicUsize>);
+
+    impl Drop for PendingCancel {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Debug)]
+    struct MalformedStart {
+        simulator: Simulator,
+        cancellation: Option<StartCancellation>,
+        cancel_reply: CancelReply,
+    }
+
+    impl HttpTransport for MalformedStart {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let is_start = request.uri().path().ends_with("/b2_start_large_file");
+            let cancel_reply = self.cancel_reply.clone();
+            let is_cancel = request.uri().path().ends_with("/b2_cancel_large_file");
+            let response = self.simulator.execute(request);
+            let cancellation = self.cancellation.clone();
+            Box::pin(async move {
+                let mut response = response.await?;
+                if is_cancel && let CancelReply::Stalled(dropped) = cancel_reply {
+                    assert!(!response.status().is_success());
+                    let _pending = PendingCancel(dropped);
+                    return std::future::pending().await;
+                }
+                if is_start && response.status().is_success() {
+                    // The simulator has already created the unfinished file.
+                    let mut body: Value = serde_json::from_slice(response.body()).unwrap();
+                    body["uploadTimestamp"] = json!("not a timestamp");
+                    *response.body_mut() = Bytes::from(body.to_string());
+                    if let Some(cancellation) = cancellation {
+                        match cancellation {
+                            StartCancellation::Upload(signal) => {
+                                signal.send_replace(true);
+                            }
+                            StartCancellation::Compose(token) => token.cancel(),
+                        }
+                        // Under the paused test clock, the caller observes cancellation
+                        // while the response is still pending.
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                }
+                Ok(response)
+            })
+        }
+    }
+
+    enum StartPath {
+        KnownLength,
+        Stream,
+        Compose,
+    }
+
+    async fn malformed_start_client(
+        cancel_reply: CancelReply,
+        cancellation: Option<StartCancellation>,
+    ) -> (Simulator, crate::types::BucketId, Client) {
+        let failures = match cancel_reply {
+            CancelReply::Success => vec![],
+            CancelReply::Rejected | CancelReply::Stalled(_) => (1..=2)
+                .map(|attempt| {
+                    ScriptedFailure::new(
+                        "b2_cancel_large_file",
+                        attempt,
+                        400,
+                        "bad_request",
+                        "cancel failed",
+                    )
+                })
+                .collect(),
+        };
+        let sim = Simulator::new().with_failures(failures);
+        let bucket = sim.seed("malformed-multipart-start");
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .transport(Arc::new(MalformedStart {
+                    simulator: sim.clone(),
+                    cancellation,
+                    cancel_reply,
+                }))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        (sim, bucket, client)
+    }
+
+    async fn run_malformed_start(
+        path: StartPath,
+        cancel_reply: CancelReply,
+        cancellation: Option<StartCancellation>,
+    ) -> (Error, Value) {
+        let (sim, bucket, client) =
+            malformed_start_client(cancel_reply, cancellation.clone()).await;
+        let files = client.files();
+        let part_size = 5_000_000;
+        let mut options = UploadOptions::default().part_size(part_size);
+        if let Some(StartCancellation::Upload(signal)) = &cancellation {
+            options = options.cancel_signal(signal.subscribe());
+        }
+        let data = Bytes::from(vec![1; part_size as usize + 1]);
+        let name = "malformed-start";
+        let error = match path {
+            StartPath::KnownLength => files
+                .upload(&bucket, name, data, options)
+                .await
+                .unwrap_err(),
+            StartPath::Stream => {
+                let body = UploadStream::new(futures_util::stream::iter([Ok(data)]));
+                files
+                    .upload(&bucket, name, body, options)
+                    .await
+                    .unwrap_err()
+            }
+            StartPath::Compose => {
+                let parts = vec![
+                    ComposePart::upload(
+                        Box::new(std::io::Cursor::new(data.slice(..part_size as usize))),
+                        part_size,
+                    ),
+                    ComposePart::upload(
+                        Box::new(std::io::Cursor::new(data.slice(part_size as usize..))),
+                        1,
+                    ),
+                ];
+                let mut options = ComposeOptions::default();
+                if let Some(StartCancellation::Compose(token)) = &cancellation {
+                    options = options.cancellation(token.clone());
+                }
+                files
+                    .compose(&bucket, name, parts, options)
+                    .await
+                    .unwrap_err()
+            }
+        };
+        if cancellation.is_none() {
+            assert_eq!(error.kind(), ErrorKind::Serialization);
+        }
+        assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+        assert_eq!(
+            sim.calls().get("b2_cancel_large_file"),
+            Some(&1),
+            "the malformed start must cancel the unfinished file"
+        );
+        assert_eq!(sim.calls().get("b2_get_upload_part_url"), None);
+        assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+
+        let response = client
+            .send_api(
+                "b2_list_unfinished_large_files",
+                Bytes::from(json!({"bucketId": bucket}).to_string()),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let listing: Value = serde_json::from_slice(response.body()).unwrap();
+        (error, listing)
+    }
+
+    #[tokio::test]
+    async fn known_length_malformed_start_cancels_unfinished_file() {
+        let (error, listing) =
+            run_malformed_start(StartPath::KnownLength, CancelReply::Success, None).await;
+        assert_eq!(listing["files"], json!([]));
+        assert_eq!(error.orphaned_file_id(), None);
+    }
+
+    #[tokio::test]
+    async fn stream_malformed_start_cancels_unfinished_file() {
+        let (error, listing) =
+            run_malformed_start(StartPath::Stream, CancelReply::Success, None).await;
+        assert_eq!(listing["files"], json!([]));
+        assert_eq!(error.orphaned_file_id(), None);
+    }
+
+    #[tokio::test]
+    async fn compose_malformed_start_cancels_unfinished_file() {
+        let (error, listing) =
+            run_malformed_start(StartPath::Compose, CancelReply::Success, None).await;
+        assert_eq!(listing["files"], json!([]));
+        assert_eq!(error.orphaned_file_id(), None);
+    }
+
+    async fn assert_orphan_after_failed_cancel(
+        path: StartPath,
+        cancel_reply: CancelReply,
+        cancellation: Option<StartCancellation>,
+    ) {
+        let (error, listing) = run_malformed_start(path, cancel_reply, cancellation).await;
+        let unfinished = listing["files"].as_array().unwrap();
+        assert_eq!(unfinished.len(), 1);
+        let id = error.orphaned_file_id().expect("report unfinished file ID");
+        assert_eq!(Some(id.as_str()), unfinished[0]["fileId"].as_str());
+        assert_eq!(error.kind(), ErrorKind::Serialization);
+    }
+
+    #[tokio::test]
+    async fn malformed_start_reports_orphan_id_when_cancel_fails() {
+        assert_orphan_after_failed_cancel(StartPath::KnownLength, CancelReply::Rejected, None)
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_upload_preserves_malformed_start_orphan_id() {
+        let (signal, _) = tokio::sync::watch::channel(false);
+        assert_orphan_after_failed_cancel(
+            StartPath::KnownLength,
+            CancelReply::Rejected,
+            Some(StartCancellation::Upload(signal)),
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_compose_preserves_malformed_start_orphan_id() {
+        assert_orphan_after_failed_cancel(
+            StartPath::Compose,
+            CancelReply::Rejected,
+            Some(StartCancellation::Compose(ComposeCancellation::new())),
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_upload_keeps_orphan_id_after_cleanup_timeout() {
+        let (signal, _) = tokio::sync::watch::channel(false);
+        assert_orphan_after_failed_cancel(
+            StartPath::KnownLength,
+            CancelReply::Stalled(Arc::default()),
+            Some(StartCancellation::Upload(signal)),
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_compose_keeps_orphan_id_after_cleanup_timeout() {
+        assert_orphan_after_failed_cancel(
+            StartPath::Compose,
+            CancelReply::Stalled(Arc::default()),
+            Some(StartCancellation::Compose(ComposeCancellation::new())),
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_malformed_start_bounds_background_cancel() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let (sim, bucket, client) =
+            malformed_start_client(CancelReply::Stalled(dropped.clone()), None).await;
+        let files = client.files();
+        let tracker = crate::files::upload::CleanupTracker::default();
+        let upload = files.upload(
+            &bucket,
+            "dropped-cleanup",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .cleanup_tracker(tracker.clone()),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(1), upload).await;
+        assert!(result.is_err());
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+
+        // A timed-out cancel has an unknown outcome and does not qualify for retry.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(61), tracker.wait())
+                .await
+                .expect("stalled background attempt should time out"),
+        );
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&2));
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            2,
+            "background cancel future must be dropped after its attempt timeout"
+        );
+    }
+
+    #[test]
+    fn background_cancel_timeout_is_silent_on_stderr() {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::dropping_malformed_start_bounds_background_cancel"),
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.is_empty(),
+            "background cancel wrote to stderr: {stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+    }
+
+    #[derive(Debug)]
+    struct RetryAfterCancel {
+        simulator: Simulator,
+        attempts: AtomicUsize,
+    }
+
+    impl HttpTransport for RetryAfterCancel {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let is_cancel = request.uri().path().ends_with("/b2_cancel_large_file");
+            Box::pin(async move {
+                if is_cancel {
+                    let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(if attempt == 4 { 31 } else { 30 }))
+                        .await;
+                }
+                let mut response = self.simulator.execute(request).await?;
+                if is_cancel && response.status() == 429 {
+                    response.headers_mut().insert(
+                        http::header::RETRY_AFTER,
+                        http::HeaderValue::from_static("64"),
+                    );
+                }
+                Ok(response)
+            })
+        }
+    }
+
+    async fn retry_after_cancel_client(
+        failed_attempts: u64,
+    ) -> (Arc<RetryAfterCancel>, crate::types::BucketId, Client) {
+        let sim = Simulator::new().with_failures(
+            (1..=failed_attempts)
+                .map(|attempt| {
+                    ScriptedFailure::new(
+                        "b2_cancel_large_file",
+                        attempt,
+                        429,
+                        "too_many_requests",
+                        "retry later",
+                    )
+                })
+                .collect(),
+        );
+        let bucket = sim.seed("background-cancel-retry");
+        let transport = Arc::new(RetryAfterCancel {
+            simulator: sim,
+            attempts: AtomicUsize::new(0),
+        });
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .transport(transport.clone())
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        (transport, bucket, client)
+    }
+
+    async fn assert_background_cancel_retries(compose: bool) {
+        let (transport, bucket, client) = retry_after_cancel_client(4).await;
+        let sim = &transport.simulator;
+        let list_unfinished = || async {
+            let response = client
+                .send_api(
+                    "b2_list_unfinished_large_files",
+                    Bytes::from(json!({"bucketId": bucket}).to_string()),
+                )
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+            serde_json::from_slice::<Value>(response.body()).unwrap()
+        };
+
+        if compose {
+            let (_writer, reader) = tokio::io::duplex(1);
+            let files = client.files();
+            let compose = files.compose(
+                &bucket,
+                "background-cancel-retry",
+                vec![
+                    ComposePart::upload(Box::new(reader), 5_000_000),
+                    ComposePart::upload(Box::new(std::io::Cursor::new(vec![1])), 1),
+                ],
+                ComposeOptions::default(),
+            );
+            tokio::pin!(compose);
+            assert!(futures_util::poll!(&mut compose).is_pending());
+        } else {
+            let start = client
+                .files()
+                .start_large_file(
+                    &bucket,
+                    "background-cancel-retry",
+                    &UploadOptions::default(),
+                )
+                .await
+                .unwrap();
+            drop(super::CancelOnDrop {
+                client: client.clone(),
+                id: Some(start.file_id),
+                runtime: Some(tokio::runtime::Handle::current()),
+                tasks: None,
+                cleanup_tracker: None,
+            });
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(transport.attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            list_unfinished().await["files"].as_array().unwrap().len(),
+            1
+        );
+
+        tokio::time::sleep(Duration::from_secs(406)).await;
+        assert_eq!(
+            list_unfinished().await["files"].as_array().unwrap().len(),
+            1
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let remaining = list_unfinished().await;
+        assert_eq!(
+            (
+                sim.calls().get("b2_cancel_large_file").copied(),
+                &remaining["files"]
+            ),
+            (Some(5), &json!([])),
+            "background cleanup must honor Retry-After and cancel the unfinished upload",
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_upload_cancel_honors_retry_after() {
+        assert_background_cancel_retries(false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_compose_cancel_honors_retry_after() {
+        assert_background_cancel_retries(true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_cancel_exhaustion_preserves_orphan_id() {
+        let (transport, bucket, client) = retry_after_cancel_client(5).await;
+        let start = client
+            .files()
+            .start_large_file(&bucket, "exhausted-cancel", &UploadOptions::default())
+            .await
+            .unwrap();
+        let id = start.file_id;
+        let error = tokio::time::timeout(
+            Duration::from_secs(408),
+            super::cancel_large_file_in_background(&client, &id),
+        )
+        .await
+        .expect("background cancel must finish after the fifth response")
+        .unwrap_err();
+        assert_eq!(error.status(), Some(429));
+        assert_eq!(error.orphaned_file_id(), Some(&id));
+        assert_eq!(transport.attempts.load(Ordering::SeqCst), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_compose_returns_cancelled_after_successful_cleanup() {
+        let (error, listing) = run_malformed_start(
+            StartPath::Compose,
+            CancelReply::Success,
+            Some(StartCancellation::Compose(ComposeCancellation::new())),
+        )
+        .await;
+        assert_eq!(listing["files"], json!([]));
+        assert_eq!(error.orphaned_file_id(), None);
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
+    }
 }
 
 #[cfg(test)]
