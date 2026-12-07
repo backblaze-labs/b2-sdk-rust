@@ -1387,7 +1387,7 @@ async fn read_slab_active(
 
 #[cfg(all(test, feature = "simulator"))]
 mod start_cleanup_tests {
-    use crate::files::compose::{ComposeOptions, ComposePart};
+    use crate::files::compose::{ComposeCancellation, ComposeOptions, ComposePart};
     use crate::transport::{BoxFuture, HttpTransport, ScriptedFailure, Simulator, TransportError};
     use crate::{Client, ClientOptions, Error, ErrorKind, UploadOptions, UploadStream};
     use bytes::Bytes;
@@ -1395,8 +1395,17 @@ mod start_cleanup_tests {
     use serde_json::{Value, json};
     use std::sync::Arc;
 
+    #[derive(Clone, Debug)]
+    enum StartCancellation {
+        Upload(tokio::sync::watch::Sender<bool>),
+        Compose(ComposeCancellation),
+    }
+
     #[derive(Debug)]
-    struct MalformedStart(Simulator);
+    struct MalformedStart {
+        simulator: Simulator,
+        cancellation: Option<StartCancellation>,
+    }
 
     impl HttpTransport for MalformedStart {
         fn execute(
@@ -1404,7 +1413,8 @@ mod start_cleanup_tests {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let is_start = request.uri().path().ends_with("/b2_start_large_file");
-            let response = self.0.execute(request);
+            let response = self.simulator.execute(request);
+            let cancellation = self.cancellation.clone();
             Box::pin(async move {
                 let mut response = response.await?;
                 if is_start && response.status().is_success() {
@@ -1412,6 +1422,17 @@ mod start_cleanup_tests {
                     let mut body: Value = serde_json::from_slice(response.body()).unwrap();
                     body["uploadTimestamp"] = json!("not a timestamp");
                     *response.body_mut() = Bytes::from(body.to_string());
+                    if let Some(cancellation) = cancellation {
+                        match cancellation {
+                            StartCancellation::Upload(signal) => {
+                                signal.send_replace(true);
+                            }
+                            StartCancellation::Compose(token) => token.cancel(),
+                        }
+                        // Under the paused test clock, the caller observes cancellation
+                        // while the response is still pending.
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
                 }
                 Ok(response)
             })
@@ -1427,6 +1448,7 @@ mod start_cleanup_tests {
     async fn run_malformed_start(
         path: StartPath,
         failures: Vec<ScriptedFailure>,
+        cancellation: Option<StartCancellation>,
     ) -> (Error, Value) {
         let sim = Simulator::new().with_failures(failures);
         let bucket = sim.seed("malformed-multipart-start");
@@ -1434,7 +1456,10 @@ mod start_cleanup_tests {
             "id",
             "simulator-key",
             ClientOptions::new()
-                .transport(Arc::new(MalformedStart(sim.clone())))
+                .transport(Arc::new(MalformedStart {
+                    simulator: sim.clone(),
+                    cancellation: cancellation.clone(),
+                }))
                 .api_base("http://b2sim.invalid")
                 .danger_accept_any_host(),
         )
@@ -1442,7 +1467,10 @@ mod start_cleanup_tests {
         .unwrap();
         let files = client.files();
         let part_size = 5_000_000;
-        let options = UploadOptions::default().part_size(part_size);
+        let mut options = UploadOptions::default().part_size(part_size);
+        if let Some(StartCancellation::Upload(signal)) = &cancellation {
+            options = options.cancel_signal(signal.subscribe());
+        }
         let data = Bytes::from(vec![1; part_size as usize + 1]);
         let name = "malformed-start";
         let error = match path {
@@ -1468,13 +1496,19 @@ mod start_cleanup_tests {
                         1,
                     ),
                 ];
+                let mut options = ComposeOptions::default();
+                if let Some(StartCancellation::Compose(token)) = &cancellation {
+                    options = options.cancellation(token.clone());
+                }
                 files
-                    .compose(&bucket, name, parts, ComposeOptions::default())
+                    .compose(&bucket, name, parts, options)
                     .await
                     .unwrap_err()
             }
         };
-        assert_eq!(error.kind(), ErrorKind::Serialization);
+        if cancellation.is_none() {
+            assert_eq!(error.kind(), ErrorKind::Serialization);
+        }
         assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
         assert_eq!(
             sim.calls().get("b2_cancel_large_file"),
@@ -1498,29 +1532,31 @@ mod start_cleanup_tests {
 
     #[tokio::test]
     async fn known_length_malformed_start_cancels_unfinished_file() {
-        let (error, listing) = run_malformed_start(StartPath::KnownLength, vec![]).await;
+        let (error, listing) = run_malformed_start(StartPath::KnownLength, vec![], None).await;
         assert_eq!(listing["files"], json!([]));
         assert_eq!(error.orphaned_file_id(), None);
     }
 
     #[tokio::test]
     async fn stream_malformed_start_cancels_unfinished_file() {
-        let (error, listing) = run_malformed_start(StartPath::Stream, vec![]).await;
+        let (error, listing) = run_malformed_start(StartPath::Stream, vec![], None).await;
         assert_eq!(listing["files"], json!([]));
         assert_eq!(error.orphaned_file_id(), None);
     }
 
     #[tokio::test]
     async fn compose_malformed_start_cancels_unfinished_file() {
-        let (error, listing) = run_malformed_start(StartPath::Compose, vec![]).await;
+        let (error, listing) = run_malformed_start(StartPath::Compose, vec![], None).await;
         assert_eq!(listing["files"], json!([]));
         assert_eq!(error.orphaned_file_id(), None);
     }
 
-    #[tokio::test]
-    async fn malformed_start_reports_orphan_id_when_cancel_fails() {
+    async fn assert_orphan_after_failed_cancel(
+        path: StartPath,
+        cancellation: Option<StartCancellation>,
+    ) {
         let (error, listing) = run_malformed_start(
-            StartPath::KnownLength,
+            path,
             vec![ScriptedFailure::new(
                 "b2_cancel_large_file",
                 1,
@@ -1528,12 +1564,38 @@ mod start_cleanup_tests {
                 "bad_request",
                 "cancel failed",
             )],
+            cancellation,
         )
         .await;
         let unfinished = listing["files"].as_array().unwrap();
         assert_eq!(unfinished.len(), 1);
         let id = error.orphaned_file_id().expect("report unfinished file ID");
         assert_eq!(Some(id.as_str()), unfinished[0]["fileId"].as_str());
+        assert_eq!(error.kind(), ErrorKind::Serialization);
+    }
+
+    #[tokio::test]
+    async fn malformed_start_reports_orphan_id_when_cancel_fails() {
+        assert_orphan_after_failed_cancel(StartPath::KnownLength, None).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_upload_preserves_malformed_start_orphan_id() {
+        let (signal, _) = tokio::sync::watch::channel(false);
+        assert_orphan_after_failed_cancel(
+            StartPath::KnownLength,
+            Some(StartCancellation::Upload(signal)),
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_compose_preserves_malformed_start_orphan_id() {
+        assert_orphan_after_failed_cancel(
+            StartPath::Compose,
+            Some(StartCancellation::Compose(ComposeCancellation::new())),
+        )
+        .await;
     }
 }
 
