@@ -41,7 +41,53 @@ impl<T> From<T> for Secret<T> {
     }
 }
 
-/// Preserve endpoint diagnostics while hiding bearer credentials in signed URL queries.
+pub(crate) enum CredentialField {
+    Authorization,
+    Scalar,
+    Composite,
+}
+
+/// Matches credential names in query parameters, JSON, diagnostic text, and headers.
+pub(crate) fn credential_field(name: &str) -> Option<CredentialField> {
+    let name: String = name
+        .bytes()
+        .filter(|byte| !matches!(byte, b'-' | b'_'))
+        .map(|byte| byte.to_ascii_lowercase() as char)
+        .collect();
+    let name = name.strip_prefix("xbz").unwrap_or(&name);
+    if matches!(name, "authorization" | "proxyauthorization") {
+        return Some(CredentialField::Authorization);
+    }
+    if matches!(
+        name,
+        "cookie" | "setcookie" | "wwwauthenticate" | "proxyauthenticate"
+    ) {
+        return Some(CredentialField::Composite);
+    }
+    (matches!(
+        name,
+        "authorizationtoken"
+            | "authtoken"
+            | "accesstoken"
+            | "refreshtoken"
+            | "token"
+            | "applicationkey"
+            | "masterkey"
+            | "secret"
+            | "secretaccesskey"
+            | "clientsecret"
+            | "signingsecret"
+            | "customerkey"
+            | "customerkeymd5"
+            | "xamzsecuritytoken"
+            | "xamzsignature"
+            | "signature"
+    ) || name.ends_with("serversideencryptioncustomerkey")
+        || name.ends_with("serversideencryptioncustomerkeymd5"))
+    .then_some(CredentialField::Scalar)
+}
+
+/// Preserve endpoint diagnostics while hiding credentials in URL userinfo and query parameters.
 pub(crate) fn redact_url(value: &str) -> std::borrow::Cow<'_, str> {
     let authority_start = value
         .find("://")
@@ -73,12 +119,7 @@ pub(crate) fn redact_url(value: &str) -> std::borrow::Cow<'_, str> {
         .map(|parameter| {
             let (name, _) = parameter.split_once('=').unwrap_or((parameter, ""));
             let decoded = crate::codec::decode_info(name).unwrap_or_else(|_| name.to_owned());
-            if decoded.eq_ignore_ascii_case("authorization")
-                || decoded.eq_ignore_ascii_case("token")
-                || decoded.eq_ignore_ascii_case("x-amz-signature")
-                || decoded.eq_ignore_ascii_case("x-amz-security-token")
-                || decoded.eq_ignore_ascii_case("signature")
-            {
+            if credential_field(&decoded).is_some() {
                 changed = true;
                 format!("{name}=[REDACTED]")
             } else {

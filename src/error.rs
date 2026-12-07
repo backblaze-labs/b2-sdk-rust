@@ -10,6 +10,7 @@
 //! `pub(crate)` helpers used by `client`, `auth`, `transport` and the retry executor. Response
 //! errors omit unstructured bodies and sanitize recognized credentials before storing diagnostics.
 
+use crate::secret::{CredentialField, credential_field};
 use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::Response;
@@ -652,52 +653,6 @@ impl Error {
     pub(crate) fn message(&self) -> &str {
         &self.0.message
     }
-}
-
-enum CredentialField {
-    Authorization,
-    Scalar,
-    Composite,
-}
-
-/// Matches credential field names across JSON, diagnostic text, and headers.
-fn credential_field(name: &str) -> Option<CredentialField> {
-    let name: String = name
-        .bytes()
-        .filter(|byte| !matches!(byte, b'-' | b'_'))
-        .map(|byte| byte.to_ascii_lowercase() as char)
-        .collect();
-    let name = name.strip_prefix("xbz").unwrap_or(&name);
-    if matches!(name, "authorization" | "proxyauthorization") {
-        return Some(CredentialField::Authorization);
-    }
-    if matches!(
-        name,
-        "cookie" | "setcookie" | "wwwauthenticate" | "proxyauthenticate"
-    ) {
-        return Some(CredentialField::Composite);
-    }
-    (matches!(
-        name,
-        "authorizationtoken"
-            | "authtoken"
-            | "accesstoken"
-            | "refreshtoken"
-            | "token"
-            | "applicationkey"
-            | "masterkey"
-            | "secret"
-            | "secretaccesskey"
-            | "clientsecret"
-            | "signingsecret"
-            | "customerkey"
-            | "customerkeymd5"
-            | "xamzsecuritytoken"
-            | "xamzsignature"
-            | "signature"
-    ) || name.ends_with("serversideencryptioncustomerkey")
-        || name.ends_with("serversideencryptioncustomerkeymd5"))
-    .then_some(CredentialField::Scalar)
 }
 
 fn add_credential(secret: &str, credentials: &mut Vec<Zeroizing<String>>) {
