@@ -94,7 +94,10 @@ impl std::fmt::Debug for ClientOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientOptions")
             .field("transport", &self.transport.as_ref().map(|_| "<custom>"))
-            .field("api_base", &self.api_base)
+            .field(
+                "api_base",
+                &self.api_base.as_deref().map(crate::secret::redact_url),
+            )
             .field("user_agent_suffix", &self.user_agent_suffix)
             .field("store", &self.store.as_ref().map(|_| "<custom>"))
             .field("danger_accept_any_host", &self.danger_accept_any_host)
@@ -157,7 +160,6 @@ struct SessionState {
 }
 
 /// The shared client state behind the `Arc`.
-#[derive(Debug)]
 struct ClientInner {
     transport: Arc<dyn HttpTransport>,
     credentials: Credentials,
@@ -179,6 +181,28 @@ struct ClientInner {
     upload_urls: std::sync::Mutex<
         std::collections::HashMap<String, crate::types::upload::UploadUrlResponse>,
     >,
+}
+
+impl std::fmt::Debug for ClientInner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("ClientInner");
+        debug
+            .field("transport", &self.transport)
+            .field("credentials", &self.credentials)
+            .field("api_base", &crate::secret::redact_url(&self.api_base))
+            .field("user_agent", &self.user_agent)
+            .field("host_policy", &self.host_policy)
+            .field("store", &self.store)
+            .field("persistence_warnings", &self.persistence_warnings)
+            .field("session", &self.session)
+            .field("refresh_lock", &self.refresh_lock)
+            .field("policy", &self.policy)
+            .field("sleeper", &self.sleeper)
+            .field("seed", &self.seed);
+        #[cfg(feature = "unstable-data-plane")]
+        debug.field("upload_urls", &self.upload_urls);
+        debug.finish()
+    }
 }
 
 impl ClientInner {

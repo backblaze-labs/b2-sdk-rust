@@ -15,6 +15,57 @@ const SINGLE: &str = include_str!("../tests/fixtures/v4/authorize_account_single
 const MULTI: &str = include_str!("../tests/fixtures/v4/authorize_account_multi_bucket.json");
 const DELETED: &str = include_str!("../tests/fixtures/v4/authorize_account_deleted_bucket.json");
 
+const API_BASE_WITH_USERINFO: &str = "https://test-key-id:test-app-key@api.backblazeb2.com";
+
+fn assert_api_base_debug_redacted(debug: &str) {
+    assert!(
+        !debug.contains("test-key-id"),
+        "Debug retained the URL username"
+    );
+    assert!(
+        !debug.contains("test-app-key"),
+        "Debug retained the URL password"
+    );
+    assert!(debug.contains("https://[REDACTED]@api.backblazeb2.com"));
+}
+
+#[test]
+fn client_options_debug_redacts_api_base_userinfo() {
+    let options = ClientOptions::new().api_base(API_BASE_WITH_USERINFO);
+    assert_api_base_debug_redacted(&format!("{options:?}"));
+}
+
+#[test]
+fn client_options_debug_redacts_api_base_query_credentials() {
+    let options = ClientOptions::new().api_base(
+        "https://api.backblazeb2.com?applicationKey=APPKEY_CANARY&%73igningSecret=SIGNING_CANARY&fileId=public-id",
+    );
+    let debug = format!("{options:?}");
+    assert!(
+        !debug.contains("APPKEY_CANARY"),
+        "Debug retained an application key"
+    );
+    assert!(
+        !debug.contains("SIGNING_CANARY"),
+        "Debug retained a signing secret"
+    );
+    assert!(
+        debug.contains("applicationKey=[REDACTED]&%73igningSecret=[REDACTED]&fileId=public-id")
+    );
+}
+
+#[tokio::test]
+async fn client_inner_debug_redacts_api_base_userinfo() {
+    let options = ClientOptions::new().transport(Arc::new(Canned::new((200, MASTER), (200, "{}"))));
+    let mut client = Client::new("test-id", "test-secret", options)
+        .await
+        .unwrap();
+    // Public construction rejects userinfo. Set the private field to exercise its formatter.
+    let inner = Arc::get_mut(&mut client.inner).unwrap();
+    inner.api_base = API_BASE_WITH_USERINFO.to_owned();
+    assert_api_base_debug_redacted(&format!("{inner:?}"));
+}
+
 // --- test transports -------------------------------------------------------
 
 /// A transport with fixed authorize and API responses, counting every call.

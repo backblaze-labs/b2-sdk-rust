@@ -10,6 +10,7 @@
 //! `pub(crate)` helpers used by `client`, `auth`, `transport` and the retry executor. Response
 //! errors omit unstructured bodies and sanitize recognized credentials before storing diagnostics.
 
+use crate::secret::{CredentialField, credential_field};
 use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::Response;
@@ -248,7 +249,7 @@ impl Error {
             collect_credentials(body, false, &mut credentials);
         }
         for (name, value) in response.headers() {
-            if (value.is_sensitive() || credential_field(name.as_str()))
+            if (value.is_sensitive() || credential_field(name.as_str()).is_some())
                 && let Ok(value) = value.to_str()
             {
                 add_credential(value, &mut credentials);
@@ -270,7 +271,8 @@ impl Error {
             .and_then(sanitize);
         let message = parsed
             .and_then(|body| body.message)
-            .map_or_else(|| code.clone(), |message| sanitize(&message))
+            .map(|message| redact_response_message(&message, &credentials))
+            .or_else(|| code.clone())
             .unwrap_or_else(|| format!("B2 returned HTTP {status}"));
         let request_id = header_str(response, "x-bz-request-id").and_then(sanitize);
         let retry_after_secs = header_str(response, "retry-after").and_then(parse_retry_after_secs);
@@ -660,42 +662,6 @@ impl Error {
     }
 }
 
-/// Matches credential field names across JSON, diagnostic text, and headers.
-fn credential_field(name: &str) -> bool {
-    let name: String = name
-        .bytes()
-        .filter(|byte| !matches!(byte, b'-' | b'_'))
-        .map(|byte| byte.to_ascii_lowercase() as char)
-        .collect();
-    let name = name.strip_prefix("xbz").unwrap_or(&name);
-    matches!(
-        name,
-        "authorization"
-            | "authorizationtoken"
-            | "authtoken"
-            | "accesstoken"
-            | "refreshtoken"
-            | "token"
-            | "applicationkey"
-            | "masterkey"
-            | "secret"
-            | "secretaccesskey"
-            | "clientsecret"
-            | "signingsecret"
-            | "customerkey"
-            | "customerkeymd5"
-            | "cookie"
-            | "setcookie"
-            | "wwwauthenticate"
-            | "proxyauthorization"
-            | "proxyauthenticate"
-            | "xamzsecuritytoken"
-            | "xamzsignature"
-            | "signature"
-    ) || name.ends_with("serversideencryptioncustomerkey")
-        || name.ends_with("serversideencryptioncustomerkeymd5")
-}
-
 fn add_credential(secret: &str, credentials: &mut Vec<Zeroizing<String>>) {
     let secret = secret.trim();
     if !secret.is_empty() {
@@ -708,7 +674,11 @@ fn collect_credentials(value: &Value, sensitive: bool, credentials: &mut Vec<Zer
     match value {
         Value::Object(fields) => {
             for (name, value) in fields {
-                collect_credentials(value, sensitive || credential_field(name), credentials);
+                collect_credentials(
+                    value,
+                    sensitive || credential_field(name).is_some(),
+                    credentials,
+                );
             }
         }
         Value::Array(items) => {
@@ -721,11 +691,12 @@ fn collect_credentials(value: &Value, sensitive: bool, credentials: &mut Vec<Zer
     }
 }
 
-fn sanitize_response_text(text: &str, credentials: &[Zeroizing<String>]) -> Option<String> {
-    let text = Zeroizing::new(text.replace(['\r', '\n'], ""));
-    let labeled_credential = text.match_indices([':', '=']).any(|(index, _)| {
-        let prefix = text[..index]
-            .trim_end_matches(|ch: char| ch.is_ascii_whitespace() || ch == '"' || ch == '\'');
+fn credential_separators(text: &str) -> impl Iterator<Item = (usize, CredentialField)> + '_ {
+    text.match_indices([':', '=']).filter_map(|(index, _)| {
+        // A message can quote nested JSON, leaving a backslash before its closing label quote.
+        let prefix = text[..index].trim_end_matches(|ch: char| {
+            ch.is_ascii_whitespace() || matches!(ch, '"' | '\'' | '\\')
+        });
         let name = prefix
             .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')))
             .next()
@@ -735,9 +706,16 @@ fn sanitize_response_text(text: &str, credentials: &[Zeroizing<String>]) -> Opti
         let already_redacted = text[index + 1..]
             .strip_prefix("[REDACTED]")
             .is_some_and(|tail| tail.is_empty() || tail.starts_with(['&', '#']));
-        credential_field(name) && !already_redacted
-    });
-    if labeled_credential
+        if already_redacted {
+            return None;
+        }
+        credential_field(name).map(|field| (index, field))
+    })
+}
+
+fn sanitize_response_text(text: &str, credentials: &[Zeroizing<String>]) -> Option<String> {
+    let text = Zeroizing::new(text.replace(['\r', '\n'], ""));
+    if credential_separators(&text).next().is_some()
         || credentials
             .iter()
             .any(|secret| !secret.is_empty() && text.contains(secret.as_str()))
@@ -745,6 +723,149 @@ fn sanitize_response_text(text: &str, credentials: &[Zeroizing<String>]) -> Opti
         return None;
     }
     Some(text.to_string())
+}
+
+fn trailing_backslashes(value: &str) -> usize {
+    value
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'\\')
+        .count()
+}
+
+fn quoted_value_end(value: &str, escapes: usize, quote: u8) -> Option<usize> {
+    let start = escapes + 1;
+    value[start..]
+        .match_indices(char::from(quote))
+        .find_map(|(index, _)| {
+            let index = start + index;
+            let slashes = trailing_backslashes(&value[..index]);
+            // Each JSON escaping layer doubles the backslashes. Extra pairs of
+            // literal backslashes can precede a closing, but not an inner quote.
+            (slashes >= escapes && (slashes - escapes).is_multiple_of(2 * start))
+                .then(|| index - escapes)
+        })
+}
+
+/// Find the boundary of a JSON container whose quote delimiters were escaped in the message.
+fn escaped_container_end(value: &str) -> Option<usize> {
+    let escapes = trailing_backslashes(&value[..value.find('"')?]);
+    if escapes == 0 {
+        return None;
+    }
+    let mut closing = Vec::new();
+    let mut offset = 0;
+    while let Some(index) = value[offset..].find(['[', '{', ']', '}', '"']) {
+        let index = offset + index;
+        match value.as_bytes()[index] {
+            b'[' => closing.push(b']'),
+            b'{' => closing.push(b'}'),
+            delimiter @ (b']' | b'}') if closing.pop()? == delimiter => {
+                if closing.is_empty() {
+                    return Some(index + 1);
+                }
+            }
+            b'"' if trailing_backslashes(&value[offset..index]) == escapes => {
+                let open = index - escapes;
+                let end = quoted_value_end(&value[open..], escapes, b'"')?;
+                offset = open + end + escapes + 1;
+                continue;
+            }
+            _ => return None,
+        }
+        offset = index + 1;
+    }
+    None
+}
+
+fn is_container(value: &str) -> bool {
+    value.starts_with(['{', '[']) && !value.starts_with("[REDACTED]")
+}
+
+/// Locate the value, leaving its surrounding quotes (including escaped quotes) intact.
+fn credential_value(value: &str, field: CredentialField) -> std::ops::Range<usize> {
+    let escapes = value.bytes().take_while(|&byte| byte == b'\\').count();
+    if let Some(&quote @ (b'"' | b'\'')) = value.as_bytes().get(escapes) {
+        return escapes + 1..quoted_value_end(value, escapes, quote).unwrap_or(value.len());
+    }
+    if is_container(value) {
+        let mut json =
+            serde_json::Deserializer::from_str(value).into_iter::<serde::de::IgnoredAny>();
+        let end = if matches!(json.next(), Some(Ok(_))) {
+            json.byte_offset()
+        } else {
+            escaped_container_end(value).unwrap_or(value.len())
+        };
+        return 0..end;
+    }
+    let separator = |ch: char| ch.is_whitespace() || matches!(ch, '&' | '#' | ',' | ';' | '}');
+    let first_end = value.find(separator).unwrap_or(value.len());
+    let rest = value[first_end..].trim_start();
+    let after_scheme = if !rest.is_empty() && !rest.starts_with(separator) {
+        if ["basic", "bearer", "token"]
+            .iter()
+            .any(|scheme| value[..first_end].eq_ignore_ascii_case(scheme))
+        {
+            value.len() - rest.len()
+        } else if matches!(field, CredentialField::Authorization) {
+            // Other schemes can supply a list of parameters, so the first word
+            // is not a safe boundary for an unquoted authorization value.
+            return 0..value.len();
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let end = value[after_scheme..]
+        .find(separator)
+        .map_or(value.len(), |end| after_scheme + end);
+    0..end
+}
+
+fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> String {
+    let text = Zeroizing::new(text.replace(['\r', '\n'], ""));
+    let mut ranges = Vec::new();
+    let mut end = 0;
+    for (separator, field) in credential_separators(&text) {
+        if separator < end {
+            continue;
+        }
+        let value = text[separator + 1..].trim_start();
+        let offset = text.len() - value.len();
+        // A bare composite header has no reliable terminator in a one-line diagnostic.
+        // A quoted label, as in JSON, lets the value parser use structural boundaries.
+        let range = if matches!(field, CredentialField::Composite)
+            && !is_container(value)
+            && !text[..separator].trim_end().ends_with(['"', '\''])
+        {
+            0..value.len()
+        } else {
+            credential_value(value, field)
+        };
+        end = offset + range.end;
+        ranges.push(offset + range.start..end);
+    }
+    for secret in credentials.iter().filter(|secret| !secret.is_empty()) {
+        ranges.extend(
+            text.match_indices(secret.as_str())
+                .map(|(start, matched)| start..start + matched.len()),
+        );
+    }
+
+    // Merge overlapping matches before copying any text, including credentials echoed elsewhere.
+    ranges.sort_unstable_by_key(|range| range.start);
+    let mut output = String::new();
+    let mut end = 0;
+    for range in ranges {
+        if range.start >= end {
+            output.push_str(&text[end..range.start]);
+            output.push_str("[REDACTED]");
+        }
+        end = end.max(range.end);
+    }
+    output.push_str(&text[end..]);
+    output
 }
 
 /// Sanitize diagnostic text without response fields to supply known credential values.
