@@ -717,7 +717,7 @@ async fn oversized_buffered_response_error(path: &str, advertise_length: bool) {
         .await
         .expect("the buffered request must finish");
     server.join().unwrap();
-    let error = result.err().expect("the oversized response was accepted");
+    let error = result.expect_err("the oversized response was accepted");
     assert!(error.to_string().contains("response is too large"));
     assert_eq!(
         b2_sdk::Error::from(error).kind(),

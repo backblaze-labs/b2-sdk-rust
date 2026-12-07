@@ -1,0 +1,3 @@
+kind: Security
+body: >-
+  Bound buffered response size and file and key pagination for untrusted server responses.

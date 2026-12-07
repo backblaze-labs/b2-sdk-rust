@@ -3,6 +3,8 @@ use crate::error::Error;
 use std::collections::VecDeque;
 use std::future::Future;
 
+const MAX_PAGES: usize = 10_000;
+
 /// A returned continuation cursor must differ from the cursor used for this page.
 pub(crate) fn cursor_did_not_advance(requested: Option<&str>, next: Option<&str>) -> bool {
     next.is_some() && requested == next
@@ -18,17 +20,21 @@ where
     F: FnMut(S) -> Fut + Send,
     Fut: Future<Output = Result<(S, VecDeque<T>, bool), Error>> + Send,
 {
-    let state = (Some(initial), VecDeque::new(), false, fetch);
+    let state = (Some(initial), VecDeque::new(), false, MAX_PAGES, fetch);
     futures_util::stream::try_unfold(
         state,
-        |(mut source, mut entries, mut done, mut fetch)| async move {
+        |(mut source, mut entries, mut done, mut pages_left, mut fetch)| async move {
             loop {
                 if let Some(entry) = entries.pop_front() {
-                    return Ok(Some((entry, (source, entries, done, fetch))));
+                    return Ok(Some((entry, (source, entries, done, pages_left, fetch))));
                 }
                 if done {
                     return Ok(None);
                 }
+                if pages_left == 0 {
+                    return Err(Error::serialization("listing page limit exceeded"));
+                }
+                pages_left -= 1;
                 let (next, page, terminal) =
                     fetch(source.take().expect("pagination state is present")).await?;
                 source = Some(next);
@@ -63,5 +69,21 @@ mod tests {
         assert!(error.to_string().contains("page limit"));
         assert!(stream.next().await.is_none());
         assert_eq!(pages.load(Ordering::Relaxed), 10_000);
+    }
+
+    #[tokio::test]
+    async fn terminal_page_at_the_limit_yields_its_entries() {
+        let stream = paginate(1, |page| {
+            let terminal = page == MAX_PAGES;
+            let entries = if terminal {
+                VecDeque::from([page])
+            } else {
+                VecDeque::new()
+            };
+            std::future::ready(Ok((page + 1, entries, terminal)))
+        });
+        pin_mut!(stream);
+        assert_eq!(stream.next().await.unwrap().unwrap(), MAX_PAGES);
+        assert!(stream.next().await.is_none());
     }
 }

@@ -288,6 +288,7 @@ impl FilesClient {
     }
 
     /// List current visible names. Names whose newest version is hidden are omitted by B2.
+    /// The stream errors if the listing would require more than 10,000 pages.
     pub fn list_names(
         &self,
         bucket: &BucketId,
@@ -297,6 +298,7 @@ impl FilesClient {
         self.list(bucket, options, false)
     }
     /// List file versions and hide markers. Use `b2_list_unfinished_large_files` to enumerate unfinished uploads.
+    /// The stream errors if the listing would require more than 10,000 pages.
     pub fn list_versions(
         &self,
         bucket: &BucketId,
