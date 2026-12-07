@@ -67,11 +67,12 @@ fn r2_missing_code_is_none_not_default() {
 }
 
 #[test]
-fn r2_non_json_body_becomes_the_message() {
-    let e = Error::from_api_response(&resp(502, "upstream gateway timeout", &[]));
+fn r2_non_json_body_is_omitted() {
+    let e = Error::from_api_response(&resp(502, CANARY, &[]));
     assert_eq!(e.status(), Some(502));
     assert_eq!(e.b2_code(), None);
-    assert_eq!(e.message(), "upstream gateway timeout");
+    assert_redacted(&e, CANARY);
+    assert_eq!(e.message(), "B2 returned HTTP 502");
 }
 
 #[test]
@@ -118,26 +119,153 @@ fn r4_from_transport_error_keeps_source_without_reqwest_in_api() {
     assert!(std::error::Error::source(&e).is_some());
 }
 
+const CANARY: &str = "TOKENMARKER_do_not_leak";
+
+fn assert_redacted(error: &Error, secret: &str) {
+    assert!(
+        !error.to_string().contains(secret),
+        "Display retained a canary"
+    );
+    assert!(
+        !format!("{error:?}").contains(secret),
+        "Debug retained a canary"
+    );
+}
+
+#[test]
+fn api_ingress_redacts_credentials_from_structured_errors() {
+    let body = serde_json::json!({
+        "code": CANARY,
+        "message": format!("denied: {CANARY}"),
+        "details": [{"customer_key_md5": CANARY}],
+    });
+    let error = Error::from_api_response(&resp(
+        403,
+        &body.to_string(),
+        &[("x-bz-request-id", CANARY)],
+    ));
+    assert_redacted(&error, CANARY);
+    assert_eq!(error.status(), Some(403));
+    assert_eq!(error.b2_code(), None);
+    assert_eq!(error.request_id(), None);
+}
+
+#[test]
+fn api_ingress_redacts_header_values_and_named_credentials() {
+    for (message, headers) in [
+        (
+            format!("rejected {CANARY}"),
+            vec![("authorization", "Bearer TOKENMARKER_do_not_leak")],
+        ),
+        (format!("rejected applicationKey={CANARY}"), vec![]),
+        (
+            format!("rejected \"X-Bz-Server-Side-Encryption-Customer-Key\": \"{CANARY}\""),
+            vec![],
+        ),
+        (
+            format!("rejected \"authorizationToken\":\"{CANARY}\""),
+            vec![],
+        ),
+    ] {
+        let body = serde_json::json!({"code": "access_denied", "message": message});
+        let error = Error::from_api_response(&resp(403, &body.to_string(), &headers));
+        assert_redacted(&error, CANARY);
+        assert_eq!(error.b2_code(), Some("access_denied"));
+    }
+}
+
+#[test]
+fn api_ingress_preserves_safe_structured_diagnostics_on_one_line() {
+    let error = Error::from_api_response(&resp(
+        400,
+        r#"{"code":"bad_request","message":"bad request\r\ntry again"}"#,
+        &[("x-bz-request-id", "request-123"), ("retry-after", "3")],
+    ));
+    assert_eq!(error.status(), Some(400));
+    assert_eq!(error.b2_code(), Some("bad_request"));
+    assert_eq!(error.request_id(), Some("request-123"));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(3)));
+    assert_eq!(error.message(), "bad requesttry again");
+}
+
 #[test]
 fn r4_secret_canary_over_every_error_kind() {
-    const KEY: &str = "KEYMARKER_do_not_leak";
-    const TOKEN: &str = "TOKENMARKER_do_not_leak";
-    // One error per kind, built the way the SDK builds them (messages never carry a secret).
-    let errs = [
-        Error::api_status(503, "service busy"),
-        Error::transport("connection reset"),
-        Error::timeout("read timed out"),
-        Error::checksum_mismatch("sha1 differs"),
-        Error::invalid_url_host("not a backblazeb2.com host"),
-        Error::invalid_config("bad user-agent suffix"),
-        Error::serialization("unexpected shape"),
-        Error::stream_io("source read failed"),
+    use crate::transport::TransportError;
+
+    fn ingress_error(kind: ErrorKind) -> Option<Error> {
+        match kind {
+            ErrorKind::Api => Some(Error::from_api_response(&resp(502, CANARY, &[]))),
+            ErrorKind::Transport => Some(TransportError::new(CANARY).into()),
+            ErrorKind::Timeout => Some(TransportError::outcome_unknown(CANARY).into()),
+            // These kinds use SDK messages, typed local inputs, or wrap already classified errors.
+            ErrorKind::ChecksumMismatch
+            | ErrorKind::InvalidUrlHost
+            | ErrorKind::InvalidConfig
+            | ErrorKind::SessionStore
+            | ErrorKind::ReplicationUnreadable
+            | ErrorKind::ReplicationPartial
+            | ErrorKind::ObjectLockUnreadable
+            | ErrorKind::Serialization
+            | ErrorKind::StreamIo
+            | ErrorKind::NonReplayableUpload
+            | ErrorKind::Unsupported
+            | ErrorKind::Cancelled
+            | ErrorKind::PartialFailure => None,
+        }
+    }
+
+    let kinds = [
+        ErrorKind::Api,
+        ErrorKind::Transport,
+        ErrorKind::Timeout,
+        ErrorKind::ChecksumMismatch,
+        ErrorKind::InvalidUrlHost,
+        ErrorKind::InvalidConfig,
+        ErrorKind::SessionStore,
+        ErrorKind::ReplicationUnreadable,
+        ErrorKind::ReplicationPartial,
+        ErrorKind::ObjectLockUnreadable,
+        ErrorKind::Serialization,
+        ErrorKind::StreamIo,
+        ErrorKind::NonReplayableUpload,
+        ErrorKind::Unsupported,
+        ErrorKind::Cancelled,
+        ErrorKind::PartialFailure,
     ];
-    let kinds: HashSet<ErrorKind> = errs.iter().map(Error::kind).collect();
-    assert_eq!(kinds.len(), 8, "the canary must cover every ErrorKind");
-    for e in &errs {
-        let rendered = format!("{e} {e:?}");
-        assert!(!rendered.contains(KEY), "key leaked: {rendered}");
-        assert!(!rendered.contains(TOKEN), "token leaked: {rendered}");
+    assert_eq!(
+        kinds.into_iter().collect::<HashSet<_>>().len(),
+        ErrorKind::PartialFailure as usize + 1
+    );
+    for kind in kinds {
+        if let Some(error) = ingress_error(kind) {
+            assert_eq!(error.kind(), kind);
+            assert_redacted(&error, CANARY);
+        }
+    }
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn upload_and_download_ingress_redact_request_credentials() {
+    let body = serde_json::json!({"code": CANARY, "message": CANARY});
+    let response = resp(403, &body.to_string(), &[("x-bz-request-id", CANARY)]);
+    let upload = Error::from_upload_response(&response, &[CANARY], None, true);
+    let download = Error::from_download_response(
+        &response,
+        &format!("/download?fileId={CANARY}"),
+        None,
+        false,
+    );
+    let copy = Error::from_api_response(&response).redact_sse_response(
+        resp(
+            200,
+            "",
+            &[("x-bz-server-side-encryption-customer-key", CANARY)],
+        )
+        .headers(),
+    );
+    for error in [upload, download, copy] {
+        assert_redacted(&error, CANARY);
+        assert_eq!(error.status(), Some(403));
     }
 }
