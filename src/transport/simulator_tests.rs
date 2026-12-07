@@ -832,8 +832,8 @@ async fn application_keys_create_list_paginate_and_delete_without_secret_echo() 
     assert!(json_of(&deleted).get("bucketId").is_none());
     assert!(json_of(&deleted).get("applicationKey").is_none());
     let missing = api(&sim, "b2_delete_key", json!({"applicationKeyId": first_id})).await;
-    assert_eq!(missing.status(), 404);
-    assert_eq!(code(&missing), "not_found");
+    assert_eq!(missing.status(), 200);
+    assert_eq!(json_of(&missing), json_of(&deleted));
     let remaining = api(&sim, "b2_list_keys", json!({"accountId": ACCOUNT_ID})).await;
     assert_eq!(json_of(&remaining)["keys"].as_array().unwrap().len(), 1);
 }
@@ -932,9 +932,8 @@ async fn hide_markers_preserve_versions_and_control_visible_names() {
         json!({"bucketId": bucket, "fileName": "report"}),
     )
     .await;
-    assert_eq!(second.status(), 200);
-    let second_id = json_of(&second)["fileId"].as_str().unwrap().to_string();
-    assert_ne!(first_id, second_id);
+    assert_eq!(second.status(), 400);
+    assert_eq!(code(&second), "already_hidden");
     assert_eq!(
         download(&sim, "hide-test", "report", "GET", None)
             .await
@@ -952,31 +951,14 @@ async fn hide_markers_preserve_versions_and_control_visible_names() {
     )
     .await;
     let versions = json_of(&versions);
-    assert_eq!(versions["files"][0]["fileId"], second_id);
+    assert_eq!(versions["files"][0]["fileId"], first_id);
     assert_eq!(versions["files"][0]["action"], "hide");
     assert!(versions["files"][0]["contentSha1"].is_null());
     assert_eq!(
         versions["files"][0]["contentType"],
         "application/x-bz-hide-marker"
     );
-    assert_eq!(versions["files"][1]["fileId"], first_id);
-    assert_eq!(versions["files"][2]["fileId"], original);
-    assert_eq!(
-        api(
-            &sim,
-            "b2_delete_file_version",
-            json!({"fileId": second_id, "fileName": "report"})
-        )
-        .await
-        .status(),
-        200
-    );
-    assert_eq!(
-        download(&sim, "hide-test", "report", "GET", None)
-            .await
-            .status(),
-        404
-    );
+    assert_eq!(versions["files"][1]["fileId"], original);
     assert_eq!(
         api(
             &sim,
@@ -1749,7 +1731,7 @@ async fn simulator_retention_enforces_transitions_and_exact_versions() {
     let set = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"object","fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444800000_i64},"bypassGovernance":false})).await;
     assert_eq!(set.status(), 200);
     let shorter = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"object","fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444700000_i64},"bypassGovernance":true})).await;
-    assert_eq!(shorter.status(), 400);
+    assert_eq!(shorter.status(), 403);
     let wrong = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"wrong","fileRetention":{"mode":null,"retainUntilTimestamp":null},"bypassGovernance":true})).await;
     assert_ne!(wrong.status(), 200);
     let first_info = api(&sim, "b2_get_file_info", json!({"fileId":first})).await;
@@ -1770,7 +1752,7 @@ async fn simulator_retention_enforces_transitions_and_exact_versions() {
     let extended = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"object","fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444900000_i64},"bypassGovernance":false})).await;
     assert_eq!(extended.status(), 200);
     let clear = api(&sim, "b2_update_file_retention", json!({"fileId":first,"fileName":"object","fileRetention":{"mode":null,"retainUntilTimestamp":null},"bypassGovernance":true})).await;
-    assert_eq!(clear.status(), 400);
+    assert_eq!(clear.status(), 403);
     let read = api(&sim, "b2_get_file_info", json!({"fileId":first})).await;
     assert_eq!(
         json_of(&read)["fileRetention"]["value"]["retainUntilTimestamp"],
@@ -1927,7 +1909,7 @@ async fn simulator_retention_expired_settings_still_enforce_update_transitions()
         }
     }
     let clear = api(&sim,"b2_update_file_retention",json!({"fileId":comp,"fileName":"comp","fileRetention":{"mode":null,"retainUntilTimestamp":null},"bypassGovernance":true})).await;
-    assert_eq!(clear.status(), 400);
+    assert_eq!(clear.status(), 403);
     let conversion = api(&sim,"b2_update_file_retention",json!({"fileId":gov,"fileName":"gov","fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444800000_i64},"bypassGovernance":false})).await;
     assert_eq!(conversion.status(), 400);
     for (id, mode) in [(&gov, "governance"), (&comp, "compliance")] {
@@ -2118,10 +2100,10 @@ async fn simulator_delete_enforces_governance_compliance_and_legal_hold() {
             json!({"fileId":id,"fileName":name,"bypassGovernance":true}),
         )
         .await;
-        assert_eq!(denied.status(), 400);
+        assert_eq!(denied.status(), 401);
         let error = json_of(&denied);
-        assert_eq!(error["status"], 400);
-        assert_eq!(error["code"], "bad_request");
+        assert_eq!(error["status"], 401);
+        assert_eq!(error["code"], "access_denied");
         let expected_message = if name == "compliance" {
             "compliance retention prevents deletion"
         } else {
@@ -2350,7 +2332,7 @@ async fn simulator_copy_applies_explicit_retention_and_legal_hold() {
         json!({"fileId":id,"fileName":"copy","bypassGovernance":true}),
     )
     .await;
-    assert_eq!(denied.status(), 400);
+    assert_eq!(denied.status(), 401);
     assert_eq!(json_of(&denied)["message"], "legal hold prevents deletion");
 }
 
@@ -2929,4 +2911,170 @@ async fn simulator_part_listing_reports_encryption_metadata() {
         json_of(&listed)["parts"][0]["uploadTimestamp"],
         json_of(&uploaded)["uploadTimestamp"]
     );
+}
+
+// Recorded live responses: docs/product-specs/live-verification.md, Hide backfill.
+#[tokio::test]
+async fn live_repeat_hide_is_rejected() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("repeat-hide");
+    assert_eq!(upload(&sim, &bucket, "name", b"one").await.status(), 200);
+    assert_eq!(
+        api(
+            &sim,
+            "b2_hide_file",
+            json!({"bucketId":bucket,"fileName":"name"})
+        )
+        .await
+        .status(),
+        200
+    );
+    let again = api(
+        &sim,
+        "b2_hide_file",
+        json!({"bucketId":bucket,"fileName":"name"}),
+    )
+    .await;
+    assert_eq!(again.status(), 400);
+    assert_eq!(code(&again), "already_hidden");
+    let versions = api(&sim, "b2_list_file_versions", json!({"bucketId":bucket})).await;
+    assert_eq!(json_of(&versions)["files"].as_array().unwrap().len(), 2);
+    assert_eq!(upload(&sim, &bucket, "name", b"new").await.status(), 200);
+    assert_eq!(
+        api(
+            &sim,
+            "b2_hide_file",
+            json!({"bucketId":bucket,"fileName":"name"})
+        )
+        .await
+        .status(),
+        200
+    );
+}
+
+// Recorded live responses: docs/product-specs/live-verification.md, Object Lock and notifications.
+#[tokio::test]
+async fn live_compliance_shortening_is_forbidden() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("shorten");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let id = json_of(&upload(&sim, &bucket, "name", b"one").await)["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let req = |until| json!({"fileId":id,"fileName":"name","fileRetention":{"mode":"compliance","retainUntilTimestamp":until},"bypassGovernance":true});
+    assert_eq!(
+        api(&sim, "b2_update_file_retention", req(4102444800000_i64))
+            .await
+            .status(),
+        200
+    );
+    let denied = api(&sim, "b2_update_file_retention", req(4102444700000_i64)).await;
+    assert_eq!(denied.status(), 403);
+    assert_eq!(code(&denied), "access_denied");
+}
+
+// Recorded live responses: docs/product-specs/live-verification.md, Object Lock and notifications.
+#[tokio::test]
+async fn live_protected_deletion_is_access_denied() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("protected-delete");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    for name in ["compliance", "held"] {
+        let id = json_of(&upload(&sim, &bucket, name, b"one").await)["fileId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (op, body) = if name == "held" {
+            (
+                "b2_update_file_legal_hold",
+                json!({"fileId":id,"fileName":name,"legalHold":"on"}),
+            )
+        } else {
+            (
+                "b2_update_file_retention",
+                json!({"fileId":id,"fileName":name,"fileRetention":{"mode":"compliance","retainUntilTimestamp":4102444800000_i64}}),
+            )
+        };
+        assert_eq!(api(&sim, op, body).await.status(), 200);
+        let denied = api(
+            &sim,
+            "b2_delete_file_version",
+            json!({"fileId":id,"fileName":name,"bypassGovernance":true}),
+        )
+        .await;
+        assert_eq!(denied.status(), 401, "{name}");
+        assert_eq!(code(&denied), "access_denied");
+        #[cfg(feature = "unstable-data-plane")]
+        {
+            let error = crate::Error::from_api_response(&denied).mark_delete_refusal();
+            assert!(error.is_lock_refusal());
+            assert_eq!(error.status(), Some(401));
+            assert_eq!(error.b2_code(), Some("access_denied"));
+        }
+    }
+}
+
+// Recorded live responses: docs/product-specs/live-verification.md, keys-crud.
+#[tokio::test]
+async fn live_revoked_and_unknown_key_deletion() {
+    let sim = Simulator::new();
+    let created = api(
+        &sim,
+        "b2_create_key",
+        json!({"accountId":ACCOUNT_ID,"keyName":"revoked","capabilities":[]}),
+    )
+    .await;
+    assert_eq!(created.status(), 200);
+    let id = json_of(&created)["applicationKeyId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deleted = api(&sim, "b2_delete_key", json!({"applicationKeyId":id})).await;
+    assert_eq!(deleted.status(), 200);
+    let repeated = api(&sim, "b2_delete_key", json!({"applicationKeyId":id})).await;
+    assert_eq!(repeated.status(), 200);
+    assert_eq!(json_of(&repeated), json_of(&deleted));
+    let unknown = api(
+        &sim,
+        "b2_delete_key",
+        json!({"applicationKeyId":"never-issued"}),
+    )
+    .await;
+    assert_eq!(unknown.status(), 400);
+    assert_eq!(code(&unknown), "bad_request");
+}
+
+#[tokio::test]
+async fn live_never_issued_key_deletion_is_bad_request() {
+    let sim = Simulator::new();
+    let response = api(
+        &sim,
+        "b2_delete_key",
+        json!({"applicationKeyId":"never-issued"}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "bad_request");
+    assert!(crate::Error::from_api_response(&response).is_not_found());
 }
