@@ -33,9 +33,13 @@ use tower::Service;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default idle-pool timeout (Core SDKs §9).
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-// A B2 list page can contain 10,000 entries (maxFileCount), each with up to 7,000
-// bytes of name and file info. That is about 70 MB before the other fields and JSON
-// encoding. Keep headroom for both while bounding absent or excessive lengths.
+// B2 documents up to 10,000 entries per page (maxFileCount) and a 7,000-byte
+// budget for each file name and its fileInfo. Including other metadata and
+// JSON encoding, a maximum-size list page is roughly 78–100 MB. B2 publishes
+// no response-body ceiling. The SDK sets this 256 MiB guard to leave headroom
+// for valid replies and bound buffering from hostile or faulty endpoints.
+// https://www.backblaze.com/apidocs/b2-list-file-names
+// https://www.backblaze.com/apidocs/b2-upload-file
 const API_RESPONSE_LIMIT: usize = 256 * 1024 * 1024;
 const FILE_NO_LENGTH_LIMIT: usize = 8 * 1024 * 1024;
 const FILE_RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
