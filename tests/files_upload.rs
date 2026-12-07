@@ -3418,6 +3418,36 @@ async fn multipart_finish_reconciliation_404_preserves_timeout() {
 }
 
 #[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciliation_propagates_lookup_error_without_cleanup() {
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_get_file_info",
+        1,
+        403,
+        "access_denied",
+        "lookup denied",
+    )]);
+    let bucket = sim.seed("finish-reconcile-denied");
+    let client = lost_finish_client(&sim, FirstFinish::LoseResponse).await;
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(403));
+    assert_eq!(error.b2_code(), Some("access_denied"));
+    assert_eq!(error.orphaned_file_id(), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
 async fn resume_after_unknown_finish(
     first: FirstFinish,
     file_info: serde_json::Value,

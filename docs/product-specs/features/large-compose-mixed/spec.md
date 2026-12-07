@@ -32,10 +32,10 @@ overwrite guarantee beyond B2's new-version semantics.
 ## Limits & caveats
 2 to 10,000 parts. Every non-final part is at least 5,000,000 bytes and each part is at most 5,000,000,000
 bytes. Known uploaded and ranged-copy sizes total at most 10,000,000,000,000 bytes (10 TB); a whole-file copy
-is not counted. Copied ranges may overlap. A non-final copied part needs a range; only the final part may copy
-a whole source, whose size is unknown locally so B2 validates its limits after the large file starts. A lost
-response on finish can leave an extra version. An uploaded part is spooled to a temporary file, so disk, not
-memory, bounds it (blazer [blazer compose](https://github.com/backblaze/blazer/blob/master/b2/compose.go) `uploadComposePart`).
+is checked once the copy response supplies its length. Copied ranges may overlap. A non-final copied
+part needs a range. Only the final part may copy a whole source. A lost finish response with
+inconclusive identity leaves the outcome unknown. A caller retry in that case can create another
+version. An uploaded part is spooled to a temporary file, so its size is bounded by disk space (blazer [blazer compose](https://github.com/backblaze/blazer/blob/master/b2/compose.go) `uploadComposePart`).
 
 Sources: blazer [blazer compose](https://github.com/backblaze/blazer/blob/master/b2/compose.go) (`Compose`, `ComposePart.validate`, `parseComposeRange`,
 `validateComposeTotalSize`, `uploadComposePart`), [blazer base](https://github.com/backblaze/blazer/blob/master/base/base.go) (`CopyPart`), [blazer wire types](https://github.com/backblaze/blazer/blob/master/internal/b2types/b2types.go)
@@ -78,14 +78,20 @@ SDKs page §9 and the fact-sheet large-file limits.
   `compose_reads_only_declared_source_length`, `compose_renews_failed_part_url_and_reuses_it`, `compose_cancels_started_file_if_source_is_short`, and `upload_part_inconsistent_response_cancels`.
 - **R7.** `b2_finish_large_file` MUST receive `fileId` and `partSha1Array` in part order, using the SHA-1
   reported by each copy or upload response. On a timeout followed by 400, `foundation/errors-retries` R9
-  reconciles through `b2_get_file_info` and success is returned if the file is finalized. — Verify:
-  `compose_calls_in_expected_order_and_finishes_with_ordered_hashes`, `documented_compose_wire_fixtures_decode_and_send_ordered_hashes`, and `finish_timeout_reconciles`.
+  reconciles through `b2_get_file_info`. Compose always starts a new ID. A lookup confirms success
+  for the requested finalized ID and assembled length if the expected digest matches either a
+  service-verified `contentSha1` or, when `contentSha1` is `none`, the stored `large_file_sha1`.
+  A 404 or inconclusive lookup preserves the original timeout. Other lookup errors propagate.
+  — Verify: `compose_calls_in_expected_order_and_finishes_with_ordered_hashes`,
+  `documented_compose_wire_fixtures_decode_and_send_ordered_hashes`, and the `finish_timeout_*` tests.
 - **R8.** There MUST be no SSE-C parameter on `compose`; the API surface MUST NOT accept one. — Verify:
   the `ComposeOptions` compile-fail doc test.
-- **R9.** After the large file has started, on any error or caller cancellation the SDK MUST call
-  `b2_cancel_large_file` (body `{ "fileId": ... }`) on a fresh bounded context (30 seconds, independent of the
+- **R9.** After the large file has started, on error or caller cancellation the SDK MUST call
+  `b2_cancel_large_file` when finish has not begun or its first attempt failed without timing out.
+  It MUST NOT cancel or attach an unfinished-file ID when finish may have committed.
+  When cancellation is required, send `{ "fileId": ... }` on a fresh bounded context (30 seconds, independent of the
   caller's cancellation), and when cleanup also fails MUST return both errors (blazer `Compose` deferred
-  cancel). On drop or panic, a drop guard MUST attempt to spawn cleanup on the captured runtime; shutdown can prevent it from running. Those paths cannot return a cleanup error. Document the limitation and test runtime shutdown as well as ordinary drop (recommendation; blazer is Go and cancels in a defer). — Verify: `compose_cancels_started_file_if_source_is_short`,
+  cancel). On drop or panic before finish, a drop guard MUST attempt to spawn cleanup on the captured runtime; shutdown can prevent it from running. Those paths cannot return a cleanup error. Document the limitation and test runtime shutdown as well as ordinary drop (recommendation; blazer is Go and cancels in a defer). — Verify: `compose_cancels_started_file_if_source_is_short`,
   `compose_cancels_after_caller_cancel`, `compose_reports_cleanup_failure_without_masking_original`, `compose_cancels_on_drop`, `compose_drop_during_explicit_cleanup_retries_best_effort`, `compose_bounds_stalled_cleanup`, `compose_cancels_on_panic`, and `compose_drop_during_runtime_shutdown`.
 - **R10.** Parts MUST be processed sequentially in input order in v1 (blazer `Compose` loop); there is no
   concurrency option. Finish MUST still order SHA-1s by part number. — Verify:

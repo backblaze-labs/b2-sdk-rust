@@ -211,6 +211,12 @@ pub(super) struct LargeFileStart {
 
 type ExistingParts = std::collections::BTreeMap<u64, (u64, String)>;
 
+pub(super) struct FinishIdentity {
+    pub(super) length: u64,
+    pub(super) digest: Option<Sha1Digest>,
+    pub(super) started_here: bool,
+}
+
 struct PartUploadSettings<'a> {
     length: u64,
     part_size: usize,
@@ -616,6 +622,22 @@ impl FilesClient {
                 guard.tasks.as_mut().expect("multipart task set exists"),
             )
             .await;
+        let result = match result {
+            Ok(hashes) => {
+                self.finish_large(
+                    &id,
+                    hashes,
+                    FinishIdentity {
+                        length,
+                        digest,
+                        started_here: existing.is_none(),
+                    },
+                    &mut guard.id,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
         if result.is_err() {
             let result = if guard.cancel().await {
                 result.map_err(|error| error.with_orphaned_upload(&id))
@@ -905,7 +927,7 @@ impl FilesClient {
         body: &B,
         settings: PartUploadSettings<'_>,
         tasks: &mut tokio::task::JoinSet<Result<(), Error>>,
-    ) -> Result<FileVersion, Error> {
+    ) -> Result<Vec<String>, Error> {
         let PartUploadSettings {
             length,
             part_size,
@@ -1025,18 +1047,22 @@ impl FilesClient {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
         }
-        self.finish_large(id, result?, expected_digest).await
+        result
     }
 
     pub(super) async fn finish_large(
         &self,
         id: &FileId,
         hashes: Vec<String>,
-        expected_digest: Option<Sha1Digest>,
+        identity: FinishIdentity,
+        cleanup_id: &mut Option<FileId>,
     ) -> Result<FileVersion, Error> {
         let finish = serde_json::json!({"fileId":id,"partSha1Array":hashes}).to_string();
         let (policy, sleeper, seed) = self.client.upload_retry_settings();
-        crate::retry::run_finish(
+        // Once finish is in flight, dropping this future must not cancel a file
+        // that may already be finished. Restore cleanup only on pre-reconciliation errors.
+        let armed_cleanup = cleanup_id.take();
+        let result = crate::retry::run_finish_with_outcome(
             policy,
             sleeper,
             seed,
@@ -1068,18 +1094,34 @@ impl FilesClient {
                 }
                 let file: FileVersion = serde_json::from_slice(response.body())
                     .map_err(|_| Error::serialization("invalid file info response"))?;
-                // Finish validates the ordered part hashes. The info lookup has no
-                // part hashes, and fileInfo.large_file_sha1 was set at start, before
-                // another resumer could replace a part. Only a service-verified
-                // checksum here is evidence about the bytes that actually won.
+                // Start metadata is sufficient only for the writer that created this ID.
+                // On a resumed ID it can survive another writer replacing the parts.
                 let matches = file.file_id == *id
                     && matches!(file.action, crate::types::FileAction::Upload)
-                    && matches!(file.content_sha1, crate::types::ContentSha1::Digest(actual)
-                        if Some(actual) == expected_digest);
+                    && file.content_length == identity.length
+                    && identity
+                        .digest
+                        .is_some_and(|expected| match file.content_sha1 {
+                            crate::types::ContentSha1::Digest(actual) => actual == expected,
+                            crate::types::ContentSha1::None if identity.started_here => {
+                                file.file_info.get("large_file_sha1").is_some_and(|stored| {
+                                    stored.eq_ignore_ascii_case(&expected.to_string())
+                                })
+                            }
+                            _ => false,
+                        });
                 Ok(matches.then_some(file))
             },
         )
-        .await
+        .await;
+        match result {
+            Ok(file) => Ok(file),
+            Err(crate::retry::FinishFailure::BeforeReconciliation(error)) => {
+                *cleanup_id = armed_cleanup;
+                Err(error)
+            }
+            Err(crate::retry::FinishFailure::OutcomeUnknown(error)) => Err(error),
+        }
     }
 
     pub(super) async fn upload_unknown<B: UploadBody>(
@@ -1270,7 +1312,17 @@ impl FilesClient {
             while let Some(joined) = tasks.join_next().await {
                 check_part_task(joined)?;
             }
-            self.finish_large(&id, hashes, expected_digest).await
+            self.finish_large(
+                &id,
+                hashes,
+                FinishIdentity {
+                    length: total,
+                    digest: expected_digest,
+                    started_here: true,
+                },
+                &mut guard.id,
+            )
+            .await
         }
         .await;
         if result.is_err() {

@@ -30,8 +30,11 @@ caller-supplied non-rewindable stream after bytes were sent.
 `Retry-After` is clamped to 64s rather than failing fast, so a larger server value is shortened and the
 call may retry sooner than the server asked; the cap keeps a worker from stalling for hours. Tries are 5
 for API calls and 20 for uploads and downloads, counted per operation, and the executor stops at the first
-non-retryable error. The reconciliation for `b2_finish_large_file` only reports success when
-`b2_get_file_info` shows the file finalized; otherwise the original error is returned.
+non-retryable error. A successful finish retry confirms the ordered part checksums. After a 400 on
+that retry, file info can confirm success only for the requested finalized version with matching
+content identity (R9). B2 normally reports `contentSha1: "none"` for large files, so the lookup
+can leave a resumed finish unresolved even when it succeeded. A lookup 404 or inconclusive identity
+preserves the original timeout. Other lookup errors propagate.
 
 Sources: Core SDKs page §9 (defaults) and the Go SDK retry behavior (blazer `base/base.go`
 `Action`/`MaxRetries`/`Backoff`/`parseRetryAfterSeconds`, `b2/backend.go` `withBackoff`/`withReauth`,
@@ -111,11 +114,18 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
   treats it as non-idempotent and has no reconciliation). — Verify: one test with a
   single-pass stream asserts exactly one attempt and the non-retryable error; one asserts zero retries of
   `b2_create_key` after a read timeout and one retry after a 429.
-- **R9.** (Recommendation, blazer silent, unverified live; rule from the Core SDKs retry notes.) On a timeout from
-  `b2_finish_large_file` followed by a 400 on retry, the executor MUST call
-  `b2_get_file_info` and return success when the file exists with `action == "upload"`; otherwise it MUST
-  return the original error. — Verify: a mock sequence (timeout, then 400, then a finalized file-info
-  response) asserts `Ok(FileInfo)`; a variant with no such file asserts the original `Err`.
+- **R9.** On a timeout from `b2_finish_large_file`, the SDK MUST retry once with the same file ID and
+  ordered part SHA-1s. A successful retry confirms those parts. If the retry returns HTTP 400,
+  the SDK MUST call `b2_get_file_info` and accept the result only when the file ID and byte length
+  match, the action is `upload`, and content identity matches. A service-verified `contentSha1`
+  matching the expected digest is sufficient. For a self-started ID with `contentSha1: "none"`, a
+  matching `fileInfo.large_file_sha1` is also sufficient. For a resumed ID, start metadata can
+  survive another writer replacing parts, so only the service-verified digest can confirm identity
+  via file info. HTTP 404 or inconclusive identity MUST preserve the original timeout. Other lookup
+  errors MUST propagate. An unresolved finish MUST NOT trigger cancellation or an unfinished-file
+  ID annotation. — Verify: `multipart_finish_fresh_reconciles_with_start_digest_and_length`,
+  `multipart_finish_resume_rejects_competing_bytes_with_matching_start_metadata`, and the finish
+  lookup error tests.
 - **R10.** The retry executor module MUST be covered by a mutation gate and a concurrency check: many
   tasks retrying at once MUST NOT share backoff state or exceed their own try budget. — Verify:
   `cargo-mutants` on the retry module has zero surviving mutants in CI, and a barrier-synchronized test

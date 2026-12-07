@@ -167,16 +167,46 @@ where
 /// Runs `b2_finish_large_file` with the timeout reconciliation (R9).
 ///
 /// After a timeout, retry the same file ID and ordered part hashes once. If the
-/// retry returns HTTP 400, `get_info` must return `Some` only for a finalized
-/// version with verified content identity. A missing file or inconclusive lookup
-/// preserves the original timeout. Other lookup errors propagate.
+/// retry returns HTTP 400, `get_info` must return `Some` only for the requested
+/// finalized version with matching content identity. A self-started upload may
+/// use its start digest and length; a resumed upload needs service-verified
+/// content identity. HTTP 404 or an inconclusive lookup preserves the original
+/// timeout. Other lookup errors propagate.
 pub async fn run_finish<T, FF, GF, Fin, Get>(
+    policy: &RetryPolicy,
+    sleeper: &dyn Sleeper,
+    seed: u64,
+    finish: Fin,
+    get_info: Get,
+) -> Result<T, Error>
+where
+    Fin: FnMut(u32) -> FF,
+    FF: Future<Output = Result<T, Error>>,
+    Get: FnMut() -> GF,
+    GF: Future<Output = Result<Option<T>, Error>>,
+{
+    run_finish_with_outcome(policy, sleeper, seed, finish, get_info)
+        .await
+        .map_err(|failure| match failure {
+            FinishFailure::BeforeReconciliation(error) | FinishFailure::OutcomeUnknown(error) => {
+                error
+            }
+        })
+}
+
+/// Whether a finish failure followed a request that may already have committed.
+pub(crate) enum FinishFailure {
+    BeforeReconciliation(Error),
+    OutcomeUnknown(Error),
+}
+
+pub(crate) async fn run_finish_with_outcome<T, FF, GF, Fin, Get>(
     policy: &RetryPolicy,
     sleeper: &dyn Sleeper,
     seed: u64,
     mut finish: Fin,
     mut get_info: Get,
-) -> Result<T, Error>
+) -> Result<T, FinishFailure>
 where
     Fin: FnMut(u32) -> FF,
     FF: Future<Output = Result<T, Error>>,
@@ -186,7 +216,7 @@ where
     let original = match finish(1).await {
         Ok(value) => return Ok(value),
         Err(err) if err.kind() == ErrorKind::Timeout => err,
-        Err(err) => return Err(err),
+        Err(err) => return Err(FinishFailure::BeforeReconciliation(err)),
     };
 
     // One reconciling retry after the timeout.
@@ -198,11 +228,11 @@ where
         Ok(value) => Ok(value),
         Err(err) if err.status() == Some(400) => match get_info().await {
             Ok(Some(finalized)) => Ok(finalized),
-            Ok(None) => Err(original),
-            Err(err) if err.status() == Some(404) => Err(original),
-            Err(err) => Err(err),
+            Ok(None) => Err(FinishFailure::OutcomeUnknown(original)),
+            Err(err) if err.status() == Some(404) => Err(FinishFailure::OutcomeUnknown(original)),
+            Err(err) => Err(FinishFailure::OutcomeUnknown(err)),
         },
-        Err(err) => Err(err),
+        Err(err) => Err(FinishFailure::OutcomeUnknown(err)),
     }
 }
 
