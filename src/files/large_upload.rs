@@ -1428,6 +1428,8 @@ mod start_cleanup_tests {
     use http::{Request, Response};
     use serde_json::{Value, json};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     #[derive(Clone, Debug)]
     enum StartCancellation {
@@ -1435,11 +1437,19 @@ mod start_cleanup_tests {
         Compose(ComposeCancellation),
     }
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Debug)]
     enum CancelReply {
         Success,
         Rejected,
-        Stalled,
+        Stalled(Arc<AtomicUsize>),
+    }
+
+    struct PendingCancel(Arc<AtomicUsize>);
+
+    impl Drop for PendingCancel {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[derive(Debug)]
@@ -1455,14 +1465,15 @@ mod start_cleanup_tests {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let is_start = request.uri().path().ends_with("/b2_start_large_file");
-            let stall_cancel = matches!(self.cancel_reply, CancelReply::Stalled)
-                && request.uri().path().ends_with("/b2_cancel_large_file");
+            let cancel_reply = self.cancel_reply.clone();
+            let is_cancel = request.uri().path().ends_with("/b2_cancel_large_file");
             let response = self.simulator.execute(request);
             let cancellation = self.cancellation.clone();
             Box::pin(async move {
                 let mut response = response.await?;
-                if stall_cancel {
+                if is_cancel && let CancelReply::Stalled(dropped) = cancel_reply {
                     assert!(!response.status().is_success());
+                    let _pending = PendingCancel(dropped);
                     return std::future::pending().await;
                 }
                 if is_start && response.status().is_success() {
@@ -1493,14 +1504,13 @@ mod start_cleanup_tests {
         Compose,
     }
 
-    async fn run_malformed_start(
-        path: StartPath,
+    async fn malformed_start_client(
         cancel_reply: CancelReply,
         cancellation: Option<StartCancellation>,
-    ) -> (Error, Value) {
+    ) -> (Simulator, crate::types::BucketId, Client) {
         let failures = match cancel_reply {
             CancelReply::Success => vec![],
-            CancelReply::Rejected | CancelReply::Stalled => (1..=2)
+            CancelReply::Rejected | CancelReply::Stalled(_) => (1..=2)
                 .map(|attempt| {
                     ScriptedFailure::new(
                         "b2_cancel_large_file",
@@ -1520,7 +1530,7 @@ mod start_cleanup_tests {
             ClientOptions::new()
                 .transport(Arc::new(MalformedStart {
                     simulator: sim.clone(),
-                    cancellation: cancellation.clone(),
+                    cancellation,
                     cancel_reply,
                 }))
                 .api_base("http://b2sim.invalid")
@@ -1528,6 +1538,16 @@ mod start_cleanup_tests {
         )
         .await
         .unwrap();
+        (sim, bucket, client)
+    }
+
+    async fn run_malformed_start(
+        path: StartPath,
+        cancel_reply: CancelReply,
+        cancellation: Option<StartCancellation>,
+    ) -> (Error, Value) {
+        let (sim, bucket, client) =
+            malformed_start_client(cancel_reply, cancellation.clone()).await;
         let files = client.files();
         let part_size = 5_000_000;
         let mut options = UploadOptions::default().part_size(part_size);
@@ -1662,7 +1682,7 @@ mod start_cleanup_tests {
         let (signal, _) = tokio::sync::watch::channel(false);
         assert_orphan_after_failed_cancel(
             StartPath::KnownLength,
-            CancelReply::Stalled,
+            CancelReply::Stalled(Arc::default()),
             Some(StartCancellation::Upload(signal)),
         )
         .await;
@@ -1672,10 +1692,50 @@ mod start_cleanup_tests {
     async fn cancelled_compose_keeps_orphan_id_after_cleanup_timeout() {
         assert_orphan_after_failed_cancel(
             StartPath::Compose,
-            CancelReply::Stalled,
+            CancelReply::Stalled(Arc::default()),
             Some(StartCancellation::Compose(ComposeCancellation::new())),
         )
         .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_malformed_start_bounds_background_cancel() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let (sim, bucket, client) =
+            malformed_start_client(CancelReply::Stalled(dropped.clone()), None).await;
+        let files = client.files();
+        let upload = files.upload(
+            &bucket,
+            "dropped-cleanup",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default().part_size(5_000_000),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(1), upload).await;
+        assert!(result.is_err());
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+
+        // Advance virtual time past the deadline of the drop-spawned attempt.
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&2));
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            2,
+            "background cancel exceeded its deadline"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_compose_returns_cancelled_after_successful_cleanup() {
+        let (error, listing) = run_malformed_start(
+            StartPath::Compose,
+            CancelReply::Success,
+            Some(StartCancellation::Compose(ComposeCancellation::new())),
+        )
+        .await;
+        assert_eq!(listing["files"], json!([]));
+        assert_eq!(error.orphaned_file_id(), None);
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
     }
 }
 
