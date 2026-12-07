@@ -176,6 +176,7 @@ struct State {
     next: u64,
     buckets: Vec<Bucket>,
     keys: BTreeMap<String, Value>,
+    revoked_keys: BTreeMap<String, Value>,
     download_grants: HashMap<String, DownloadGrant>,
     notification_rules: HashMap<String, Vec<Value>>,
     #[cfg(test)]
@@ -650,10 +651,15 @@ fn list_keys(st: &State, req: &Request<Bytes>) -> Handled {
 fn delete_key(st: &mut State, req: &Request<Bytes>) -> Handled {
     let body = body_json(req)?;
     let id = field(&body, "applicationKeyId")?;
-    let key = st
-        .keys
-        .remove(id)
-        .ok_or_else(|| err(404, "not_found", "application key not found"))?;
+    let key = if let Some(key) = st.keys.remove(id) {
+        st.revoked_keys.insert(id.to_owned(), key.clone());
+        key
+    } else {
+        st.revoked_keys
+            .get(id)
+            .cloned()
+            .ok_or_else(|| bad_request(format!("application key does not exist: {id}")))?
+    };
     ok_json(&key_v4(key))
 }
 
@@ -1966,12 +1972,18 @@ fn hide_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     if name.is_empty() || name.len() > codec::MAX_FILE_NAME_BYTES {
         return Err(bad_request("invalid fileName"));
     }
-    if !st
+    let latest = st
         .files
         .get(bucket_id.as_str())
-        .is_some_and(|files| files.iter().any(|file| file.version.file_name == name))
-    {
-        return Err(err(404, "not_found", "file not found"));
+        .and_then(|files| {
+            files
+                .iter()
+                .filter(|file| file.version.file_name == name)
+                .max_by_key(|file| file.seq)
+        })
+        .ok_or_else(|| err(404, "not_found", "file not found"))?;
+    if latest.version.action == FileAction::Hide {
+        return Err(err(400, "already_hidden", "file is already hidden"));
     }
     let seq = st.bump();
     let version = FileVersion {
@@ -2338,7 +2350,9 @@ fn update_file_retention(st: &mut State, req: &Request<Bytes>) -> Handled {
             .unwrap_or(0);
         let reduced = next_until < old_until || next_mode.is_none();
         if old_mode == "compliance" && (reduced || next_mode != Some("compliance")) {
-            return Err(bad_request(
+            return Err(err(
+                403,
+                "access_denied",
                 "compliance retention cannot be shortened or removed",
             ));
         }
@@ -2395,7 +2409,7 @@ fn delete_file_version(st: &mut State, req: &Request<Bytes>) -> Handled {
                 .and_then(Value::as_str)
                 == Some("on")
             {
-                return Err(bad_request("legal hold prevents deletion"));
+                return Err(err(401, "access_denied", "legal hold prevents deletion"));
             }
             if let Some(retention) = version
                 .file_retention
@@ -2413,7 +2427,11 @@ fn delete_file_version(st: &mut State, req: &Request<Bytes>) -> Handled {
                     .as_millis();
                 if u128::from(until) > now {
                     if mode == Some("compliance") {
-                        return Err(bad_request("compliance retention prevents deletion"));
+                        return Err(err(
+                            401,
+                            "access_denied",
+                            "compliance retention prevents deletion",
+                        ));
                     }
                     if mode == Some("governance")
                         && v.get("bypassGovernance").and_then(Value::as_bool) != Some(true)
