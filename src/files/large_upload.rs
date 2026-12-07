@@ -507,10 +507,12 @@ impl FilesClient {
                     if let Some(completion) = completion {
                         completion.complete(true);
                     }
-                    if options
-                        .cancel_signal
-                        .as_ref()
-                        .is_some_and(|signal| *signal.borrow())
+                    // Keep the failed cleanup visible in sync's per-file failures.
+                    if error.orphaned_file_id().is_none()
+                        && options
+                            .cancel_signal
+                            .as_ref()
+                            .is_some_and(|signal| *signal.borrow())
                     {
                         return Err(Error::new(
                             crate::ErrorKind::Cancelled,

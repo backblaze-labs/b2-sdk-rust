@@ -213,6 +213,7 @@ impl FilesClient {
                 result = &mut start => result?,
                 _ = token.cancelled() => match tokio::time::timeout(std::time::Duration::from_secs(30), &mut start).await {
                     Ok(Ok((id, headers))) => (id, headers),
+                    Ok(Err(error)) if error.orphaned_file_id().is_some() => return Err(error),
                     _ => return Err(Error::new(crate::ErrorKind::Cancelled, "composition cancelled; start outcome may be unknown")),
                 },
             }
