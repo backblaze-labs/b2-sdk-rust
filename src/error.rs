@@ -655,6 +655,7 @@ impl Error {
 }
 
 enum CredentialField {
+    Authorization,
     Scalar,
     Composite,
 }
@@ -667,6 +668,9 @@ fn credential_field(name: &str) -> Option<CredentialField> {
         .map(|byte| byte.to_ascii_lowercase() as char)
         .collect();
     let name = name.strip_prefix("xbz").unwrap_or(&name);
+    if matches!(name, "authorization" | "proxyauthorization") {
+        return Some(CredentialField::Authorization);
+    }
     if matches!(
         name,
         "cookie" | "setcookie" | "wwwauthenticate" | "proxyauthenticate"
@@ -675,8 +679,7 @@ fn credential_field(name: &str) -> Option<CredentialField> {
     }
     (matches!(
         name,
-        "authorization"
-            | "authorizationtoken"
+        "authorizationtoken"
             | "authtoken"
             | "accesstoken"
             | "refreshtoken"
@@ -689,7 +692,6 @@ fn credential_field(name: &str) -> Option<CredentialField> {
             | "signingsecret"
             | "customerkey"
             | "customerkeymd5"
-            | "proxyauthorization"
             | "xamzsecuritytoken"
             | "xamzsignature"
             | "signature"
@@ -819,7 +821,7 @@ fn is_container(value: &str) -> bool {
 }
 
 /// Locate the value, leaving its surrounding quotes (including escaped quotes) intact.
-fn credential_value(value: &str) -> std::ops::Range<usize> {
+fn credential_value(value: &str, field: CredentialField) -> std::ops::Range<usize> {
     let escapes = value.bytes().take_while(|&byte| byte == b'\\').count();
     if let Some(&quote @ (b'"' | b'\'')) = value.as_bytes().get(escapes) {
         return escapes + 1..quoted_value_end(value, escapes, quote).unwrap_or(value.len());
@@ -834,17 +836,27 @@ fn credential_value(value: &str) -> std::ops::Range<usize> {
         };
         return 0..end;
     }
-    let scheme = value.find(char::is_whitespace).unwrap_or(value.len());
-    let after_scheme = if ["basic", "bearer", "token"]
-        .iter()
-        .any(|s| value[..scheme].eq_ignore_ascii_case(s))
-    {
-        value.len() - value[scheme..].trim_start().len()
+    let separator = |ch: char| ch.is_whitespace() || matches!(ch, '&' | '#' | ',' | ';' | '}');
+    let first_end = value.find(separator).unwrap_or(value.len());
+    let rest = value[first_end..].trim_start();
+    let after_scheme = if !rest.is_empty() && !rest.starts_with(separator) {
+        if ["basic", "bearer", "token"]
+            .iter()
+            .any(|scheme| value[..first_end].eq_ignore_ascii_case(scheme))
+        {
+            value.len() - rest.len()
+        } else if matches!(field, CredentialField::Authorization) {
+            // Other schemes can supply a list of parameters, so the first word
+            // is not a safe boundary for an unquoted authorization value.
+            return 0..value.len();
+        } else {
+            0
+        }
     } else {
         0
     };
     let end = value[after_scheme..]
-        .find(|ch: char| ch.is_whitespace() || matches!(ch, '&' | '#' | ',' | ';' | '}'))
+        .find(separator)
         .map_or(value.len(), |end| after_scheme + end);
     0..end
 }
@@ -867,7 +879,7 @@ fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> Str
         {
             0..value.len()
         } else {
-            credential_value(value)
+            credential_value(value, field)
         };
         end = offset + range.end;
         ranges.push(offset + range.start..end);
