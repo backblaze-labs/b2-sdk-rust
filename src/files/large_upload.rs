@@ -1403,10 +1403,18 @@ mod start_cleanup_tests {
         Compose(ComposeCancellation),
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum CancelReply {
+        Success,
+        Rejected,
+        Stalled,
+    }
+
     #[derive(Debug)]
     struct MalformedStart {
         simulator: Simulator,
         cancellation: Option<StartCancellation>,
+        cancel_reply: CancelReply,
     }
 
     impl HttpTransport for MalformedStart {
@@ -1415,10 +1423,16 @@ mod start_cleanup_tests {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let is_start = request.uri().path().ends_with("/b2_start_large_file");
+            let stall_cancel = matches!(self.cancel_reply, CancelReply::Stalled)
+                && request.uri().path().ends_with("/b2_cancel_large_file");
             let response = self.simulator.execute(request);
             let cancellation = self.cancellation.clone();
             Box::pin(async move {
                 let mut response = response.await?;
+                if stall_cancel {
+                    assert!(!response.status().is_success());
+                    return std::future::pending().await;
+                }
                 if is_start && response.status().is_success() {
                     // The simulator has already created the unfinished file.
                     let mut body: Value = serde_json::from_slice(response.body()).unwrap();
@@ -1449,9 +1463,23 @@ mod start_cleanup_tests {
 
     async fn run_malformed_start(
         path: StartPath,
-        failures: Vec<ScriptedFailure>,
+        cancel_reply: CancelReply,
         cancellation: Option<StartCancellation>,
     ) -> (Error, Value) {
+        let failures = match cancel_reply {
+            CancelReply::Success => vec![],
+            CancelReply::Rejected | CancelReply::Stalled => (1..=2)
+                .map(|attempt| {
+                    ScriptedFailure::new(
+                        "b2_cancel_large_file",
+                        attempt,
+                        400,
+                        "bad_request",
+                        "cancel failed",
+                    )
+                })
+                .collect(),
+        };
         let sim = Simulator::new().with_failures(failures);
         let bucket = sim.seed("malformed-multipart-start");
         let client = Client::new(
@@ -1461,6 +1489,7 @@ mod start_cleanup_tests {
                 .transport(Arc::new(MalformedStart {
                     simulator: sim.clone(),
                     cancellation: cancellation.clone(),
+                    cancel_reply,
                 }))
                 .api_base("http://b2sim.invalid")
                 .danger_accept_any_host(),
@@ -1534,41 +1563,34 @@ mod start_cleanup_tests {
 
     #[tokio::test]
     async fn known_length_malformed_start_cancels_unfinished_file() {
-        let (error, listing) = run_malformed_start(StartPath::KnownLength, vec![], None).await;
+        let (error, listing) =
+            run_malformed_start(StartPath::KnownLength, CancelReply::Success, None).await;
         assert_eq!(listing["files"], json!([]));
         assert_eq!(error.orphaned_file_id(), None);
     }
 
     #[tokio::test]
     async fn stream_malformed_start_cancels_unfinished_file() {
-        let (error, listing) = run_malformed_start(StartPath::Stream, vec![], None).await;
+        let (error, listing) =
+            run_malformed_start(StartPath::Stream, CancelReply::Success, None).await;
         assert_eq!(listing["files"], json!([]));
         assert_eq!(error.orphaned_file_id(), None);
     }
 
     #[tokio::test]
     async fn compose_malformed_start_cancels_unfinished_file() {
-        let (error, listing) = run_malformed_start(StartPath::Compose, vec![], None).await;
+        let (error, listing) =
+            run_malformed_start(StartPath::Compose, CancelReply::Success, None).await;
         assert_eq!(listing["files"], json!([]));
         assert_eq!(error.orphaned_file_id(), None);
     }
 
     async fn assert_orphan_after_failed_cancel(
         path: StartPath,
+        cancel_reply: CancelReply,
         cancellation: Option<StartCancellation>,
     ) {
-        let (error, listing) = run_malformed_start(
-            path,
-            vec![ScriptedFailure::new(
-                "b2_cancel_large_file",
-                1,
-                400,
-                "bad_request",
-                "cancel failed",
-            )],
-            cancellation,
-        )
-        .await;
+        let (error, listing) = run_malformed_start(path, cancel_reply, cancellation).await;
         let unfinished = listing["files"].as_array().unwrap();
         assert_eq!(unfinished.len(), 1);
         let id = error.orphaned_file_id().expect("report unfinished file ID");
@@ -1578,7 +1600,8 @@ mod start_cleanup_tests {
 
     #[tokio::test]
     async fn malformed_start_reports_orphan_id_when_cancel_fails() {
-        assert_orphan_after_failed_cancel(StartPath::KnownLength, None).await;
+        assert_orphan_after_failed_cancel(StartPath::KnownLength, CancelReply::Rejected, None)
+            .await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1586,6 +1609,7 @@ mod start_cleanup_tests {
         let (signal, _) = tokio::sync::watch::channel(false);
         assert_orphan_after_failed_cancel(
             StartPath::KnownLength,
+            CancelReply::Rejected,
             Some(StartCancellation::Upload(signal)),
         )
         .await;
@@ -1595,6 +1619,28 @@ mod start_cleanup_tests {
     async fn cancelled_compose_preserves_malformed_start_orphan_id() {
         assert_orphan_after_failed_cancel(
             StartPath::Compose,
+            CancelReply::Rejected,
+            Some(StartCancellation::Compose(ComposeCancellation::new())),
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_upload_keeps_orphan_id_after_cleanup_timeout() {
+        let (signal, _) = tokio::sync::watch::channel(false);
+        assert_orphan_after_failed_cancel(
+            StartPath::KnownLength,
+            CancelReply::Stalled,
+            Some(StartCancellation::Upload(signal)),
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_compose_keeps_orphan_id_after_cleanup_timeout() {
+        assert_orphan_after_failed_cancel(
+            StartPath::Compose,
+            CancelReply::Stalled,
             Some(StartCancellation::Compose(ComposeCancellation::new())),
         )
         .await;
