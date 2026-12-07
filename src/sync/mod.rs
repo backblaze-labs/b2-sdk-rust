@@ -1512,6 +1512,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn sha1_comparison_does_not_skip_matching_unverified_digest() {
+        use crate::types::{Sha1Digest, file::FileVersion};
+
+        let mut response: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
+        // The listing for remote "xyz" claims the SHA-1 of local "abc".
+        response["contentLength"] = serde_json::json!(3);
+        response["contentSha1"] =
+            serde_json::json!("unverified:a9993e364706816aba3e25717850c26c9cd0d89d");
+        let remote: FileVersion = serde_json::from_value(response).unwrap();
+        let local = Sha1Digest::from_hex("a9993e364706816aba3e25717850c26c9cd0d89d").unwrap();
+
+        assert!(!remote_matches(Comparator::Sha1, 3, 0, Some(local), &remote).unwrap());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn wide_walk_succeeds_with_low_fd_limit() {
+        const CHILD: &str = "B2_SDK_TEST_WIDE_WALK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new("sh")
+                .args(["-c", r#"ulimit -n 64 && exec "$1" --exact "$2""#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .arg("sync::tests::wide_walk_succeeds_with_low_fd_limit")
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..100 {
+            let child = root.path().join(format!("dir-{n:03}"));
+            std::fs::create_dir(&child).unwrap();
+            std::fs::write(child.join("file"), b"ok").unwrap();
+        }
+        let anchor =
+            cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
+        let items = walk_files(&anchor, &SyncCancellation::new()).unwrap();
+        let files = items.iter().filter(|item| item.snapshot.is_ok()).count();
+        assert_eq!(files, 100, "{} paths failed", items.len() - files);
+        assert_eq!(items.len(), 100);
+    }
+
     #[cfg(unix)]
     #[test]
     fn dry_run_source_check_rejects_a_replacement() {
