@@ -934,7 +934,7 @@ async fn do_authorize(
     session_from_response(parsed, host_policy)
 }
 
-fn store_error(error: SessionStoreError) -> Error {
+pub(crate) fn store_error(error: SessionStoreError) -> Error {
     Error::new(crate::ErrorKind::SessionStore, "session persistence failed")
         .with_source(Box::new(error))
 }

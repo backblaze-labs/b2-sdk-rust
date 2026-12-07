@@ -189,28 +189,94 @@ fn api_ingress_preserves_safe_structured_diagnostics_on_one_line() {
 }
 
 #[test]
+fn transport_ingress_preserves_safe_reasons_in_error_and_source() {
+    use crate::transport::TransportError;
+
+    for (transport, kind) in [
+        (
+            TransportError::new("invalid URL host: example.invalid\r\n"),
+            ErrorKind::Transport,
+        ),
+        (
+            TransportError::outcome_unknown("response ended early\r\n"),
+            ErrorKind::Timeout,
+        ),
+    ] {
+        let error = Error::from(transport);
+        assert_eq!(error.kind(), kind);
+        let reason = match kind {
+            ErrorKind::Transport => "invalid URL host: example.invalid",
+            _ => "response ended early",
+        };
+        assert_eq!(error.message(), reason);
+        let source = std::error::Error::source(&error).unwrap();
+        assert!(source.downcast_ref::<TransportError>().is_some());
+        assert!(source.to_string().contains(reason));
+        for output in [error.to_string(), format!("{error:?}"), source.to_string()] {
+            assert!(!output.contains(['\r', '\n']));
+            assert!(!output.contains("\\r") && !output.contains("\\n"));
+        }
+    }
+}
+
+#[test]
 fn r4_secret_canary_over_every_error_kind() {
     use crate::transport::TransportError;
 
     fn ingress_error(kind: ErrorKind) -> Option<Error> {
+        let diagnostic = || format!("authorizationToken={CANARY}\r\n");
+        let upstream = || Error::from_api_response(&resp(502, CANARY, &[]));
         match kind {
-            ErrorKind::Api => Some(Error::from_api_response(&resp(502, CANARY, &[]))),
-            ErrorKind::Transport => Some(TransportError::new(CANARY).into()),
-            ErrorKind::Timeout => Some(TransportError::outcome_unknown(CANARY).into()),
-            // These kinds use SDK messages, typed local inputs, or wrap already classified errors.
-            ErrorKind::ChecksumMismatch
-            | ErrorKind::InvalidUrlHost
-            | ErrorKind::InvalidConfig
-            | ErrorKind::SessionStore
-            | ErrorKind::ReplicationUnreadable
-            | ErrorKind::ReplicationPartial
-            | ErrorKind::ObjectLockUnreadable
-            | ErrorKind::Serialization
-            | ErrorKind::StreamIo
-            | ErrorKind::NonReplayableUpload
-            | ErrorKind::Unsupported
-            | ErrorKind::Cancelled
-            | ErrorKind::PartialFailure => None,
+            ErrorKind::Api => Some(upstream()),
+            ErrorKind::Transport => Some(TransportError::new(diagnostic()).into()),
+            ErrorKind::Timeout => Some(TransportError::outcome_unknown(diagnostic()).into()),
+            // Checksum errors describe an SDK-computed mismatch using literal messages.
+            ErrorKind::ChecksumMismatch => None,
+            ErrorKind::InvalidUrlHost => Some(Error::invalid_url_host(diagnostic())),
+            ErrorKind::InvalidConfig => {
+                Some(crate::types::CoreError::InvalidConfig(diagnostic()).into())
+            }
+            ErrorKind::SessionStore => Some(crate::client::store_error(
+                crate::auth::SessionStoreError::Io(std::io::Error::other(diagnostic())),
+            )),
+            ErrorKind::ReplicationUnreadable => Some(
+                Error::new(
+                    kind,
+                    "cannot safely read existing bucket replication settings",
+                )
+                .with_source(Box::new(upstream())),
+            ),
+            ErrorKind::ReplicationPartial => Some(
+                Error::new(kind, "replication configuration update partially applied")
+                    .with_source(Box::new(upstream())),
+            ),
+            ErrorKind::ObjectLockUnreadable => Some(
+                Error::new(kind, "cannot safely read bucket Object Lock settings")
+                    .with_source(Box::new(upstream())),
+            ),
+            ErrorKind::Serialization => Some(Error::serialization(format!(
+                "parsing response: {}",
+                diagnostic()
+            ))),
+            ErrorKind::StreamIo => Some(
+                Error::stream_io("reading upload body failed")
+                    .with_source(Box::new(std::io::Error::other(diagnostic()))),
+            ),
+            #[cfg(feature = "unstable-data-plane")]
+            ErrorKind::NonReplayableUpload => Some(Error::non_replayable_upload(upstream())),
+            #[cfg(not(feature = "unstable-data-plane"))]
+            ErrorKind::NonReplayableUpload => None, // This constructor is absent without Preview.
+            // Platform availability uses an SDK message with compile-time OS/arch.
+            ErrorKind::Unsupported => None,
+            #[cfg(feature = "unstable-data-plane")]
+            ErrorKind::Cancelled => Some(
+                Error::new(kind, "sync cancelled")
+                    .with_orphaned_upload(&crate::types::FileId::new(diagnostic()).unwrap()),
+            ),
+            #[cfg(not(feature = "unstable-data-plane"))]
+            ErrorKind::Cancelled => None, // The cancellation path is absent without Preview.
+            // The summary is a fixed SDK message. Individual failures carry their own Errors.
+            ErrorKind::PartialFailure => None,
         }
     }
 
@@ -240,8 +306,37 @@ fn r4_secret_canary_over_every_error_kind() {
         if let Some(error) = ingress_error(kind) {
             assert_eq!(error.kind(), kind);
             assert_redacted(&error, CANARY);
+            if let Some(source) = std::error::Error::source(&error) {
+                assert!(!source.to_string().contains(CANARY));
+                assert!(!format!("{source:?}").contains(CANARY));
+            }
         }
     }
+}
+
+#[test]
+fn session_store_invalid_detail_and_core_serialization_are_sanitized() {
+    let store =
+        crate::client::store_error(crate::auth::SessionStoreError::Invalid(CANARY.to_owned()));
+    let core = Error::from(crate::types::CoreError::Serialization(format!(
+        "customerKey={CANARY}"
+    )));
+    assert_redacted(&store, CANARY);
+    assert_redacted(&core, CANARY);
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn range_error_sanitizes_the_typed_source() {
+    let error = crate::files::download::range_error(5, &format!("customerKey={CANARY}"));
+    assert_redacted(&error, CANARY);
+    let source = std::error::Error::source(&error).unwrap();
+    assert!(
+        source
+            .downcast_ref::<crate::files::download::InvalidRangeResponse>()
+            .is_some()
+    );
+    assert!(!source.to_string().contains(CANARY));
 }
 
 #[cfg(feature = "unstable-data-plane")]
