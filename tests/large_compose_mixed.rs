@@ -669,6 +669,7 @@ async fn compose_cancels_on_panic() {
 #[derive(Debug)]
 struct LostComposeFinish {
     sim: Simulator,
+    reported_sha1: Option<&'static str>,
     first: std::sync::atomic::AtomicBool,
 }
 impl b2_sdk::transport::HttpTransport for LostComposeFinish {
@@ -681,8 +682,20 @@ impl b2_sdk::transport::HttpTransport for LostComposeFinish {
     > {
         let lose = request.uri().path().ends_with("b2_finish_large_file")
             && !self.first.swap(true, std::sync::atomic::Ordering::SeqCst);
+        let lookup = request.uri().path().ends_with("b2_get_file_info");
         Box::pin(async move {
             let response = b2_sdk::transport::HttpTransport::execute(&self.sim, request).await?;
+            // B2 normally returns "none" for multipart. Script a service checksum
+            // only in the cases that explicitly exercise that stronger evidence.
+            if lookup && let Some(sha1) = self.reported_sha1 {
+                let (parts, bytes) = response.into_parts();
+                let mut file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                file["contentSha1"] = sha1.into();
+                return Ok(http::Response::from_parts(
+                    parts,
+                    bytes::Bytes::from(file.to_string()),
+                ));
+            }
             if lose {
                 Err(b2_sdk::transport::TransportError::outcome_unknown(
                     "synthetic lost finish response",
@@ -702,8 +715,10 @@ impl b2_sdk::transport::HttpTransport for LostComposeFinish {
         b2_sdk::transport::HttpTransport::execute_upload(&self.sim, request)
     }
 }
-#[tokio::test(start_paused = true)]
-async fn finish_timeout_without_content_identity_stays_unknown() {
+async fn compose_after_lost_finish(
+    reported_sha1: Option<&'static str>,
+    options: ComposeOptions,
+) -> Result<b2_sdk::types::file::FileVersion, b2_sdk::Error> {
     let sim = Simulator::new();
     let bucket = sim.seed("compose-finish-reconcile");
     let client = Client::new(
@@ -712,6 +727,7 @@ async fn finish_timeout_without_content_identity_stays_unknown() {
         ClientOptions::new()
             .transport(Arc::new(LostComposeFinish {
                 sim: sim.clone(),
+                reported_sha1,
                 first: std::sync::atomic::AtomicBool::new(false),
             }))
             .api_base("http://b2sim.invalid")
@@ -726,14 +742,41 @@ async fn finish_timeout_without_content_identity_stays_unknown() {
         ),
         ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
     ];
-    let error = client
-        .files()
-        .compose(&bucket, "out", parts, ComposeOptions::default())
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
+    let result = client.files().compose(&bucket, "out", parts, options).await;
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    result
+}
+
+const COMPOSE_SHA1: &str = "a8dcca358ddb714ca2a65bcb7584c15e0cbb7e8f";
+fn compose_with_digest() -> ComposeOptions {
+    ComposeOptions::default()
+        .whole_file_sha1(b2_sdk::types::Sha1Digest::from_hex(COMPOSE_SHA1).unwrap())
+}
+
+#[tokio::test(start_paused = true)]
+async fn finish_timeout_reconciles_matching_compose_digest() {
+    let file = compose_after_lost_finish(Some(COMPOSE_SHA1), compose_with_digest())
+        .await
+        .unwrap();
+    assert_eq!(file.content_length, 5_000_001);
+}
+
+#[tokio::test(start_paused = true)]
+async fn finish_timeout_without_content_identity_stays_unknown() {
+    for (reported, options) in [
+        (
+            Some("0000000000000000000000000000000000000000"),
+            compose_with_digest(),
+        ),
+        (None, compose_with_digest()),
+        (Some(COMPOSE_SHA1), ComposeOptions::default()),
+    ] {
+        let error = compose_after_lost_finish(reported, options)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
+    }
 }
 
 #[test]
