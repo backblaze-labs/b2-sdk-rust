@@ -70,6 +70,7 @@ fn governance_bypass_has_no_client_level_switch() {
     trybuild::TestCases::new().compile_fail("tests/ui/client_level_bypass.rs");
 }
 
+#[cfg(feature = "unstable-data-plane")]
 #[test]
 fn upload_url_response_is_not_serializable() {
     trybuild::TestCases::new().compile_fail("tests/ui/upload_url_serialize.rs");

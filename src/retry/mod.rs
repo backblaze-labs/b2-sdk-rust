@@ -49,7 +49,7 @@ fn next_sleep(
     policy.jittered(policy.backoff(failed_try), jitter.next_unit())
 }
 
-/// Runs an API or download operation with transient-failure retries (R3, R5, R6, R8).
+/// Runs an API or transfer operation with transient-failure retries (R3, R5, R6, R8).
 ///
 /// `attempt(n)` runs the `n`-th try (1-based) and returns `Ok` on success or a classified `Err`. The
 /// loop stops at the first non-retryable error or when the try budget for `class` is spent.
@@ -88,6 +88,7 @@ where
 /// A 401 on the upload token, 408, any 5xx, a transport failure or timeout with unknown outcome, or a 400 whose
 /// message starts with `more than one upload using auth token` renews the URL. A 429 or a positive
 /// `Retry-After` is handled before this (sleep and reuse the same URL).
+#[cfg(feature = "unstable-data-plane")]
 fn renew_upload_url(err: &Error) -> bool {
     match err.kind() {
         ErrorKind::Transport | ErrorKind::Timeout => true,
@@ -110,6 +111,7 @@ fn renew_upload_url(err: &Error) -> bool {
 /// `b2_authorize_account`. `upload(&url, n)` performs the `n`-th upload try against the current URL.
 /// A 429 or positive `Retry-After` sleeps and reuses the same URL; a renew-worthy failure fetches a
 /// fresh URL after backoff; anything else returns.
+#[cfg(feature = "unstable-data-plane")]
 pub async fn run_upload<U, T, GF, UF, G, Up>(
     policy: &RetryPolicy,
     sleeper: &dyn Sleeper,
@@ -172,6 +174,7 @@ where
 /// use its start digest and length; a resumed upload needs service-verified
 /// content identity. HTTP 404 or an inconclusive lookup preserves the original
 /// timeout. Other lookup errors propagate.
+#[cfg(feature = "unstable-data-plane")]
 pub async fn run_finish<T, FF, GF, Fin, Get>(
     policy: &RetryPolicy,
     sleeper: &dyn Sleeper,
@@ -195,12 +198,14 @@ where
 }
 
 /// Whether a finish failure followed a request that may already have committed.
+#[cfg(feature = "unstable-data-plane")]
 pub(crate) enum FinishFailure {
     BeforeReconciliation(Error),
     LookupNotFound(Error),
     OutcomeUnknown(Error),
 }
 
+#[cfg(feature = "unstable-data-plane")]
 pub(crate) async fn run_finish_with_outcome<T, FF, GF, Fin, Get>(
     policy: &RetryPolicy,
     sleeper: &dyn Sleeper,

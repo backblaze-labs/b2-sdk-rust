@@ -70,6 +70,7 @@ impl TransportError {
             upload_unsupported: true,
         }
     }
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn is_upload_unsupported(&self) -> bool {
         self.upload_unsupported
     }

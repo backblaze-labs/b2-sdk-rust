@@ -19,6 +19,10 @@ Defines the public `Error` (a boxed inner, `ErrorKind`, classification accessors
 and the retry executor that wraps each operation: it classifies a failure, applies backoff with jitter
 and `Retry-After`, renews the upload URL on an upload failure, refuses to replay a non-replayable body or a
 non-idempotent call, and reconciles a timed-out `b2_finish_large_file` through `b2_get_file_info`.
+Upload URL renewal and multipart finish helpers and their upload-specific retry settings require
+`unstable-data-plane`. Generic retry, idempotency classification, and backoff are available by default.
+Construct `RetryPolicy` with `Default` and assign public fields so that the same code works whether a
+dependency enables Preview. Match `CallClass` with a wildcard for the same reason.
 
 ## What it does not do
 No re-login logic (a non-upload 401 hands off to the refresh gate in `foundation/transport-auth`); no

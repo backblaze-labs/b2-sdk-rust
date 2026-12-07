@@ -25,8 +25,10 @@ The [feature specs](docs/product-specs/) describe each capability and link to th
 This applies to the file APIs (including Object Lock on file versions), keys, native download
 URLs, file encryption, transfer progress, directory sync, notifications, and the typed bucket
 CORS, lifecycle, retention, and replication APIs. Client construction, authorization, session
-persistence, and basic bucket CRUD are available without the preview feature. The `simulator`
-feature exposes the offline test transport separately.
+persistence, and basic bucket CRUD are available without the preview feature.
+The file and upload wire modules and the upload and multipart finish retry helpers are also Preview.
+Generic retries and HTTP transport remain available by default. The `simulator` feature exposes
+the offline test transport separately and keeps its file wire representation internal.
 
 ## Design decisions (locked)
 

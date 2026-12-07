@@ -21,7 +21,7 @@ use super::{BoxFuture, HttpTransport, ResponseBody, TransportError};
 use crate::codec;
 use crate::types::bucket::{Bucket, ListBucketsResponse};
 use crate::types::error_body::ErrorBody;
-use crate::types::file::FileVersion;
+use crate::types::file_wire::FileVersion;
 use crate::types::{
     AccountId, B2TimestampMillis, BucketId, BucketType, ContentSha1, Encryption,
     EncryptionAlgorithm, FileAction, FileId, Sha1Digest,

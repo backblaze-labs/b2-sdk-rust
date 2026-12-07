@@ -10,7 +10,18 @@ mod ids;
 pub mod auth;
 pub mod bucket;
 pub mod error_body;
-pub mod file;
+// Keep the simulator's wire representation internal when Preview is disabled.
+#[cfg(any(test, feature = "simulator", feature = "unstable-data-plane"))]
+#[path = "file.rs"]
+pub(crate) mod file_wire;
+
+/// File responses for the Preview data-plane APIs.
+#[cfg(feature = "unstable-data-plane")]
+pub mod file {
+    pub use super::file_wire::{FileVersion, ListFileNamesResponse};
+}
+
+#[cfg(feature = "unstable-data-plane")]
 pub mod upload;
 
 pub use encryption::{DefaultServerSideEncryption, Encryption};

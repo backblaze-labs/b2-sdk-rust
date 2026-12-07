@@ -3,7 +3,9 @@ mod common;
 use b2_sdk::types::auth::AuthorizeAccountResponse;
 use b2_sdk::types::bucket::ListBucketsResponse;
 use b2_sdk::types::error_body::ErrorBody;
+#[cfg(feature = "unstable-data-plane")]
 use b2_sdk::types::file::{FileVersion, ListFileNamesResponse};
+#[cfg(feature = "unstable-data-plane")]
 use b2_sdk::types::upload::UploadUrlResponse;
 use b2_sdk::types::{BucketType, Capability, ContentSha1, Sha1Digest};
 use serde::Serialize;
@@ -18,6 +20,7 @@ fn roundtrip(name: &str, v: &Value) -> Value {
     }
     match name {
         n if n.starts_with("authorize_account") => go::<AuthorizeAccountResponse>(v),
+        #[cfg(feature = "unstable-data-plane")]
         "upload_url" => {
             // This response contains a credential and intentionally cannot be serialized.
             // Reconstruct only the synthetic fixture after checking the decoded fields.
@@ -28,12 +31,21 @@ fn roundtrip(name: &str, v: &Value) -> Value {
                 "authorizationToken": response.authorization_token.expose(),
             })
         }
+        #[cfg(feature = "unstable-data-plane")]
         "upload_file" => go::<FileVersion>(v),
+        #[cfg(feature = "unstable-data-plane")]
         "list_file_names" => go::<ListFileNamesResponse>(v),
         "list_buckets" => go::<ListBucketsResponse>(v),
         "error" => go::<ErrorBody>(v),
         n => panic!("unmapped fixture {n}"),
     }
+}
+
+fn enabled_wire_fixtures() -> impl Iterator<Item = &'static str> {
+    common::FIXTURES.iter().copied().filter(|name| {
+        cfg!(feature = "unstable-data-plane")
+            || !matches!(*name, "upload_url" | "upload_file" | "list_file_names")
+    })
 }
 
 /// Adds an unknown field to every JSON object except free-form string maps.
@@ -54,7 +66,7 @@ fn inject(v: &mut Value) {
 
 #[test]
 fn r7_fixtures_round_trip() {
-    for name in common::FIXTURES {
+    for name in enabled_wire_fixtures() {
         let orig = common::json(name);
         assert_eq!(roundtrip(name, &orig), orig, "{name}");
     }
@@ -76,7 +88,7 @@ fn r7_fixtures_contain_no_credentials() {
 
 #[test]
 fn r3_unknown_fields_are_ignored() {
-    for name in common::FIXTURES {
+    for name in enabled_wire_fixtures() {
         let orig = common::json(name);
         let mut injected = orig.clone();
         inject(&mut injected);
@@ -234,10 +246,12 @@ fn r2_sha1_rejects_bad_input() {
 
 #[test]
 fn r2_none_is_distinct_from_a_digest() {
-    let list: ListFileNamesResponse =
-        serde_json::from_value(common::json("list_file_names")).unwrap();
-    assert!(matches!(list.files[0].content_sha1, ContentSha1::Digest(_)));
-    assert_eq!(list.files[1].content_sha1, ContentSha1::None);
+    let list = common::json("list_file_names");
+    let sha1 = |index: usize| {
+        ContentSha1::parse(list["files"][index]["contentSha1"].as_str().unwrap()).unwrap()
+    };
+    assert!(matches!(sha1(0), ContentSha1::Digest(_)));
+    assert_eq!(sha1(1), ContentSha1::None);
     assert_eq!(
         ContentSha1::parse("hex_digits_at_end").unwrap(),
         ContentSha1::HexDigitsAtEnd

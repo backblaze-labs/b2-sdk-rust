@@ -53,6 +53,7 @@ pub enum ErrorKind {
     /// A caller-supplied stream could not be read. Never retried (R8).
     StreamIo,
     /// A non-replayable upload failed and its source cannot be retried.
+    #[cfg(feature = "unstable-data-plane")]
     NonReplayableUpload,
     /// The requested operation is unsupported on this platform.
     Unsupported,
@@ -71,6 +72,7 @@ struct ErrorImpl {
     message: String,
     request_id: Option<String>,
     retry_after_secs: Option<u64>,
+    #[cfg(feature = "unstable-data-plane")]
     delete_lock_refusal: bool,
     #[cfg(feature = "unstable-data-plane")]
     orphaned_file_id: Option<crate::types::FileId>,
@@ -93,6 +95,7 @@ impl Error {
             message: message.into(),
             request_id: None,
             retry_after_secs: None,
+            #[cfg(feature = "unstable-data-plane")]
             delete_lock_refusal: false,
             #[cfg(feature = "unstable-data-plane")]
             orphaned_file_id: None,
@@ -241,6 +244,7 @@ impl Error {
             message,
             request_id,
             retry_after_secs,
+            #[cfg(feature = "unstable-data-plane")]
             delete_lock_refusal: false,
             #[cfg(feature = "unstable-data-plane")]
             orphaned_file_id: None,
@@ -576,6 +580,8 @@ impl Error {
         match self.0.kind {
             ErrorKind::Transport | ErrorKind::Timeout => true,
             ErrorKind::Api => matches!(self.0.status, Some(408 | 429 | 500 | 502 | 503 | 504)),
+            #[cfg(feature = "unstable-data-plane")]
+            ErrorKind::NonReplayableUpload => false,
             ErrorKind::ChecksumMismatch
             | ErrorKind::InvalidUrlHost
             | ErrorKind::InvalidConfig
@@ -585,7 +591,6 @@ impl Error {
             | ErrorKind::ObjectLockUnreadable
             | ErrorKind::Serialization
             | ErrorKind::StreamIo
-            | ErrorKind::NonReplayableUpload
             | ErrorKind::Unsupported
             | ErrorKind::Cancelled
             | ErrorKind::PartialFailure => false,
@@ -617,6 +622,7 @@ impl Error {
 
     /// Whether deletion returned HTTP 401 `access_denied`. This can mean retention or a missing
     /// capability; the service's status, code, and message remain available for diagnosis.
+    #[cfg(feature = "unstable-data-plane")]
     pub fn is_lock_refusal(&self) -> bool {
         self.0.delete_lock_refusal
     }
@@ -630,6 +636,7 @@ impl Error {
     }
 
     /// The human-readable message (secret-free by construction).
+    #[cfg(any(test, feature = "unstable-data-plane"))]
     pub(crate) fn message(&self) -> &str {
         &self.0.message
     }
@@ -680,6 +687,7 @@ impl fmt::Display for Error {
             ErrorKind::SessionStore => write!(f, "session store error: {}", self.0.message),
             ErrorKind::Serialization => write!(f, "serialization error: {}", self.0.message),
             ErrorKind::StreamIo => write!(f, "stream I/O error: {}", self.0.message),
+            #[cfg(feature = "unstable-data-plane")]
             ErrorKind::NonReplayableUpload => {
                 write!(f, "non-replayable upload error: {}", self.0.message)
             }

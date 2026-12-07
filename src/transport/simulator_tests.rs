@@ -1,6 +1,7 @@
 use super::*;
 use crate::types::auth::AuthorizeAccountResponse;
-use crate::types::file::ListFileNamesResponse;
+use crate::types::file_wire::ListFileNamesResponse;
+#[cfg(feature = "unstable-data-plane")]
 use crate::types::upload::UploadUrlResponse;
 
 async fn raw(
@@ -635,8 +636,11 @@ async fn every_fixture_response_parses_with_core_types() {
     let bucket = sim.seed("bk");
     let l = api(&sim, "b2_list_buckets", json!({})).await;
     serde_json::from_slice::<ListBucketsResponse>(l.body()).unwrap();
-    let u = api(&sim, "b2_get_upload_url", json!({"bucketId": bucket})).await;
-    serde_json::from_slice::<UploadUrlResponse>(u.body()).unwrap();
+    #[cfg(feature = "unstable-data-plane")]
+    {
+        let u = api(&sim, "b2_get_upload_url", json!({"bucketId": bucket})).await;
+        serde_json::from_slice::<UploadUrlResponse>(u.body()).unwrap();
+    }
     let f = upload(&sim, &bucket, "f", b"x").await;
     serde_json::from_slice::<FileVersion>(f.body()).unwrap();
     let n = api(&sim, "b2_list_file_names", json!({"bucketId": bucket})).await;
