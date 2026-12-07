@@ -330,7 +330,8 @@ impl ReqwestTransport {
 
     async fn send(&self, request: Request<Bytes>) -> Result<Response<Bytes>, TransportError> {
         let url = request.uri().to_string();
-        host::validate(&url, self.policy).map_err(|e| TransportError::new(e.to_string()))?;
+        host::validate(&url, self.policy)
+            .map_err(|e| TransportError::with_sanitized_diagnostic(e.to_string(), false))?;
         if request.uri().path().contains("/file/") {
             let (parts, mut body) = self.send_raw_path(request).await?.into_parts();
             let mut bytes = bytes::BytesMut::new();
@@ -353,20 +354,16 @@ impl ReqwestTransport {
             .map_err(|e| {
                 let connection_failure = e.is_connect();
                 let details = format!("sending request: {:?}", redact_error_url(e));
-                if connection_failure {
-                    TransportError::new(details)
-                } else {
-                    TransportError::outcome_unknown(details)
-                }
+                TransportError::with_sanitized_diagnostic(details, !connection_failure)
             })?;
 
         let status = resp.status();
         let headers = resp.headers().clone();
         let body = resp.bytes().await.map_err(|e| {
-            TransportError::outcome_unknown(format!(
-                "reading response body: {:?}",
-                redact_error_url(e)
-            ))
+            TransportError::with_sanitized_diagnostic(
+                format!("reading response body: {:?}", redact_error_url(e)),
+                true,
+            )
         })?;
 
         let mut out = Response::new(body);

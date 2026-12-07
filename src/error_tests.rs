@@ -7,7 +7,6 @@
 use super::{Error, ErrorKind};
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Response, StatusCode};
-use std::collections::HashSet;
 use std::time::Duration;
 
 /// Builds a response with `status`, a raw `body` and the given headers.
@@ -67,11 +66,12 @@ fn r2_missing_code_is_none_not_default() {
 }
 
 #[test]
-fn r2_non_json_body_becomes_the_message() {
-    let e = Error::from_api_response(&resp(502, "upstream gateway timeout", &[]));
+fn r2_non_json_body_is_omitted() {
+    let e = Error::from_api_response(&resp(502, CANARY, &[]));
     assert_eq!(e.status(), Some(502));
     assert_eq!(e.b2_code(), None);
-    assert_eq!(e.message(), "upstream gateway timeout");
+    assert_redacted(&e, CANARY);
+    assert_eq!(e.message(), "B2 returned HTTP 502");
 }
 
 #[test]
@@ -109,35 +109,416 @@ fn r4_source_chain_preserves_root_cause() {
     assert_eq!(io.kind(), std::io::ErrorKind::BrokenPipe);
 }
 
+const CANARY: &str = "TOKENMARKER_do_not_leak";
+
+fn assert_redacted(error: &Error, secret: &str) {
+    assert!(
+        !error.to_string().contains(secret),
+        "Display retained a canary"
+    );
+    assert!(
+        !format!("{error:?}").contains(secret),
+        "Debug retained a canary"
+    );
+}
+
 #[test]
-fn r4_from_transport_error_keeps_source_without_reqwest_in_api() {
-    // The public surface exposes only crate::Error; the cause chain is still walkable.
-    let te = crate::transport::TransportError::new("connection reset");
-    let e: Error = te.into();
-    assert_eq!(e.kind(), ErrorKind::Transport);
-    assert!(std::error::Error::source(&e).is_some());
+fn api_ingress_redacts_credentials_from_structured_errors() {
+    let body = serde_json::json!({
+        "code": CANARY,
+        "message": format!("denied: {CANARY}"),
+        "details": [{"customer_key_md5": CANARY}],
+    });
+    let error = Error::from_api_response(&resp(
+        403,
+        &body.to_string(),
+        &[("x-bz-request-id", CANARY)],
+    ));
+    assert_redacted(&error, CANARY);
+    assert_eq!(error.status(), Some(403));
+    assert_eq!(error.b2_code(), None);
+    assert_eq!(error.request_id(), None);
+}
+
+#[test]
+fn api_ingress_redacts_header_values_and_named_credentials() {
+    for (message, headers) in [
+        (
+            format!("rejected {CANARY}"),
+            vec![("authorization", "Bearer TOKENMARKER_do_not_leak")],
+        ),
+        (format!("rejected applicationKey={CANARY}"), vec![]),
+        (
+            format!("rejected applicationKey=[REDACTED]{CANARY}"),
+            vec![],
+        ),
+        (
+            format!("rejected \"X-Bz-Server-Side-Encryption-Customer-Key\": \"{CANARY}\""),
+            vec![],
+        ),
+        (
+            format!("rejected \"authorizationToken\":\"{CANARY}\""),
+            vec![],
+        ),
+    ] {
+        let body = serde_json::json!({"code": "access_denied", "message": message});
+        let error = Error::from_api_response(&resp(403, &body.to_string(), &headers));
+        assert_redacted(&error, CANARY);
+        assert_eq!(error.b2_code(), Some("access_denied"));
+    }
+}
+
+#[test]
+fn api_ingress_preserves_safe_structured_diagnostics_on_one_line() {
+    let error = Error::from_api_response(&resp(
+        400,
+        r#"{"code":"bad_request","message":"bad request\r\ntry again"}"#,
+        &[("x-bz-request-id", "request-123"), ("retry-after", "3")],
+    ));
+    assert_eq!(error.status(), Some(400));
+    assert_eq!(error.b2_code(), Some("bad_request"));
+    assert_eq!(error.request_id(), Some("request-123"));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(3)));
+    assert_eq!(error.message(), "bad requesttry again");
+}
+
+#[tokio::test]
+async fn custom_transport_does_not_expose_opaque_auth_diagnostics() {
+    use crate::transport::{BoxFuture, HttpTransport, TransportError};
+
+    #[derive(Debug)]
+    struct CustomTransport(TransportError);
+
+    impl HttpTransport for CustomTransport {
+        fn execute(
+            &self,
+            _: http::Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async { Err(self.0.clone()) })
+        }
+    }
+
+    for diagnostic in [
+        CANARY.to_owned(),
+        format!("Bearer {CANARY}"),
+        format!("Basic {CANARY}"),
+    ] {
+        for (error, kind) in [
+            (TransportError::new(&diagnostic), ErrorKind::Transport),
+            (
+                TransportError::outcome_unknown(&diagnostic),
+                ErrorKind::Timeout,
+            ),
+        ] {
+            let error = crate::Client::new(
+                "test-id",
+                "test-key",
+                crate::ClientOptions::new().transport(std::sync::Arc::new(CustomTransport(error))),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_redacted(&error, CANARY);
+            assert!(std::error::Error::source(&error).is_none());
+        }
+    }
+}
+
+#[cfg(feature = "reqwest-backend")]
+#[tokio::test]
+async fn built_in_transport_keeps_its_redacted_host_diagnostic() {
+    use crate::transport::{HttpTransport, ReqwestTransport, TransportError, host::HostPolicy};
+
+    let transport = ReqwestTransport::new(HostPolicy::Strict).unwrap();
+    let request = http::Request::get(format!("https://example.invalid/path?token={CANARY}"))
+        .body(Bytes::new())
+        .unwrap();
+    let error = Error::from(transport.execute(request).await.unwrap_err());
+    assert_eq!(error.kind(), ErrorKind::Transport);
+    assert!(error.message().contains("example.invalid/path"));
+    assert_redacted(&error, CANARY);
+    let source = std::error::Error::source(&error)
+        .unwrap()
+        .downcast_ref::<TransportError>()
+        .unwrap();
+    assert!(source.to_string().contains("example.invalid/path"));
+    assert!(!format!("{source:?} {source}").contains(CANARY));
+}
+
+#[derive(Debug)]
+struct CallerIoCause(&'static str);
+
+impl std::fmt::Display for CallerIoCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for CallerIoCause {}
+
+#[test]
+fn upload_stream_keeps_caller_io_source_without_printing_it() {
+    let error = Error::stream_io("reading upload body failed")
+        .with_source(Box::new(std::io::Error::other(CallerIoCause(CANARY))));
+    assert_caller_io_source(std::error::Error::source(&error).unwrap());
+    assert_redacted(&error, CANARY);
+}
+
+fn assert_caller_io_source(source: &(dyn std::error::Error + 'static)) {
+    let cause = source
+        .downcast_ref::<std::io::Error>()
+        .unwrap()
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<CallerIoCause>())
+        .expect("the original typed caller error must be retained");
+    assert_eq!(cause.0, CANARY);
+}
+
+#[tokio::test]
+async fn session_store_keeps_caller_io_source_without_printing_it() {
+    use crate::auth::{SessionStore, SessionStoreError, StoredSession};
+    use crate::transport::{BoxFuture, HttpTransport, TransportError};
+
+    #[derive(Debug)]
+    struct FailingStore;
+    impl SessionStore for FailingStore {
+        fn load(&self, _: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+            Err(std::io::Error::other(CallerIoCause(CANARY)).into())
+        }
+        fn save(&self, _: &StoredSession) -> Result<(), SessionStoreError> {
+            unreachable!("loading the session failed")
+        }
+        fn clear(&self, _: &str) -> Result<(), SessionStoreError> {
+            unreachable!("loading the session failed")
+        }
+    }
+
+    #[derive(Debug)]
+    struct NoRequest;
+    impl HttpTransport for NoRequest {
+        fn execute(
+            &self,
+            _: http::Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            unreachable!("loading the session failed")
+        }
+    }
+    let error = crate::Client::new(
+        "test-id",
+        "test-key",
+        crate::ClientOptions::new()
+            .transport(std::sync::Arc::new(NoRequest))
+            .session_store(std::sync::Arc::new(FailingStore)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::SessionStore);
+    let store = std::error::Error::source(&error)
+        .unwrap()
+        .downcast_ref::<SessionStoreError>()
+        .unwrap();
+    assert_caller_io_source(std::error::Error::source(store).unwrap());
+    assert_redacted(&error, CANARY);
+}
+
+#[test]
+fn safe_session_detail_and_core_error_sources_are_retained() {
+    use crate::auth::SessionStoreError;
+    use crate::types::CoreError;
+
+    let store =
+        Error::new(ErrorKind::SessionStore, "session persistence failed").with_source(Box::new(
+            SessionStoreError::Invalid("unsupported cache version".into()),
+        ));
+    assert!(matches!(
+        std::error::Error::source(&store).unwrap().downcast_ref::<SessionStoreError>(),
+        Some(SessionStoreError::Invalid(detail)) if detail == "unsupported cache version"
+    ));
+
+    let message = format!("customerKey={CANARY}");
+    let core = Error::from(CoreError::Serialization(message.clone()));
+    assert!(matches!(
+        std::error::Error::source(&core).unwrap().downcast_ref::<CoreError>(),
+        Some(CoreError::Serialization(detail)) if detail == &message
+    ));
+    assert_redacted(&core, CANARY);
 }
 
 #[test]
 fn r4_secret_canary_over_every_error_kind() {
-    const KEY: &str = "KEYMARKER_do_not_leak";
-    const TOKEN: &str = "TOKENMARKER_do_not_leak";
-    // One error per kind, built the way the SDK builds them (messages never carry a secret).
-    let errs = [
-        Error::api_status(503, "service busy"),
-        Error::transport("connection reset"),
-        Error::timeout("read timed out"),
-        Error::checksum_mismatch("sha1 differs"),
-        Error::invalid_url_host("not a backblazeb2.com host"),
-        Error::invalid_config("bad user-agent suffix"),
-        Error::serialization("unexpected shape"),
-        Error::stream_io("source read failed"),
-    ];
-    let kinds: HashSet<ErrorKind> = errs.iter().map(Error::kind).collect();
-    assert_eq!(kinds.len(), 8, "the canary must cover every ErrorKind");
-    for e in &errs {
-        let rendered = format!("{e} {e:?}");
-        assert!(!rendered.contains(KEY), "key leaked: {rendered}");
-        assert!(!rendered.contains(TOKEN), "token leaked: {rendered}");
+    use crate::transport::TransportError;
+
+    fn next(kind: ErrorKind) -> Option<ErrorKind> {
+        match kind {
+            ErrorKind::Api => Some(ErrorKind::Transport),
+            ErrorKind::Transport => Some(ErrorKind::Timeout),
+            ErrorKind::Timeout => Some(ErrorKind::ChecksumMismatch),
+            ErrorKind::ChecksumMismatch => Some(ErrorKind::InvalidUrlHost),
+            ErrorKind::InvalidUrlHost => Some(ErrorKind::InvalidConfig),
+            ErrorKind::InvalidConfig => Some(ErrorKind::SessionStore),
+            ErrorKind::SessionStore => Some(ErrorKind::ReplicationUnreadable),
+            ErrorKind::ReplicationUnreadable => Some(ErrorKind::ReplicationPartial),
+            ErrorKind::ReplicationPartial => Some(ErrorKind::ObjectLockUnreadable),
+            ErrorKind::ObjectLockUnreadable => Some(ErrorKind::Serialization),
+            ErrorKind::Serialization => Some(ErrorKind::StreamIo),
+            ErrorKind::StreamIo => Some(ErrorKind::NonReplayableUpload),
+            ErrorKind::NonReplayableUpload => Some(ErrorKind::Unsupported),
+            ErrorKind::Unsupported => Some(ErrorKind::Cancelled),
+            ErrorKind::Cancelled => Some(ErrorKind::PartialFailure),
+            ErrorKind::PartialFailure => None,
+        }
+    }
+
+    let diagnostic = || format!("authorizationToken={CANARY}\r\n");
+    let upstream = || Error::from_api_response(&resp(502, CANARY, &[]));
+    let ingress_error = |kind| match kind {
+        ErrorKind::Api => Some(upstream()),
+        ErrorKind::Transport => Some(TransportError::new(CANARY).into()),
+        ErrorKind::Timeout => Some(TransportError::outcome_unknown(CANARY).into()),
+        #[cfg(feature = "unstable-data-plane")]
+        ErrorKind::ChecksumMismatch => Some(Error::from_upload_response(
+            &resp(
+                400,
+                r#"{"code":"bad_request","message":"SHA-1 did not match"}"#,
+                &[("x-bz-request-id", CANARY)],
+            ),
+            &[CANARY],
+            None,
+            true,
+        )),
+        #[cfg(not(feature = "unstable-data-plane"))]
+        ErrorKind::ChecksumMismatch => None, // No upload response path in this build.
+        ErrorKind::InvalidUrlHost => Some(Error::invalid_url_host(diagnostic())),
+        ErrorKind::InvalidConfig => {
+            Some(crate::types::CoreError::InvalidConfig(diagnostic()).into())
+        }
+        ErrorKind::SessionStore => Some(
+            Error::new(ErrorKind::SessionStore, "session persistence failed").with_source(
+                Box::new(crate::auth::SessionStoreError::Invalid(CANARY.into())),
+            ),
+        ),
+        ErrorKind::ReplicationUnreadable => Some(
+            Error::new(
+                ErrorKind::ReplicationUnreadable,
+                "cannot safely read existing bucket replication settings",
+            )
+            .with_source(Box::new(upstream())),
+        ),
+        ErrorKind::ReplicationPartial => Some(
+            Error::new(
+                ErrorKind::ReplicationPartial,
+                "replication configuration update partially applied",
+            )
+            .with_source(Box::new(upstream())),
+        ),
+        ErrorKind::ObjectLockUnreadable => Some(
+            Error::new(
+                ErrorKind::ObjectLockUnreadable,
+                "cannot safely read bucket Object Lock settings",
+            )
+            .with_source(Box::new(upstream())),
+        ),
+        ErrorKind::Serialization => Some(Error::serialization(format!(
+            "parsing response: {}",
+            diagnostic()
+        ))),
+        ErrorKind::StreamIo => Some(
+            Error::stream_io("reading upload body failed")
+                .with_source(Box::new(std::io::Error::other(CallerIoCause(CANARY)))),
+        ),
+        #[cfg(feature = "unstable-data-plane")]
+        ErrorKind::NonReplayableUpload => Some(Error::non_replayable_upload(upstream())),
+        #[cfg(not(feature = "unstable-data-plane"))]
+        ErrorKind::NonReplayableUpload => None, // No upload wrapper in this build.
+        ErrorKind::Unsupported => Some(Error::new(ErrorKind::Unsupported, diagnostic())),
+        #[cfg(feature = "unstable-data-plane")]
+        ErrorKind::Cancelled => Some(
+            Error::new(ErrorKind::Cancelled, "sync cancelled")
+                .with_orphaned_upload(&crate::types::FileId::new(diagnostic()).unwrap()),
+        ),
+        #[cfg(not(feature = "unstable-data-plane"))]
+        ErrorKind::Cancelled => None, // No upload cancellation path in this build.
+        ErrorKind::PartialFailure => Some(Error::new(ErrorKind::PartialFailure, diagnostic())),
+    };
+    let mut kind = Some(ErrorKind::Api);
+    while let Some(current) = kind {
+        if let Some(error) = ingress_error(current) {
+            assert_eq!(error.kind(), current);
+            assert_redacted(&error, CANARY);
+        }
+        kind = next(current);
+    }
+}
+
+#[tokio::test]
+async fn malformed_authorize_response_omits_the_rejected_value() {
+    use crate::transport::{BoxFuture, HttpTransport, TransportError};
+
+    #[derive(Debug)]
+    struct MalformedAuthorize;
+    impl HttpTransport for MalformedAuthorize {
+        fn execute(
+            &self,
+            request: http::Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            assert!(request.uri().path().ends_with("b2_authorize_account"));
+            let mut body: serde_json::Value = serde_json::from_str(include_str!(
+                "../tests/fixtures/v4/authorize_account_master.json"
+            ))
+            .unwrap();
+            body["apiInfo"]["storageApi"]["recommendedPartSize"] = serde_json::json!(CANARY);
+            Box::pin(async move { Ok(Response::new(Bytes::from(body.to_string()))) })
+        }
+    }
+
+    let error = crate::Client::new(
+        "test-id",
+        "test-key",
+        crate::ClientOptions::new().transport(std::sync::Arc::new(MalformedAuthorize)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Serialization);
+    assert!(error.message().contains("parsing authorize response"));
+    assert_redacted(&error, CANARY);
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn range_error_sanitizes_sdk_text_without_printing_the_typed_source() {
+    let error = crate::files::download::range_error(5, &format!("customerKey={CANARY}"));
+    assert_redacted(&error, CANARY);
+    let source = std::error::Error::source(&error).unwrap();
+    assert!(
+        source
+            .downcast_ref::<crate::files::download::InvalidRangeResponse>()
+            .is_some()
+    );
+    assert!(source.to_string().contains(CANARY));
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn upload_and_download_ingress_redact_request_credentials() {
+    let body = serde_json::json!({"code": CANARY, "message": CANARY});
+    let response = resp(403, &body.to_string(), &[("x-bz-request-id", CANARY)]);
+    let upload = Error::from_upload_response(&response, &[CANARY], None, true);
+    let download = Error::from_download_response(
+        &response,
+        &format!("/download?fileId={CANARY}"),
+        None,
+        false,
+    );
+    let copy = Error::from_api_response(&response).redact_sse_response(
+        resp(
+            200,
+            "",
+            &[("x-bz-server-side-encryption-customer-key", CANARY)],
+        )
+        .headers(),
+    );
+    for error in [upload, download, copy] {
+        assert_redacted(&error, CANARY);
+        assert_eq!(error.status(), Some(403));
     }
 }

@@ -1,0 +1,4 @@
+kind: Changed
+body: >-
+  Error conversions sanitize SDK diagnostic text while preserving caller-provided typed source
+  chains. Custom transport failures expose a fixed diagnostic and their outcome classification.

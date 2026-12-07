@@ -62,8 +62,11 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
   the `Retry-After` and `X-Bz-Request-Id` headers. `Retry-After` is parsed as integer seconds (blazer,
   `parseRetryAfterSeconds`: non-integer ignored, value <= 0 treated as absent); HTTP-date support is a
   recommendation (blazer ignores a date and falls back to backoff). `X-Bz-Request-Id` is a recommendation
-  (request-ID extraction remains unverified live). A non-JSON body becomes the message text, as in blazer `mkErr`. A missing field MUST yield `None`, not a default. — Verify: a table test over
-  synthetic payloads (full, missing code, non-JSON body, HTTP-date `Retry-After`) asserting each accessor.
+  (request-ID extraction remains unverified live). The SDK MUST omit unstructured response bodies.
+  It retains safe structured diagnostics after stripping CR/LF and redacting recognized credentials.
+  A missing field MUST yield `None`, not a default. — Verify: tests over synthetic payloads
+  (full response, missing code, omitted non-JSON body, HTTP-date `Retry-After`) asserting each
+  accessor, plus `api_ingress_preserves_safe_structured_diagnostics_on_one_line`.
 - **R3.** `is_retryable()` MUST be true for 408, 429, 500, 502, 503, 504 and transient network failures
   (DNS, connect, reset, timeout), and false for 400, 403, `cap_exceeded`, `unauthorized`,
   `ChecksumMismatch` and `InvalidUrlHost`. The retry set matches blazer `Action` (`base/base.go`: 408, 429,
@@ -71,10 +74,16 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
   `expired_auth_token`/`bad_auth_token` are not retried by this executor (they trigger the single re-auth
   in `foundation/transport-auth`). — Verify: a table test
   mapping every row of the B2 error-code table to its expected `is_retryable()` and re-auth outcome.
-- **R4.** `Error::source()` MUST preserve the underlying cause chain (I/O, TLS, serde) without exposing
-  `reqwest::Error` in the public API, and no error string MAY contain credential or token material. —
-  Verify: a test walks `source()` on a wrapped I/O error and asserts the root cause type; the shared
-  secret-canary test from `foundation/transport-auth` R5 runs over every `ErrorKind`.
+- **R4.** `Error::source()` MUST preserve caller-provided typed causes unchanged for inspection and
+  downcasting. SDK Display and Debug MUST omit their text. Custom transport failures MUST retain
+  their classification and use a fixed SDK diagnostic without exposing the raw transport text or
+  attaching the raw transport error as a source. The built-in transport MAY retain diagnostics it
+  has already redacted, without exposing `reqwest::Error` in the public API. — Verify:
+  `upload_stream_keeps_caller_io_source_without_printing_it`,
+  `session_store_keeps_caller_io_source_without_printing_it`,
+  `custom_transport_does_not_expose_opaque_auth_diagnostics`,
+  `built_in_transport_keeps_its_redacted_host_diagnostic`, and the exhaustive canary test for SDK
+  Display and Debug.
 - **R5.** The executor MUST retry up to 5 tries for API calls and 20 for uploads and downloads, with
   exponential backoff starting at 1s, doubling each try, capped at 64s, with +/-10% multiplicative jitter
   (the final sleep never exceeds 64s). The jitter width is a recommendation: blazer uses +/-1%

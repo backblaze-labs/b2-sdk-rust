@@ -7,16 +7,18 @@
 //! exposes `reqwest::Error` in the public API (R4).
 //!
 //! This folds in the minimal error the transport-auth foundation shipped: construction lives in
-//! `pub(crate)` helpers used by `client`, `auth`, `transport` and the retry executor. Every message
-//! is secret-free by construction — an application key or authorization token is never placed into
-//! an error (R4, secret canary).
+//! `pub(crate)` helpers used by `client`, `auth`, `transport` and the retry executor. Response
+//! errors omit unstructured bodies and sanitize recognized credentials before storing diagnostics.
 
 use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::Response;
+use serde::Deserialize;
+use serde_json::Value;
 use std::error::Error as StdError;
 use std::fmt;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 /// A boxed, sendable underlying cause (I/O, TLS, serde) kept off the public API.
 pub type BoxError = Box<dyn StdError + Send + Sync + 'static>;
@@ -81,16 +83,22 @@ struct ErrorImpl {
 ///
 /// The inner data is boxed so the type is a single pointer wide (R1). Use [`Error::kind`] and the
 /// classification accessors rather than matching the internal shape.
+/// Caller-provided causes are available through [`StdError::source`]. The SDK does not include
+/// their text in its own Display or Debug output.
 pub struct Error(Box<ErrorImpl>);
 
 impl Error {
     /// Builds an error of `kind` carrying `message`, with everything else absent.
     pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self::from_safe_message(kind, sanitize_diagnostic(message.into()))
+    }
+
+    fn from_safe_message(kind: ErrorKind, message: String) -> Self {
         Error(Box::new(ErrorImpl {
             kind,
             status: None,
             code: None,
-            message: message.into(),
+            message,
             request_id: None,
             retry_after_secs: None,
             delete_lock_refusal: false,
@@ -111,6 +119,7 @@ impl Error {
     }
 
     /// A pre-transmission HTTP failure (connect, DNS, TLS, reset).
+    #[cfg(any(test, feature = "unstable-data-plane"))]
     pub(crate) fn transport(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Transport, message)
     }
@@ -134,6 +143,17 @@ impl Error {
 
     /// A response body could not be parsed.
     pub(crate) fn serialization(message: impl Into<String>) -> Self {
+        let message = Zeroizing::new(message.into());
+        // Serde can quote an upstream value in a type or value error. Keep the
+        // parsing context and omit the diagnostic suffix containing that value.
+        let message = ["invalid type: string ", "invalid value: string "]
+            .into_iter()
+            .filter_map(|marker| message.find(marker).map(|start| start + marker.len()))
+            .min()
+            .map_or_else(
+                || message.to_string(),
+                |end| format!("{}[REDACTED]", &message[..end]),
+            );
         Self::new(ErrorKind::Serialization, message)
     }
 
@@ -208,31 +228,48 @@ impl Error {
     #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn with_unfinished_upload(mut self, id: &crate::types::FileId) -> Self {
         self.0.orphaned_file_id = Some(id.clone());
+        let diagnostic_id = sanitize_diagnostic(id.as_str().to_owned());
         self.0
             .message
-            .push_str(&format!("; unfinished file ID: {}", id.as_str()));
+            .push_str(&format!("; unfinished file ID: {diagnostic_id}"));
         self
     }
 
-    /// Builds an API error from a non-success response: status from the HTTP line, `code`/`message`
-    /// from the B2 error JSON (a non-JSON body becomes the message), and the `Retry-After` and
-    /// `X-Bz-Request-Id` headers (R2).
+    /// Builds an API error from the HTTP status, sanitized B2 JSON diagnostics, and retry metadata.
+    /// The raw response body is never stored.
     pub(crate) fn from_api_response(response: &Response<Bytes>) -> Self {
         let status = response.status().as_u16();
-        let body = response.body();
-        let (code, message) = match serde_json::from_slice::<ErrorBody>(body) {
-            Ok(parsed) => {
-                let message = parsed
-                    .message
-                    .or_else(|| parsed.code.clone())
-                    .unwrap_or_else(|| format!("B2 returned HTTP {status}"));
-                (parsed.code, message)
+        let body = serde_json::from_slice::<Value>(response.body()).ok();
+        let mut credentials = Vec::new();
+        if let Some(body) = &body {
+            collect_credentials(body, false, &mut credentials);
+        }
+        for (name, value) in response.headers() {
+            if (value.is_sensitive() || credential_field(name.as_str()))
+                && let Ok(value) = value.to_str()
+            {
+                add_credential(value, &mut credentials);
+                if let Some((scheme, value)) = value.split_once(' ')
+                    && (scheme.eq_ignore_ascii_case("bearer")
+                        || scheme.eq_ignore_ascii_case("basic"))
+                {
+                    add_credential(value, &mut credentials);
+                }
             }
-            // A non-JSON body becomes the message text, as in blazer `mkErr`.
-            Err(_) if body.is_empty() => (None, format!("B2 returned HTTP {status}")),
-            Err(_) => (None, String::from_utf8_lossy(body).into_owned()),
-        };
-        let request_id = header_str(response, "x-bz-request-id").map(str::to_owned);
+        }
+        let sanitize = |text: &str| sanitize_response_text(text, &credentials);
+        let parsed = body
+            .as_ref()
+            .and_then(|body| ErrorBody::deserialize(body).ok());
+        let code = parsed
+            .as_ref()
+            .and_then(|body| body.code.as_deref())
+            .and_then(sanitize);
+        let message = parsed
+            .and_then(|body| body.message)
+            .map_or_else(|| code.clone(), |message| sanitize(&message))
+            .unwrap_or_else(|| format!("B2 returned HTTP {status}"));
+        let request_id = header_str(response, "x-bz-request-id").and_then(sanitize);
         let retry_after_secs = header_str(response, "retry-after").and_then(parse_retry_after_secs);
         Error(Box::new(ErrorImpl {
             kind: ErrorKind::Api,
@@ -302,7 +339,6 @@ impl Error {
             || "upload request failed".to_owned(),
             |status| format!("B2 returned HTTP {status}"),
         );
-        self.0.source = None;
         self.redact_upload_fields(secrets, headers)
     }
 
@@ -362,7 +398,6 @@ impl Error {
         self.0.message = "notification request failed".to_owned();
         self.0.code = None;
         self.0.request_id = None;
-        self.0.source = None;
         self
     }
 
@@ -403,22 +438,6 @@ impl Error {
         if contains_secret(&error.0.message) {
             error.0.message = "copy operation failed".to_owned();
         }
-        let mut source: Option<&(dyn StdError + 'static)> = error
-            .0
-            .source
-            .as_deref()
-            .map(|value| value as &(dyn StdError + 'static));
-        let mut unsafe_source = false;
-        while let Some(current) = source {
-            if contains_secret(&current.to_string()) || contains_secret(&format!("{current:?}")) {
-                unsafe_source = true;
-                break;
-            }
-            source = current.source();
-        }
-        if unsafe_source {
-            error.0.source = None;
-        }
         if error.0.code.as_deref().is_some_and(contains_secret) {
             error.0.code = None;
         }
@@ -434,7 +453,6 @@ impl Error {
         self.0.message = "upload transport failed".to_owned();
         self.0.code = None;
         self.0.request_id = None;
-        self.0.source = None;
         self
     }
 
@@ -635,6 +653,99 @@ impl Error {
     }
 }
 
+/// Matches credential field names across JSON, diagnostic text, and headers.
+fn credential_field(name: &str) -> bool {
+    let name: String = name
+        .bytes()
+        .filter(|byte| !matches!(byte, b'-' | b'_'))
+        .map(|byte| byte.to_ascii_lowercase() as char)
+        .collect();
+    let name = name.strip_prefix("xbz").unwrap_or(&name);
+    matches!(
+        name,
+        "authorization"
+            | "authorizationtoken"
+            | "authtoken"
+            | "accesstoken"
+            | "refreshtoken"
+            | "token"
+            | "applicationkey"
+            | "masterkey"
+            | "secret"
+            | "secretaccesskey"
+            | "clientsecret"
+            | "signingsecret"
+            | "customerkey"
+            | "customerkeymd5"
+            | "cookie"
+            | "setcookie"
+            | "wwwauthenticate"
+            | "proxyauthorization"
+            | "proxyauthenticate"
+            | "xamzsecuritytoken"
+            | "xamzsignature"
+            | "signature"
+    ) || name.ends_with("serversideencryptioncustomerkey")
+        || name.ends_with("serversideencryptioncustomerkeymd5")
+}
+
+fn add_credential(secret: &str, credentials: &mut Vec<Zeroizing<String>>) {
+    let secret = secret.trim();
+    if !secret.is_empty() {
+        credentials.push(Zeroizing::new(secret.replace(['\r', '\n'], "")));
+        credentials.push(Zeroizing::new(crate::codec::encode_info(secret)));
+    }
+}
+
+fn collect_credentials(value: &Value, sensitive: bool, credentials: &mut Vec<Zeroizing<String>>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                collect_credentials(value, sensitive || credential_field(name), credentials);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_credentials(item, sensitive, credentials);
+            }
+        }
+        Value::String(secret) if sensitive => add_credential(secret, credentials),
+        _ => {}
+    }
+}
+
+fn sanitize_response_text(text: &str, credentials: &[Zeroizing<String>]) -> Option<String> {
+    let text = Zeroizing::new(text.replace(['\r', '\n'], ""));
+    let labeled_credential = text.match_indices([':', '=']).any(|(index, _)| {
+        let prefix = text[..index]
+            .trim_end_matches(|ch: char| ch.is_ascii_whitespace() || ch == '"' || ch == '\'');
+        let name = prefix
+            .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')))
+            .next()
+            .unwrap_or_default();
+        // Host validation already redacts signed URL parameters. Keep the rest of
+        // that diagnostic only if the marker is the whole parameter value.
+        let already_redacted = text[index + 1..]
+            .strip_prefix("[REDACTED]")
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['&', '#']));
+        credential_field(name) && !already_redacted
+    });
+    if labeled_credential
+        || credentials
+            .iter()
+            .any(|secret| !secret.is_empty() && text.contains(secret.as_str()))
+    {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+/// Sanitize diagnostic text without response fields to supply known credential values.
+fn sanitize_diagnostic(message: String) -> String {
+    let message = Zeroizing::new(message);
+    sanitize_response_text(&message, &[]).unwrap_or_else(|| "[REDACTED]".to_owned())
+}
+
 /// Reads a header as UTF-8, if present and valid.
 fn header_str<'a>(response: &'a Response<Bytes>, name: &str) -> Option<&'a str> {
     response.headers().get(name).and_then(|v| v.to_str().ok())
@@ -700,7 +811,7 @@ impl fmt::Debug for Error {
             .field("message", &self.0.message)
             .field("request_id", &self.0.request_id)
             .field("retry_after_secs", &self.0.retry_after_secs)
-            .field("source", &self.0.source)
+            .field("has_source", &self.0.source.is_some())
             .finish()
     }
 }
@@ -716,9 +827,10 @@ impl StdError for Error {
 
 impl From<crate::types::CoreError> for Error {
     fn from(e: crate::types::CoreError) -> Self {
+        use crate::types::CoreError;
         let kind = match e {
-            crate::types::CoreError::InvalidConfig(_) => ErrorKind::InvalidConfig,
-            crate::types::CoreError::Serialization(_) => ErrorKind::Serialization,
+            CoreError::InvalidConfig(_) => ErrorKind::InvalidConfig,
+            CoreError::Serialization(_) => ErrorKind::Serialization,
         };
         Self::new(kind, e.to_string()).with_source(Box::new(e))
     }
@@ -726,12 +838,16 @@ impl From<crate::types::CoreError> for Error {
 
 impl From<crate::transport::TransportError> for Error {
     fn from(e: crate::transport::TransportError) -> Self {
-        let error = if e.is_outcome_unknown() {
-            Self::timeout(e.to_string())
+        let (kind, fallback) = if e.is_outcome_unknown() {
+            (ErrorKind::Timeout, "HTTP request outcome is unknown")
         } else {
-            Self::transport(e.to_string())
+            (ErrorKind::Transport, "HTTP transport failed")
         };
-        error.with_source(Box::new(e))
+        if let Some(diagnostic) = e.sanitized_diagnostic() {
+            Self::from_safe_message(kind, diagnostic.to_owned()).with_source(Box::new(e))
+        } else {
+            Self::from_safe_message(kind, fallback.to_owned())
+        }
     }
 }
 
