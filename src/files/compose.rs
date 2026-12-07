@@ -331,9 +331,10 @@ impl Drop for CancelGuard {
         if let Some(id) = self.id.take() {
             let client = self.client.clone();
             self.runtime.spawn(async move {
-                let _ =
-                    tokio::time::timeout(std::time::Duration::from_secs(30), cancel(&client, &id))
-                        .await;
+                super::large_upload::background_cleanup_failed(&id, async {
+                    cancel(&client, &id).await.is_err()
+                })
+                .await;
             });
         }
     }

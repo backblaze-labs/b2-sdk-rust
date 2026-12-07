@@ -2,6 +2,7 @@
 use crate::error::Error;
 use crate::files::FilesClient;
 use crate::files::upload::{UploadBody, UploadOptions, UploadResult, UploadVerification};
+use crate::retry::{CallClass, RetryPolicy};
 use crate::transport::RequestBody;
 use crate::types::{BucketId, Encryption, FileId, Sha1Digest, file::FileVersion};
 use bytes::{Bytes, BytesMut};
@@ -9,6 +10,8 @@ use futures_util::StreamExt;
 use http::{HeaderValue, Request, header};
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
+use std::io::Write;
+use std::time::Duration;
 
 fn checked_part_size(size: u64, address_limit: u64) -> Result<usize, Error> {
     if size > address_limit {
@@ -147,6 +150,31 @@ async fn cancel_large_file(
         .await
 }
 
+/// Bound detached cleanup while leaving room for every API attempt and retry delay.
+pub(super) async fn background_cleanup_failed(
+    id: &FileId,
+    cleanup: impl Future<Output = bool>,
+) -> bool {
+    // Client::new uses the default policy. Every retry may sleep up to cap,
+    // including when B2 supplies Retry-After.
+    let policy = RetryPolicy::default();
+    let attempts = policy.tries(CallClass::Api).max(1);
+    let deadline = Duration::from_secs(30)
+        .saturating_mul(attempts)
+        .saturating_add(policy.cap.saturating_mul(attempts - 1));
+    match tokio::time::timeout(deadline, cleanup).await {
+        Ok(failed) => failed,
+        Err(_) => {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "B2 background multipart cleanup timed out for unfinished file ID {:?}",
+                id.as_str()
+            );
+            true
+        }
+    }
+}
+
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         let mut tasks = self.tasks.take();
@@ -161,13 +189,11 @@ impl Drop for CancelOnDrop {
                     if let Some(tasks) = tasks.as_mut() {
                         while tasks.join_next().await.is_some() {}
                     }
-                    cancel_large_file(&client, &id).await
+                    !cancel_large_file(&client, &id)
+                        .await
+                        .is_ok_and(|response| response.status().is_success())
                 };
-                let failed =
-                    match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
-                        Ok(Ok(response)) => !response.status().is_success(),
-                        _ => true,
-                    };
+                let failed = background_cleanup_failed(&id, cleanup).await;
                 if let Some(completion) = completion {
                     completion.complete(failed);
                 }
@@ -1711,8 +1737,8 @@ mod start_cleanup_tests {
         assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
 
-        // Advance virtual time past the deadline of the drop-spawned attempt.
-        tokio::time::sleep(Duration::from_secs(31)).await;
+        // Five 30s attempts plus four delays capped at 64s leave 406s for cleanup.
+        tokio::time::sleep(Duration::from_secs(407)).await;
         assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&2));
         assert_eq!(
             dropped.load(Ordering::SeqCst),
