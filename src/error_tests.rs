@@ -348,31 +348,35 @@ fn safe_session_detail_and_core_error_sources_are_retained() {
 fn r4_secret_canary_over_every_error_kind() {
     use crate::transport::TransportError;
 
-    // One declaration emits the exhaustive match and the cases we run. A new kind
-    // cannot compile until it appears here, and adding it here includes it in the run.
-    macro_rules! check_kinds {
-        ($( $(#[$attr:meta])* $kind:ident => $example:expr, )+) => {{
-            let ingress_error = |kind| match kind {
-                $( $(#[$attr])* ErrorKind::$kind => $example, )+
-            };
-            let kinds = [$( $(#[$attr])* ErrorKind::$kind, )+];
-            for kind in kinds {
-                if let Some(error) = ingress_error(kind) {
-                    assert_eq!(error.kind(), kind);
-                    assert_redacted(&error, CANARY);
-                }
-            }
-        }};
+    fn next(kind: ErrorKind) -> Option<ErrorKind> {
+        match kind {
+            ErrorKind::Api => Some(ErrorKind::Transport),
+            ErrorKind::Transport => Some(ErrorKind::Timeout),
+            ErrorKind::Timeout => Some(ErrorKind::ChecksumMismatch),
+            ErrorKind::ChecksumMismatch => Some(ErrorKind::InvalidUrlHost),
+            ErrorKind::InvalidUrlHost => Some(ErrorKind::InvalidConfig),
+            ErrorKind::InvalidConfig => Some(ErrorKind::SessionStore),
+            ErrorKind::SessionStore => Some(ErrorKind::ReplicationUnreadable),
+            ErrorKind::ReplicationUnreadable => Some(ErrorKind::ReplicationPartial),
+            ErrorKind::ReplicationPartial => Some(ErrorKind::ObjectLockUnreadable),
+            ErrorKind::ObjectLockUnreadable => Some(ErrorKind::Serialization),
+            ErrorKind::Serialization => Some(ErrorKind::StreamIo),
+            ErrorKind::StreamIo => Some(ErrorKind::NonReplayableUpload),
+            ErrorKind::NonReplayableUpload => Some(ErrorKind::Unsupported),
+            ErrorKind::Unsupported => Some(ErrorKind::Cancelled),
+            ErrorKind::Cancelled => Some(ErrorKind::PartialFailure),
+            ErrorKind::PartialFailure => None,
+        }
     }
 
     let diagnostic = || format!("authorizationToken={CANARY}\r\n");
     let upstream = || Error::from_api_response(&resp(502, CANARY, &[]));
-    check_kinds! {
-        Api => Some(upstream()),
-        Transport => Some(TransportError::new(CANARY).into()),
-        Timeout => Some(TransportError::outcome_unknown(CANARY).into()),
+    let ingress_error = |kind| match kind {
+        ErrorKind::Api => Some(upstream()),
+        ErrorKind::Transport => Some(TransportError::new(CANARY).into()),
+        ErrorKind::Timeout => Some(TransportError::outcome_unknown(CANARY).into()),
         #[cfg(feature = "unstable-data-plane")]
-        ChecksumMismatch => Some(Error::from_upload_response(
+        ErrorKind::ChecksumMismatch => Some(Error::from_upload_response(
             &resp(
                 400,
                 r#"{"code":"bad_request","message":"SHA-1 did not match"}"#,
@@ -383,34 +387,66 @@ fn r4_secret_canary_over_every_error_kind() {
             true,
         )),
         #[cfg(not(feature = "unstable-data-plane"))]
-        ChecksumMismatch => None, // No upload response path in this build.
-        InvalidUrlHost => Some(Error::invalid_url_host(diagnostic())),
-        InvalidConfig => Some(crate::types::CoreError::InvalidConfig(diagnostic()).into()),
-        SessionStore => Some(Error::new(ErrorKind::SessionStore, "session persistence failed")
-            .with_source(Box::new(crate::auth::SessionStoreError::Invalid(CANARY.into())))),
-        ReplicationUnreadable => Some(Error::new(
-            ErrorKind::ReplicationUnreadable, "cannot safely read existing bucket replication settings",
-        ).with_source(Box::new(upstream()))),
-        ReplicationPartial => Some(Error::new(
-            ErrorKind::ReplicationPartial, "replication configuration update partially applied",
-        ).with_source(Box::new(upstream()))),
-        ObjectLockUnreadable => Some(Error::new(
-            ErrorKind::ObjectLockUnreadable, "cannot safely read bucket Object Lock settings",
-        ).with_source(Box::new(upstream()))),
-        Serialization => Some(Error::serialization(format!("parsing response: {}", diagnostic()))),
-        StreamIo => Some(Error::stream_io("reading upload body failed")
-            .with_source(Box::new(std::io::Error::other(CallerIoCause(CANARY))))),
+        ErrorKind::ChecksumMismatch => None, // No upload response path in this build.
+        ErrorKind::InvalidUrlHost => Some(Error::invalid_url_host(diagnostic())),
+        ErrorKind::InvalidConfig => {
+            Some(crate::types::CoreError::InvalidConfig(diagnostic()).into())
+        }
+        ErrorKind::SessionStore => Some(
+            Error::new(ErrorKind::SessionStore, "session persistence failed").with_source(
+                Box::new(crate::auth::SessionStoreError::Invalid(CANARY.into())),
+            ),
+        ),
+        ErrorKind::ReplicationUnreadable => Some(
+            Error::new(
+                ErrorKind::ReplicationUnreadable,
+                "cannot safely read existing bucket replication settings",
+            )
+            .with_source(Box::new(upstream())),
+        ),
+        ErrorKind::ReplicationPartial => Some(
+            Error::new(
+                ErrorKind::ReplicationPartial,
+                "replication configuration update partially applied",
+            )
+            .with_source(Box::new(upstream())),
+        ),
+        ErrorKind::ObjectLockUnreadable => Some(
+            Error::new(
+                ErrorKind::ObjectLockUnreadable,
+                "cannot safely read bucket Object Lock settings",
+            )
+            .with_source(Box::new(upstream())),
+        ),
+        ErrorKind::Serialization => Some(Error::serialization(format!(
+            "parsing response: {}",
+            diagnostic()
+        ))),
+        ErrorKind::StreamIo => Some(
+            Error::stream_io("reading upload body failed")
+                .with_source(Box::new(std::io::Error::other(CallerIoCause(CANARY)))),
+        ),
         #[cfg(feature = "unstable-data-plane")]
-        NonReplayableUpload => Some(Error::non_replayable_upload(upstream())),
+        ErrorKind::NonReplayableUpload => Some(Error::non_replayable_upload(upstream())),
         #[cfg(not(feature = "unstable-data-plane"))]
-        NonReplayableUpload => None, // No upload wrapper in this build.
-        Unsupported => None, // Platform guard uses a fixed SDK message and compile-time OS/arch.
+        ErrorKind::NonReplayableUpload => None, // No upload wrapper in this build.
+        ErrorKind::Unsupported => Some(Error::new(ErrorKind::Unsupported, diagnostic())),
         #[cfg(feature = "unstable-data-plane")]
-        Cancelled => Some(Error::new(ErrorKind::Cancelled, "sync cancelled")
-            .with_orphaned_upload(&crate::types::FileId::new(diagnostic()).unwrap())),
+        ErrorKind::Cancelled => Some(
+            Error::new(ErrorKind::Cancelled, "sync cancelled")
+                .with_orphaned_upload(&crate::types::FileId::new(diagnostic()).unwrap()),
+        ),
         #[cfg(not(feature = "unstable-data-plane"))]
-        Cancelled => None, // No upload cancellation path in this build.
-        PartialFailure => None, // Fixed SDK summary. Individual failures are separate Errors.
+        ErrorKind::Cancelled => None, // No upload cancellation path in this build.
+        ErrorKind::PartialFailure => Some(Error::new(ErrorKind::PartialFailure, diagnostic())),
+    };
+    let mut kind = Some(ErrorKind::Api);
+    while let Some(current) = kind {
+        if let Some(error) = ingress_error(current) {
+            assert_eq!(error.kind(), current);
+            assert_redacted(&error, CANARY);
+        }
+        kind = next(current);
     }
 }
 
