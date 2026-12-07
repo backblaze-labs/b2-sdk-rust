@@ -3206,6 +3206,7 @@ enum FirstFinish {
     LoseResponse,
     // Exercise the verified contentSha1 branch separately from normal multipart metadata.
     VerifiedContentSha1,
+    WrongLength,
     LoseRequest,
     CompetingWriter,
 }
@@ -3229,20 +3230,28 @@ impl HttpTransport for LostFinish {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                 == 0;
         Box::pin(async move {
-            if matches!(self.first, FirstFinish::VerifiedContentSha1)
-                && request.uri().path().ends_with("b2_get_file_info")
+            if matches!(
+                self.first,
+                FirstFinish::VerifiedContentSha1 | FirstFinish::WrongLength
+            ) && request.uri().path().ends_with("b2_get_file_info")
             {
                 let response = self.inner.execute(request).await?;
                 let (parts, body) = response.into_parts();
                 let mut file: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                file["contentSha1"] = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6".into(); // 5,000,001 bytes of 0x01
+                if matches!(self.first, FirstFinish::WrongLength) {
+                    file["contentLength"] = 5_000_000.into();
+                } else {
+                    file["contentSha1"] = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6".into(); // 5,000,001 bytes of 0x01
+                }
                 return Ok(Response::from_parts(parts, Bytes::from(file.to_string())));
             }
             if !lose {
                 return self.inner.execute(request).await;
             }
             match self.first {
-                FirstFinish::LoseResponse | FirstFinish::VerifiedContentSha1 => {
+                FirstFinish::LoseResponse
+                | FirstFinish::VerifiedContentSha1
+                | FirstFinish::WrongLength => {
                     self.inner.execute(request).await?;
                 }
                 FirstFinish::LoseRequest => {}
@@ -3322,6 +3331,50 @@ async fn multipart_finish_reconciles_matching_service_verified_digest() {
 
 #[cfg(feature = "simulator")]
 #[tokio::test(start_paused = true)]
+async fn multipart_finish_fresh_reconciles_with_start_digest_and_length() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("finish-reconcile-fresh");
+    let client = lost_finish_client(&sim, FirstFinish::LoseResponse).await;
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_fresh_wrong_length_preserves_timeout_without_cleanup() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("finish-reconcile-wrong-length");
+    let client = lost_finish_client(&sim, FirstFinish::WrongLength).await;
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
+    assert_eq!(error.orphaned_file_id(), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
 async fn multipart_finish_reconciliation_404_preserves_timeout() {
     use b2_sdk::transport::{ScriptedFailure, Simulator};
 
@@ -3360,6 +3413,8 @@ async fn multipart_finish_reconciliation_404_preserves_timeout() {
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
     assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout, "{error:?}");
     assert_eq!(error.status(), None);
+    assert_eq!(error.orphaned_file_id(), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
 
 #[cfg(feature = "simulator")]

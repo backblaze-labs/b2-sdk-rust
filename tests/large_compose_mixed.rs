@@ -745,6 +745,7 @@ async fn compose_after_lost_finish(
     let result = client.files().compose(&bucket, "out", parts, options).await;
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
     result
 }
 
@@ -763,19 +764,29 @@ async fn finish_timeout_reconciles_matching_compose_digest() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn finish_timeout_reconciles_compose_start_digest_with_no_service_digest() {
+    let file = compose_after_lost_finish(None, compose_with_digest())
+        .await
+        .unwrap();
+    assert_eq!(file.content_sha1, b2_sdk::types::ContentSha1::None);
+    assert_eq!(file.content_length, 5_000_001);
+}
+
+#[tokio::test(start_paused = true)]
 async fn finish_timeout_without_content_identity_stays_unknown() {
     for (reported, options) in [
         (
             Some("0000000000000000000000000000000000000000"),
             compose_with_digest(),
         ),
-        (None, compose_with_digest()),
+        (None, ComposeOptions::default()),
         (Some(COMPOSE_SHA1), ComposeOptions::default()),
     ] {
         let error = compose_after_lost_finish(reported, options)
             .await
             .unwrap_err();
         assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
+        assert_eq!(error.orphaned_file_id(), None);
     }
 }
 
