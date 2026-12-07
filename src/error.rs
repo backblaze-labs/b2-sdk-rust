@@ -7,16 +7,18 @@
 //! exposes `reqwest::Error` in the public API (R4).
 //!
 //! This folds in the minimal error the transport-auth foundation shipped: construction lives in
-//! `pub(crate)` helpers used by `client`, `auth`, `transport` and the retry executor. Every message
-//! is secret-free by construction — an application key or authorization token is never placed into
-//! an error (R4, secret canary).
+//! `pub(crate)` helpers used by `client`, `auth`, `transport` and the retry executor. Response
+//! errors omit unstructured bodies and sanitize recognized credentials before storing diagnostics.
 
 use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::Response;
+use serde::Deserialize;
+use serde_json::Value;
 use std::error::Error as StdError;
 use std::fmt;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 /// A boxed, sendable underlying cause (I/O, TLS, serde) kept off the public API.
 pub type BoxError = Box<dyn StdError + Send + Sync + 'static>;
@@ -214,25 +216,41 @@ impl Error {
         self
     }
 
-    /// Builds an API error from a non-success response: status from the HTTP line, `code`/`message`
-    /// from the B2 error JSON (a non-JSON body becomes the message), and the `Retry-After` and
-    /// `X-Bz-Request-Id` headers (R2).
+    /// Builds an API error from the HTTP status, sanitized B2 JSON diagnostics, and retry metadata.
+    /// The raw response body is never stored.
     pub(crate) fn from_api_response(response: &Response<Bytes>) -> Self {
         let status = response.status().as_u16();
-        let body = response.body();
-        let (code, message) = match serde_json::from_slice::<ErrorBody>(body) {
-            Ok(parsed) => {
-                let message = parsed
-                    .message
-                    .or_else(|| parsed.code.clone())
-                    .unwrap_or_else(|| format!("B2 returned HTTP {status}"));
-                (parsed.code, message)
+        let body = serde_json::from_slice::<Value>(response.body()).ok();
+        let mut credentials = Vec::new();
+        if let Some(body) = &body {
+            collect_credentials(body, false, &mut credentials);
+        }
+        for (name, value) in response.headers() {
+            if (value.is_sensitive() || credential_field(name.as_str()))
+                && let Ok(value) = value.to_str()
+            {
+                add_credential(value, &mut credentials);
+                if let Some((scheme, value)) = value.split_once(' ')
+                    && (scheme.eq_ignore_ascii_case("bearer")
+                        || scheme.eq_ignore_ascii_case("basic"))
+                {
+                    add_credential(value, &mut credentials);
+                }
             }
-            // A non-JSON body becomes the message text, as in blazer `mkErr`.
-            Err(_) if body.is_empty() => (None, format!("B2 returned HTTP {status}")),
-            Err(_) => (None, String::from_utf8_lossy(body).into_owned()),
-        };
-        let request_id = header_str(response, "x-bz-request-id").map(str::to_owned);
+        }
+        let sanitize = |text: &str| sanitize_response_text(text, &credentials);
+        let parsed = body
+            .as_ref()
+            .and_then(|body| ErrorBody::deserialize(body).ok());
+        let code = parsed
+            .as_ref()
+            .and_then(|body| body.code.as_deref())
+            .and_then(sanitize);
+        let message = parsed
+            .and_then(|body| body.message)
+            .map_or_else(|| code.clone(), |message| sanitize(&message))
+            .unwrap_or_else(|| format!("B2 returned HTTP {status}"));
+        let request_id = header_str(response, "x-bz-request-id").and_then(sanitize);
         let retry_after_secs = header_str(response, "retry-after").and_then(parse_retry_after_secs);
         Error(Box::new(ErrorImpl {
             kind: ErrorKind::Api,
@@ -635,6 +653,88 @@ impl Error {
     }
 }
 
+/// Matches credential field names across JSON, diagnostic text, and headers.
+fn credential_field(name: &str) -> bool {
+    let name: String = name
+        .bytes()
+        .filter(|byte| !matches!(byte, b'-' | b'_'))
+        .map(|byte| byte.to_ascii_lowercase() as char)
+        .collect();
+    let name = name.strip_prefix("xbz").unwrap_or(&name);
+    matches!(
+        name,
+        "authorization"
+            | "authorizationtoken"
+            | "authtoken"
+            | "accesstoken"
+            | "refreshtoken"
+            | "token"
+            | "applicationkey"
+            | "masterkey"
+            | "secret"
+            | "secretaccesskey"
+            | "clientsecret"
+            | "signingsecret"
+            | "customerkey"
+            | "customerkeymd5"
+            | "cookie"
+            | "setcookie"
+            | "wwwauthenticate"
+            | "proxyauthorization"
+            | "proxyauthenticate"
+            | "xamzsecuritytoken"
+            | "xamzsignature"
+            | "signature"
+    ) || name.ends_with("serversideencryptioncustomerkey")
+        || name.ends_with("serversideencryptioncustomerkeymd5")
+}
+
+fn add_credential(secret: &str, credentials: &mut Vec<Zeroizing<String>>) {
+    let secret = secret.trim();
+    if !secret.is_empty() {
+        credentials.push(Zeroizing::new(secret.replace(['\r', '\n'], "")));
+        credentials.push(Zeroizing::new(crate::codec::encode_info(secret)));
+    }
+}
+
+fn collect_credentials(value: &Value, sensitive: bool, credentials: &mut Vec<Zeroizing<String>>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                collect_credentials(value, sensitive || credential_field(name), credentials);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_credentials(item, sensitive, credentials);
+            }
+        }
+        Value::String(secret) if sensitive => add_credential(secret, credentials),
+        _ => {}
+    }
+}
+
+fn sanitize_response_text(text: &str, credentials: &[Zeroizing<String>]) -> Option<String> {
+    let text = Zeroizing::new(text.replace(['\r', '\n'], ""));
+    let labeled_credential = text.match_indices([':', '=']).any(|(index, _)| {
+        let prefix = text[..index]
+            .trim_end_matches(|ch: char| ch.is_ascii_whitespace() || ch == '"' || ch == '\'');
+        let name = prefix
+            .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')))
+            .next()
+            .unwrap_or_default();
+        credential_field(name)
+    });
+    if labeled_credential
+        || credentials
+            .iter()
+            .any(|secret| !secret.is_empty() && text.contains(secret.as_str()))
+    {
+        return None;
+    }
+    Some(text.to_string())
+}
+
 /// Reads a header as UTF-8, if present and valid.
 fn header_str<'a>(response: &'a Response<Bytes>, name: &str) -> Option<&'a str> {
     response.headers().get(name).and_then(|v| v.to_str().ok())
@@ -726,12 +826,20 @@ impl From<crate::types::CoreError> for Error {
 
 impl From<crate::transport::TransportError> for Error {
     fn from(e: crate::transport::TransportError) -> Self {
-        let error = if e.is_outcome_unknown() {
-            Self::timeout(e.to_string())
+        use crate::transport::TransportError;
+
+        // A pluggable transport may include untrusted peer text in its error.
+        let (error, source) = if e.is_outcome_unknown() {
+            let message = "HTTP request outcome is unknown";
+            (
+                Self::timeout(message),
+                TransportError::outcome_unknown(message),
+            )
         } else {
-            Self::transport(e.to_string())
+            let message = "HTTP transport failed";
+            (Self::transport(message), TransportError::new(message))
         };
-        error.with_source(Box::new(e))
+        error.with_source(Box::new(source))
     }
 }
 
