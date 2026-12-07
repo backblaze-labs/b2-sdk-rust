@@ -784,10 +784,8 @@ async fn response_bounds_over_ceiling_is_not_retried() {
     .expect_err("the oversized response was accepted");
     assert!(error.to_string().contains("response is too large"));
 
-    let policy = RetryPolicy {
-        base: Duration::ZERO,
-        ..RetryPolicy::default()
-    };
+    let mut policy = RetryPolicy::default();
+    policy.base = Duration::ZERO;
     let mut api_attempts = 0;
     let api_error = retry::run(
         &policy,
@@ -805,25 +803,28 @@ async fn response_bounds_over_ceiling_is_not_retried() {
     assert_eq!(api_attempts, 1, "a permanent body rejection was retried");
     assert!(!api_error.is_retryable());
 
-    let mut url_fetches = 0;
-    let mut upload_attempts = 0;
-    retry::run_upload(
-        &policy,
-        &TokioSleeper,
-        0,
-        || {
-            url_fetches += 1;
-            ready(Ok(()))
-        },
-        |(), _| {
-            upload_attempts += 1;
-            ready(Err::<(), _>(b2_sdk::Error::from(error.clone())))
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(upload_attempts, 1);
-    assert_eq!(url_fetches, 1, "a permanent body rejection renewed the URL");
+    #[cfg(feature = "unstable-data-plane")]
+    {
+        let mut url_fetches = 0;
+        let mut upload_attempts = 0;
+        retry::run_upload(
+            &policy,
+            &TokioSleeper,
+            0,
+            || {
+                url_fetches += 1;
+                ready(Ok(()))
+            },
+            |(), _| {
+                upload_attempts += 1;
+                ready(Err::<(), _>(b2_sdk::Error::from(error.clone())))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(upload_attempts, 1);
+        assert_eq!(url_fetches, 1, "a permanent body rejection renewed the URL");
+    }
 }
 
 #[tokio::test]
