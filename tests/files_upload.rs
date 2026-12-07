@@ -3204,6 +3204,8 @@ async fn multipart_cancel_failure_preserves_original_part_error() {
 #[derive(Debug)]
 enum FirstFinish {
     LoseResponse,
+    // Exercise the verified contentSha1 branch separately from normal multipart metadata.
+    VerifiedContentSha1,
     LoseRequest,
     CompetingWriter,
 }
@@ -3227,11 +3229,20 @@ impl HttpTransport for LostFinish {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                 == 0;
         Box::pin(async move {
+            if matches!(self.first, FirstFinish::VerifiedContentSha1)
+                && request.uri().path().ends_with("b2_get_file_info")
+            {
+                let response = self.inner.execute(request).await?;
+                let (parts, body) = response.into_parts();
+                let mut file: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                file["contentSha1"] = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6".into(); // 5,000,001 bytes of 0x01
+                return Ok(Response::from_parts(parts, Bytes::from(file.to_string())));
+            }
             if !lose {
                 return self.inner.execute(request).await;
             }
             match self.first {
-                FirstFinish::LoseResponse => {
+                FirstFinish::LoseResponse | FirstFinish::VerifiedContentSha1 => {
                     self.inner.execute(request).await?;
                 }
                 FirstFinish::LoseRequest => {}
@@ -3288,10 +3299,10 @@ async fn lost_finish_client(sim: &b2_sdk::transport::Simulator, first: FirstFini
 
 #[cfg(feature = "simulator")]
 #[tokio::test(start_paused = true)]
-async fn multipart_finish_lost_response_reconciles_finalized_version() {
+async fn multipart_finish_reconciles_matching_service_verified_digest() {
     let sim = b2_sdk::transport::Simulator::new();
     let bucket = sim.seed("finish-reconcile");
-    let client = lost_finish_client(&sim, FirstFinish::LoseResponse).await;
+    let client = lost_finish_client(&sim, FirstFinish::VerifiedContentSha1).await;
     let result = client
         .files()
         .upload(
