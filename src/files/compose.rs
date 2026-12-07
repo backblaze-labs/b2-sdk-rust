@@ -206,20 +206,22 @@ impl FilesClient {
         if let Some(value) = options.legal_hold {
             upload_options = upload_options.legal_hold(value);
         }
-        let (id, _) = if let Some(token) = &options.cancellation {
+        let start = if let Some(token) = &options.cancellation {
             let start = self.start_large_file(bucket, name, &upload_options);
             tokio::pin!(start);
             tokio::select! {
                 result = &mut start => result?,
                 _ = token.cancelled() => match tokio::time::timeout(std::time::Duration::from_secs(30), &mut start).await {
-                    Ok(Ok((id, headers))) => (id, headers),
-                    Ok(Err(error)) if error.orphaned_file_id().is_some() => return Err(error),
+                    Ok(Ok(start)) => start,
                     _ => return Err(Error::new(crate::ErrorKind::Cancelled, "composition cancelled; start outcome may be unknown")),
                 },
             }
         } else {
             self.start_large_file(bucket, name, &upload_options).await?
         };
+        let (id, _) = self
+            .validate_large_file_start(start, &upload_options)
+            .await?;
         let mut guard = CancelGuard {
             #[cfg(all(test, feature = "simulator"))]
             test_name: name.to_owned(),

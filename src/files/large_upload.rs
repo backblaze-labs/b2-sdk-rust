@@ -180,6 +180,12 @@ impl Drop for CancelOnDrop {
     }
 }
 
+pub(super) struct LargeFileStart {
+    file_id: FileId,
+    secure_headers: Option<http::HeaderMap>,
+    metadata_check: Result<(), Error>,
+}
+
 type ExistingParts = std::collections::BTreeMap<u64, (u64, String)>;
 
 struct PartUploadSettings<'a> {
@@ -498,14 +504,20 @@ impl FilesClient {
             } else {
                 self.start_large_file(bucket, name, &options).await
             };
-            match started {
+            let start_outcome_unknown = started.is_err();
+            let validated = match started {
+                Ok(start) => self.validate_large_file_start(start, &options).await,
+                Err(error) => Err(error),
+            };
+            match validated {
                 Ok(value) => {
                     start_completion = completion;
                     value
                 }
                 Err(error) => {
                     if let Some(completion) = completion {
-                        completion.complete(true);
+                        completion
+                            .complete(start_outcome_unknown || error.orphaned_file_id().is_some());
                     }
                     // Keep the failed cleanup visible in sync's per-file failures.
                     if error.orphaned_file_id().is_none()
@@ -766,7 +778,7 @@ impl FilesClient {
         bucket: &BucketId,
         name: &str,
         options: &UploadOptions,
-    ) -> Result<(FileId, Option<http::HeaderMap>), Error> {
+    ) -> Result<LargeFileStart, Error> {
         let encoded = crate::codec::encode_file_name(name)
             .map_err(|_| Error::invalid_config("invalid file name"))?;
         options.headers(&encoded)?;
@@ -825,9 +837,29 @@ impl FilesClient {
             return Err(invalid());
         }
         let StartedFile { file_id } = serde_json::from_slice(body).map_err(|_| invalid())?;
-        if serde_json::from_slice::<FileVersion>(body).is_err() {
-            // All callers share this start path. Arm cleanup as soon as validation fails
-            // so a dropped future still attempts to cancel the server-issued ID.
+        let metadata_check = serde_json::from_slice::<FileVersion>(body)
+            .map(|_| ())
+            .map_err(|_| invalid());
+        Ok(LargeFileStart {
+            file_id,
+            secure_headers,
+            metadata_check,
+        })
+    }
+
+    /// Give cleanup its own deadline after the caller's wait for a start response ends.
+    pub(super) async fn validate_large_file_start(
+        &self,
+        start: LargeFileStart,
+        options: &UploadOptions,
+    ) -> Result<(FileId, Option<http::HeaderMap>), Error> {
+        let LargeFileStart {
+            file_id,
+            secure_headers,
+            metadata_check,
+        } = start;
+        if let Err(error) = metadata_check {
+            // Keep cleanup armed if the caller drops the future while cancellation is in flight.
             let mut guard = CancelOnDrop {
                 client: self.client.clone(),
                 id: Some(file_id.clone()),
@@ -835,7 +867,6 @@ impl FilesClient {
                 tasks: None,
                 cleanup_tracker: options.cleanup_tracker.clone(),
             };
-            let error = invalid();
             return Err(if guard.cancel().await {
                 error.with_orphaned_upload(&file_id)
             } else {
@@ -1129,7 +1160,8 @@ impl FilesClient {
                 .file_info
                 .push(("large_file_sha1".into(), digest.to_string()));
         }
-        let (id, secure_headers) = self.start_large_file(bucket, name, &options).await?;
+        let start = self.start_large_file(bucket, name, &options).await?;
+        let (id, secure_headers) = self.validate_large_file_start(start, &options).await?;
         let mut guard = CancelOnDrop {
             client: self.client.clone(),
             // Unknown-length uploads cannot resume an existing file, so every start here is fresh.
