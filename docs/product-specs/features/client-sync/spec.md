@@ -14,6 +14,11 @@ Covers capability: `client.sync`.
 Parity target: blazer [sync](https://github.com/backblaze/blazer/blob/master/b2/sync/sync.go) (`Sync`, `CompareMode`, `shouldTransfer`, `Result`, `uploadFile`, `openWalkedFile`), its [platform guard](https://github.com/backblaze/blazer/blob/master/b2/sync/open_other.go), [Unix](https://github.com/backblaze/blazer/blob/master/b2/sync/open_unix.go) and [Windows](https://github.com/backblaze/blazer/blob/master/b2/sync/open_windows.go) open implementations, [writer](https://github.com/backblaze/blazer/blob/master/b2/writer.go) (`src_last_modified_millis`, `large_file_sha1`) and [B2 client](https://github.com/backblaze/blazer/blob/master/b2/b2.go) (`Attrs` parsing). Items marked "recommendation"
 have no blazer counterpart.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Unverified live. The recorded demo covers this capability in simulator mode.
+[Demo evidence](../../live-verification.md#client-behavior-and-inbound-webhooks).
+
 ## What it does
 Walks a local directory, lists the destination prefix, and uploads each file that differs under the chosen
 comparison mode. Returns a `SyncResult` with `uploaded`, `skipped` and `failed` entries, the bytes uploaded, plus an

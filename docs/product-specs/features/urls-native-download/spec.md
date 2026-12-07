@@ -12,6 +12,12 @@ implements: docs/product-specs/features/urls-native-download/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `urls.native_download`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: native URL results and prefix authorization, including the quoted
+content-disposition case. Serialization edge cases remain offline coverage.
+[Demo evidence](../../live-verification.md#files-and-native-urls).
+
 ## What it does
 Constructs native download URLs (`{downloadUrl}/file/<bucket>/<name>` and
 `{downloadUrl}/b2api/v4/b2_download_file_by_id?fileId=...`) from the session's validated download host, and
@@ -30,7 +36,7 @@ seconds, and sends zero for the server to reject (blazer `base/base.go` `validDu
 type is `std::time::Duration`, so negative values cannot occur. The object URL helper uses the full object name
 as the prefix (blazer `Object.AuthURL`), so the token also authorizes every file whose name starts with that
 name, such as `a.txt.bak` for `a.txt`. The token is a bearer credential: anyone holding it can read the covered
-files until expiry. A key needs the `shareFiles` capability (B2 API docs; blazer silent). The content
+files until expiry. A key needs the `shareFiles` capability (B2 API docs). Token issuance was verified live with a key permitted to share files. The missing-capability case remains unverified live. The content
 disposition, when given, is part of the authorization request and of the returned URL.
 
 Sources: blazer `b2/b2.go` (`AuthToken`, `AuthURL`, `Object.URL`), `base/base.go` (`GetDownloadAuthorization`,

@@ -16,7 +16,7 @@ destroys exactly that version. Under Object Lock a governance-retained version r
 caller asks for a bypass and the key holds the `bypassGovernance` capability (blazer `docs/delete-options.md`:
 live B2 returned `401/access_denied` without the bypass and succeeded with it), while compliance retention
 cannot be bypassed and legal hold is documented by B2 as not bypassable (compliance enforcement is
-unverified live in blazer by policy). Callers need a single delete that makes the intent explicit and
+both verified live in the Rust demo, with HTTP 401 `access_denied` even with bypass). Callers need a single delete that makes the intent explicit and
 surfaces the lock refusal clearly. The Go SDK has `Object.Delete` with `b2.BypassGovernance()`.
 
 ## Proposed outcome
@@ -41,4 +41,4 @@ refusal is returned as a distinct, classified error.
 - Whether to accept a typed file handle or a name plus ID pair. Resolved in the spec: a non-empty name plus
   `FileId` pair (blazer sends both, `b2types.DeleteFileVersionRequest`).
 - Whether deleting an already-deleted version is success or error. Resolved in the spec: classified
-  not-found error (recommendation, blazer silent).
+  not-found error, verified in the live version-delete checks.

@@ -49,7 +49,7 @@ All resolved; the decision, requirement and source of each:
   Source: blazer pins the version after the first response (`b2/reader.go` `downloadChunk`, `b2/b2.go`
   `NewRangeReader` doc: "Fresh handles resolve the name once, then use the ID for subsequent chunks and
   retries"). Blazer restarts a whole buffered chunk on a short read (`b2/reader.go` `thread`, up to
-  `maxShortReadAttempts`); resuming mid-stream is a recommendation (blazer silent for a streaming reader).
+  `maxShortReadAttempts`); resuming mid-stream is a recommendation for a streaming reader (unverified live).
 - **Does reading past the end of the object fail?** Decision: no. A 416 on the first request yields an empty
   stream. Requirement: spec R4a. Source: `b2/baseline.go` `downloadFileByName` maps 416 to `errNoMoreContent`,
   which `b2/reader.go` `thread` treats as end of content.

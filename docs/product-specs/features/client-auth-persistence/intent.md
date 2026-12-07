@@ -37,7 +37,7 @@ degrades to a normal authorize, never to a crash or a stuck client.
 - Atomic replacement on write; private permissions (0600 file, 0700 directory) on POSIX. Windows mode bits do not
   establish a private ACL; the docs say so.
 - Cached endpoints pass the same endpoint validation as freshly authorized ones before any token is sent
-  (blazer applies its scheme check to restored sessions; the host allowlist is a recommendation, blazer silent).
+  (blazer applies its scheme check to restored sessions; the host allowlist is a recommendation, blazer silent, unverified live).
 - Safe under concurrent clients sharing one path (no torn reads).
 
 ## Open questions

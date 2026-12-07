@@ -5,13 +5,16 @@
 
 A Rust SDK for [Backblaze B2 Cloud Storage](https://www.backblaze.com/cloud-storage).
 
-> **Status: pre-release.** The crate is being designed and is not yet published. The scope is
-> tracked in [`intent/initial-rust-sdk/`](intent/initial-rust-sdk/intent.md).
+> **Status: pre-release.** The crate is unpublished. The [feature specs](docs/product-specs/README.md)
+> describe the current scope. See the [release prerequisites](RELEASE.md#human-prerequisites)
+> for publication requirements. **TODO (Backblaze release maintainer)** — choose and reserve
+> the crates.io crate name before publication.
 
 ## Preview APIs
 
-File operations, application-key management, and native download URLs are experimental and
-require the off-by-default `unstable-data-plane` Cargo feature. These APIs may change before release:
+File operations, application-key management, native download URLs, transfer progress, sync,
+file encryption, and notification APIs require the off-by-default `unstable-data-plane` Cargo feature.
+Some bucket settings also use this feature. These APIs may change before release:
 
 ```toml
 b2-sdk = { version = "0.0.0", features = ["unstable-data-plane"] }

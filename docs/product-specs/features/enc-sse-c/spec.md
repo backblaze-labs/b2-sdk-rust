@@ -12,6 +12,12 @@ implements: docs/product-specs/features/enc-sse-c/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `enc.sse_c`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: upload/download and the re-key case with a destination ID (R13). The
+key-ID validation rules, redaction, and resume rejection paths remain offline coverage.
+[Demo evidence](../../live-verification.md#encryption-and-copy).
+
 ## What it does
 Defines `SseCustomerKey`, built from a 32-byte key (and optional caller-chosen key ID), which produces the
 three SSE-C headers (`X-Bz-Server-Side-Encryption-Customer-Algorithm: AES256`,
@@ -79,7 +85,7 @@ checksum); B2 server-side encryption documentation; blazer `b2/ssec.go`, `base/b
   (including CR/LF). When attaching an ID to a key, `SseCustomerKey::with_key_id` MUST reject values
   containing the raw key or its base64, hex, MD5-base64 or MD5-hex form, including unpadded or URL-safe
   base64 encodings; it has no length cap of its own (the 2,048-byte file-info budget in the upload path bounds it). Blazer
-  imposes no format, so these checks are recommendations (blazer silent). On upload the ID MUST be stored as
+  imposes no format, so these Rust validation rules remain unverified live. On upload the ID MUST be stored as
   the `sse_c_key_id` file-info entry for every SSE-C upload that has one; before any request an upload MUST
   reject caller file info that carries `sse_c_key_id` in any letter case with a conflicting value or for a key
   without an ID, and MUST reject more than 10 entries after the ID is added (blazer `b2/writer.go`
@@ -111,7 +117,9 @@ checksum); B2 server-side encryption documentation; blazer `b2/ssec.go`, `base/b
   `sse_c_key_id`, or remove the entry when the destination key has no ID (blazer `b2/copy.go`
   `prepareCopySSECMetadata`); it fails locally if the source content type cannot be determined. The metadata
   mechanics are shared with `files-server-side-copy`. — Verify: `copy_rekey_swaps_key_id` and
-  `copy_rekey_without_destination_id_removes_entry`.
+  `copy_rekey_without_destination_id_removes_entry`. The [live verification](../../live-verification.md#encryption-and-copy) run (#50) verified
+  that a re-keyed copy used the destination ID, decrypted with the destination key, and refused the source
+  key. The no-destination-ID case and the exact outgoing metadata directive remain offline evidence.
 
 ## Design (Rust, async)
 
@@ -147,7 +155,7 @@ and dropped after the header or body value is created.
   with a keyed HEAD download, `b2/b2.go` `getObject`). `b2_copy_part` is dropped from scope. The earlier
   128-byte, control-character and "differs from any hash" key-ID rules are replaced by R8 (blazer has no
   length cap; the "never derive" rule is stated as an API rule, not an untestable value check).
-- Blazer silent (recommendations): `KeyId` empty/control-character rejection, the tripwire against IDs equal
+- Rust recommendations, unverified live: `KeyId` empty/control-character rejection, the tripwire against IDs equal
   to the key's encodings, `SecretBox`/`zeroize` mechanics, `set_sensitive` headers.
 
 ## How each constraint in the intent is met
@@ -163,7 +171,7 @@ and dropped after the header or body value is created.
 
 - Secret and MD5 crates: resolved, `secrecy` + `zeroize` and `md-5` isolated to one module. (R2, R3)
 - Key ID validation: resolved, optional caller label, non-empty, no control characters, never key-derived,
-  no separate length cap. Blazer-silent recommendation. (R8)
+  no separate length cap. Rust recommendation, covered offline and unverified live. (R8)
 - `b2_copy_part` key: resolved, out of scope. (scope boundary)
 
 ## Areas of concern

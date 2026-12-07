@@ -59,8 +59,8 @@ takes the PR's riskiest file:
   `circuitBreaker.revertShareMax`, `review-metrics` fails and a code owner sets
   `circuitBreaker.tightened`, adding one approval to every tier until it recovers.
 - Start strict and loosen with evidence from the metrics, never the other way.
-  The tier paths for `src/` are a first guess; update them when the crate layout
-  lands in `intent/initial-rust-sdk/plan.md`.
+  Review the tier paths for `src/` against the
+  [architecture module map](../ARCHITECTURE.md#module-map) when the crate layout changes.
 
 ## Where humans stay in the loop
 

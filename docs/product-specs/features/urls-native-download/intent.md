@@ -49,7 +49,8 @@ All resolved:
   CR and LF, and send it both in the `b2_get_download_authorization` request body (`b2ContentDisposition`) and
   as the `b2ContentDisposition` query parameter of the returned URL. Requirement: spec R3, R5. Source: blazer
   `Object.AuthURL` sends the value on both and does no CR/LF check; the CR/LF rejection is a recommendation
-  (blazer silent).
+  covered by local validation. The [live demo](../../live-verification.md#files-and-native-urls)
+  separately confirmed B2 accepts a quoted filename and rejects the unquoted form.
 - **Does a by-ID URL carry a token?** Decision: no. `download_url_by_id` returns the unauthenticated native URL
   only; `auth_url` is by name. Requirement: spec R2, R5. Source: blazer builds a token URL only by name
   (`AuthURL`); embedding a token in a by-ID URL is not in blazer, so it is not offered.

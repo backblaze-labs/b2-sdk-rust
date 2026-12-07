@@ -341,13 +341,12 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   with the flag, and the SDK reports a permanent refusal without retrying. Bypass is destructive. spec:
   `files-delete-version`, `lock-bypass-governance`; tests: `bypass_off_by_default_on_when_set`,
   `delete_with_bypass_body_has_flag`, `bypass_without_capability_surfaces_unauthorized`.
-- A governance-retained version deleted without the flag is B2's `401` with code `access_denied` (live,
-  blazer `docs/delete-options.md`, 2026-11-10). That 401 is an authorization refusal and must not trigger
-  token refresh. The compliance and legal-hold refusal codes are UNVERIFIED (blazer forbids creating
-  compliance data in live tests); the SDK passes the server error through classified and never alters the
-  request. spec: `files-delete-version`.
+- [Live Object Lock checks](product-specs/live-verification.md#object-lock-and-notifications) observed
+  HTTP 401 `access_denied` for an unmarked governance delete and for attempts to delete compliance-retained
+  and legally held versions with bypass. Shortening compliance retention returned HTTP 403
+  `access_denied`. The SDK preserves these refusals and does not refresh the token.
 - Deletion is permanent. Deleting a version that is already gone surfaces the server's not-found error
-  classified (recommendation, blazer silent). Prefix cleanup is the caller's loop; skip `Folder` entries.
+  classified, as observed in the live repeat-delete check. Prefix cleanup is the caller's loop; skip `Folder` entries.
   spec: `files-delete-version`; test: `delete_missing_version_not_found`.
 
 ## Application keys

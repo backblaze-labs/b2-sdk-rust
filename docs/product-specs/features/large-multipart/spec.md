@@ -12,6 +12,13 @@ implements: docs/product-specs/features/large-multipart/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `large.multipart`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: listed part size and digest, complete byte round trip and whole-file
+SHA-1. Default part-size selection, failure cancellation and lost-finish reconciliation remain
+unverified live.
+[Demo evidence](../../live-verification.md#multipart-and-parallel-transfers).
+
 ## What it does
 Starts a large file with `b2_start_large_file`, splits the source into parts, uploads each part with
 `b2_get_upload_part_url` and `b2_upload_part` (SHA-1 per part), finishes with `b2_finish_large_file` and
@@ -78,9 +85,8 @@ blazer is silent or differs: default part size from authorize (blazer fixes 1e8)
   valid digest. Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D7. — Verify:
   `known_nonreplayable_large_source_uploads_without_inventing_checksum`,
   `upload_above_threshold_finishes_two_parts_in_order`, and caller-supplied checksum tests.
-- **R9.** If `b2_finish_large_file` times out and the retry returns 400, the SDK MUST call
-  MUST call `b2_get_file_info` and return success if the file is finalized (rule owned by errors-retries;
-  blazer silent). — Verify:
+- **R9.** If `b2_finish_large_file` times out and the retry returns 400, the SDK MUST call `b2_get_file_info` and return success if the file is finalized (rule owned by errors-retries;
+  unverified live). — Verify:
   `large_finish_timeout_reconciles_via_get_file_info`.
 - **R10.** On an unrecoverable error or caller cancellation the SDK MUST call `b2_cancel_large_file`
   best-effort and report the original error; the cancel failure MUST NOT mask it (default on; blazer makes it opt-in). Drop cancellation uses the runtime captured at start and requires that Tokio runtime to remain running. — Verify:
@@ -116,7 +122,7 @@ guard that spawns a best-effort cancel if the future is dropped before finish. C
 - Whole-file SHA-1 timing and single-pass sources: Resolved: see
   `docs/exec-plans/active/rust-sdk-build/decisions.md` §D7. (R8)
 - Finish reconciliation: resolved, the rule is in errors-retries and this spec requires the behavior (R9).
-  Blazer silent; source is the Core SDKs page.
+  Source: Core SDKs page. Reconciliation remains offline coverage.
 
 ## Areas of concern
 

@@ -12,6 +12,13 @@ implements: docs/product-specs/features/large-unbound-incremental/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `large.unbound_incremental`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: a source of unknown length round-tripped without a whole-file SHA-1
+and reported verification unavailable. Explicit bounds and upload-URL renewal remain offline
+coverage.
+[Demo evidence](../../live-verification.md#multipart-and-parallel-transfers).
+
 ## What it does
 Reads an unknown-length async stream into part-sized slabs. If the stream ends on the first read with
 fewer bytes than the part size, it uploads once with `b2_upload_file`. Otherwise it starts a large file
@@ -42,7 +49,7 @@ exact `Content-Length` are known before the request (`b2/writer.go` `ReadFrom` f
 unknown-length path never uses it; a stream of at most `ChunkSize` is a single upload and exactly the chunk size
 is not a large file (`b2/writer.go:63-70`, Go guide); `large_file_sha1` is written only from a caller-supplied
 `Attrs.SHA1` (`b2/writer.go:906-907`), which confirms omitting it for unknown length; a failed part retries from its
-buffer with a new part URL (`b2/writer.go:1076-1115`). Blazer silent, recommendations: the explicit 10,000-part
+buffer with a new part URL (`b2/writer.go:1076-1115`). Rust recommendations, unverified live: the explicit 10,000-part
 failure (R9; blazer has no client-side check, B2 rejects part 10,001) and cancelling on a source error by default
 (blazer cancels only with `WithCancelOnError`, `b2/writer.go:1039`).
 

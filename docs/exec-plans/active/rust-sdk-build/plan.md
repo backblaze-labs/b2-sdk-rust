@@ -136,8 +136,8 @@ demo `PASS` is additional, not a replacement.
 - Publishing a release (hook-gated; `RELEASE.md`).
 - Merging any PR (human only).
 - Live-B2 testing in the loop (watched pass only).
-- The three "confirm live before release" items flagged in the specs (`bucket-default-lock` clear form,
-  SSE-C re-key, compliance-refusal codes) — built to the spec's recommendation, confirmed live later.
+- Default-retention clear, SSE-C re-key with a destination ID, and Object Lock refusal checks ran
+  afterward. See the [live verification record](../../../product-specs/live-verification.md).
 
 ## Bottom line
 

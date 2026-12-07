@@ -12,8 +12,15 @@ implements: docs/product-specs/features/bucket-replication-helper/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `bucket.replication_helper`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: repeated setup left one source rule and the expected mapping in
+separate readbacks. Exact call counts, mapping-only repair and payload delivery remain unverified
+live.
+[Demo evidence](../../live-verification.md#bucket-settings-and-keys).
+
 ## What it does
-Reads both buckets' current configurations, adds one source rule and one destination key mapping (rules matched by name), preserves every other rule and mapping, updates the destination bucket first and the source bucket second, and is idempotent: an identical enabled rule and mapping already in place cause no update, and a rule present with a missing mapping causes a destination-only repair (blazer `b2/replication.go:194-208`). It returns the resulting configuration, a recommendation (blazer silent: `SetupReplication` returns only an error). `replication_status` returns the source bucket's rules, including disabled ones.
+Reads both buckets' current configurations, adds one source rule and one destination key mapping (rules matched by name), preserves every other rule and mapping, updates the destination bucket first and the source bucket second, and is idempotent: an identical enabled rule and mapping already in place cause no update, and a rule present with a missing mapping causes a destination-only repair (blazer `b2/replication.go:194-208`). It returns the resulting configuration. A fresh read verified persistence in the live demo. `replication_status` returns the source bucket's rules, including disabled ones.
 
 ## What it does not do
 Does not create application keys or validate their permissions or that they belong to the right accounts. Does not scan objects or report live per-file replication progress. Does not rotate or remove keys and does not delete rules. Does not make the two updates atomic. Does not support more than two source rules.
@@ -25,7 +32,7 @@ Sources: Core SDKs page §9 (defaults); the Blazer usage guide ("Work with bucke
 reference rows); the B2 Native API v4 bucket endpoints. Where the usage guide and the Core SDKs page
 disagree, the Core SDKs page wins. Wire shapes and behavior were verified against blazer
 (`internal/b2types/b2types.go`, `b2/baseline.go`, `b2/replication.go`, `docs/b2-contracts.md`; path:line cited per
-requirement); anything blazer does not define is labeled "recommendation (blazer silent)".
+requirement); Rust-specific choices are verified as described by each requirement.
 
 ## Requirements
 

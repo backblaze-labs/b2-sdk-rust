@@ -37,5 +37,4 @@ the newest version is a marker; it never deletes an uploaded version.
 ## Open questions
 - Reveal on a name whose newest version is an upload: no-op versus error. Resolved in the spec: no-op,
   `Revealed::NotHidden` (blazer `Reveal` returns nil). A name with no versions at all is a not-found error.
-- Idempotency of hiding an already-hidden name. Resolved in the spec: not idempotent, each call adds a
-  marker (recommendation, blazer silent).
+- Repeating hide on an already-hidden name returns HTTP 400 `already_hidden`, as observed in [live verification](../../live-verification.md#hide-backfill). See spec R6.

@@ -12,6 +12,12 @@ implements: docs/product-specs/features/files-download-by-id/intent.md
 From: [intent](intent.md) (Felipe Fumero). Status: ready for review.
 Covers capability: `files.download_by_id`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: exact-version reads, ranges and missing-ID handling. The no-key SSE-C
+error shape in R6 remains unverified live.
+[Demo evidence](../../live-verification.md#files-and-native-urls).
+
 ## What it does
 Streams one exact file version identified by its file ID through `b2_download_file_by_id`, returning the same
 `DownloadReader` and metadata as `files-download-content`. When the version is SSE-C encrypted, the caller
@@ -62,7 +68,7 @@ sheet.
 - **R6.** If B2 rejects a read of an SSE-C version for a missing or wrong customer key (including documented 403 `access_denied` for a wrong key), the SDK MUST
   return `ErrorKind::Api` preserving the server status and `b2_code`, MUST NOT expose any body bytes, and, when
   no key was supplied on the request, the error message MUST end with the fixed hint
-  `(if this version is SSE-C encrypted, supply the key)`. This shape is a recommendation (blazer silent). —
+  `(if this version is SSE-C encrypted, supply the key)`. This shape is a recommendation (blazer silent, unverified live). —
   Verify: `sse_c_required_but_missing_errors` and `sse_c_wrong_key_403_is_not_retried`.
 - **R7.** The SSE-C key and its MD5 MUST use a redacting wrapper and MUST NOT appear in `Debug`, `Display`,
   errors or tracing; headers carrying them are marked sensitive; error text and logs for a by-ID request MUST

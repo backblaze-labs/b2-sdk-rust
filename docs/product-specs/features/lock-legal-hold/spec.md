@@ -12,6 +12,12 @@ implements: docs/product-specs/features/lock-legal-hold/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `lock.legal_hold`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: set, read and release. Deleting a held version without bypass
+returned HTTP 401 `access_denied`. The unreadable-hold variant remains unverified live.
+[Demo evidence](../../live-verification.md#object-lock-and-notifications).
+
 ## What it does
 Sets the legal hold of one file version to on or off through `b2_update_file_legal_hold` and returns the
 resulting hold. While a hold is on, the version cannot be deleted or modified regardless of retention.
@@ -71,8 +77,7 @@ flag because a hold has none. Errors are mapped by the shared classifier in `fou
   rejection of anything else (`b2/lock.go` `LegalHold`, `validate(false)`); the read envelope
   `{ isClientAuthorizedToRead, value }` (`b2types.go` `LegalHoldResponse`); no bypass on a hold
   (`b2/lock.go`, `docs/object-lock.md`).
-- Blazer silent (recommendations): the `Unset`/`Unauthorized` split, the `UpdatedLegalHold` return value,
-  and typed update results.
+- The `UpdatedLegalHold` return value was exercised live. The `Unset`/`Unauthorized` split is a Rust API choice; its unauthorized branch remains unverified live.
 
 ## How each constraint in the intent is met
 
@@ -86,7 +91,8 @@ flag because a hold has none. Errors are mapped by the shared classifier in `fou
 
 - Unreadable hold representation: resolved, `LegalHoldState::Unauthorized` plus `Unset`. (R4)
 - Writing an unknown hold value: resolved, rejected locally. (R2)
-- Return value: resolved, `UpdatedLegalHold` (recommendation, blazer silent). (R3)
+- Return value: `UpdatedLegalHold`. The [live verification](../../live-verification.md#object-lock-and-notifications) run checked the
+  returned version ID and hold state. (R3)
 
 ## Areas of concern
 

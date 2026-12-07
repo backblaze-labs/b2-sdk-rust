@@ -19,7 +19,7 @@ B2 can post an event to a webhook when files are created or removed. The rules l
 ## Affected users and APIs
 - Rust applications and tools that provision or inspect B2 buckets.
 - `Client::buckets()` and the wire types in `core-types`.
-- `b2_get_bucket_notification_rules` (an HTTP GET with a `bucketId` query parameter, blazer `base/base.go:1199-1212`) and `b2_set_bucket_notification_rules` (a POST with `bucketId` and `eventNotificationRules`, `base/base.go:1214-1234`). Capability strings for these calls (`readBucketNotifications`, `writeBucketNotifications`) are recommendation (blazer silent: the strings do not occur in blazer); confirm against the B2 capability list.
+- `b2_get_bucket_notification_rules` (an HTTP GET with a `bucketId` query parameter, blazer `base/base.go:1199-1212`) and `b2_set_bucket_notification_rules` (a POST with `bucketId` and `eventNotificationRules`, `base/base.go:1214-1234`). The [live rule CRUD checks](../../live-verification.md#object-lock-and-notifications) used a key with `readBucketNotifications` and `writeBucketNotifications`. The missing-capability cases were outside that run.
 - Receivers of the events use `bucket-inbound-webhook` to verify and parse them.
 - Depends on `bucket-crud` for the bucket handle.
 
@@ -32,5 +32,5 @@ B2 can post an event to a webhook when files are created or removed. The rules l
 
 ## Open questions
 All resolved; decisions are normative in `spec.md`.
-- Whether the in-process update lock is per `Client` or per bucket ID: resolved, per bucket ID. The in-process lock is a Rust addition; recommendation (blazer silent: blazer's `SetNotificationRules` is a plain replace and the guide shows an unlocked read-modify-write). Spec R7, R8.
-- Whether a helper `upsert_rule` is offered: resolved, no separate `upsert_rule`; the closure-based `update_rules` covers it as a thin read-modify-write over the two calls. Recommendation (blazer silent; blazer's guide does the read-modify-write in caller code and refuses to silently replace a same-name rule). Spec R7.
+- Whether the in-process update lock is per `Client` or per bucket ID: resolved, per bucket ID. The in-process lock is a Rust addition; recommendation (unverified live, blazer silent: blazer's `SetNotificationRules` is a plain replace and the guide shows an unlocked read-modify-write). Spec R7, R8.
+- Whether a helper `upsert_rule` is offered: resolved, no separate `upsert_rule`; the closure-based `update_rules` covers it as a thin read-modify-write over the two calls. The [live demo](../../live-verification.md#object-lock-and-notifications) verified a prefix change via the helper. Spec R7.

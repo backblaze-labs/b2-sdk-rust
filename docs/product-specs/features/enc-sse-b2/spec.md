@@ -12,6 +12,14 @@ implements: docs/product-specs/features/enc-sse-b2/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `enc.sse_b2`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+This applies to the per-file APIs. Bucket default encryption is available through bucket CRUD.
+
+**Evidence.** Verified live: AES256 upload/download metadata and a plaintext round trip with
+length and SHA-1. Explicit SSE-B2 on copy and unknown-mode handling remain unverified live.
+[Demo evidence](../../live-verification.md#encryption-and-copy).
+
 ## What it does
 Lets a caller choose Backblaze-managed AES256 encryption for one upload (header
 `X-Bz-Server-Side-Encryption: AES256` on `b2_upload_file`, body `serverSideEncryption`
@@ -77,7 +85,7 @@ blazer `base/base.go`, `internal/b2types/b2types.go`, `b2/writer.go`, `docs/b2-c
   `encryption_error_classified_no_mode_fallback`.
 - **R9.** The option types MUST be `Clone + Debug + Send + Sync`. — Verify: `sse_b2_types_send_sync`.
 - **R10.** `b2_copy_file` with `SseB2` as the destination MUST send `"destinationServerSideEncryption":
-  { "mode": "SSE-B2", "algorithm": "AES256" }` in the body (recommendation, blazer silent: reuses its body
+  { "mode": "SSE-B2", "algorithm": "AES256" }` in the body (recommendation, blazer silent, unverified live: reuses its body
   field name). — Verify: `copy_body_has_destination_sse_b2`.
 
 ## Design (Rust, async)
@@ -102,7 +110,7 @@ create and update carry an `Option<DefaultServerSideEncryption>` that is constru
   `checkResumedEncryption`).
 - Corrected: the earlier R2 described the large-file case ambiguously ("`b2_upload_part`-bearing starts"); the
   field goes only in the `b2_start_large_file` body.
-- Blazer silent (recommendations): `Unknown` handling beyond rejection on write, SSE-B2 on `b2_copy_file`
+- Rust recommendations, unverified live: `Unknown` handling beyond rejection on write, SSE-B2 on `b2_copy_file`
   (R10).
 
 ## How each constraint in the intent is met

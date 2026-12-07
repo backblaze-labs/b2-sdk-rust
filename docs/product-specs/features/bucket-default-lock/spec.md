@@ -12,8 +12,15 @@ implements: docs/product-specs/features/bucket-default-lock/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `lock.bucket_default`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: explicit clear removed the default and left Object Lock enabled
+(#49). Setting governance days and compliance years passed live. Zero duration was rejected
+locally in the live-mode run. Incomplete-setting validation remains offline evidence.
+[Demo evidence](../../live-verification.md#bucket-settings-and-keys).
+
 ## What it does
-Sends `fileLockEnabled` on create and update, sends `defaultRetention` (`mode`, `period.duration`, `period.unit`) on update only, parses `fileLockConfiguration` on list/get, and allows clearing the default retention with an explicit unset value (recommendation, blazer silent). Unset keeps the stored default. Matching blazer, `create` does not forward default retention (Go guide "Work with buckets"; `b2/b2.go:546-547,571`): configure it with `update` after creating a lock-enabled bucket.
+Sends `fileLockEnabled` on create and update, sends `defaultRetention` (`mode`, `period.duration`, `period.unit`) on update only, parses `fileLockConfiguration` on list/get, and allows clearing the default retention with an explicit clear value. An omitted update keeps the stored default. Matching blazer, `create` does not forward default retention (Go guide "Work with buckets"; `b2/b2.go:546-547,571`): configure it with `update` after creating a lock-enabled bucket.
 
 ## What it does not do
 Does not set retention or legal hold on a file (`lock-per-file-retention`, `lock-legal-hold`); does not request governance bypass (`lock-bypass-governance`); does not disable Object Lock once enabled; no encryption defaults (`enc-sse-b2`).
@@ -25,15 +32,15 @@ Sources: Core SDKs page §9 (defaults); the Blazer usage guide ("Work with bucke
 reference rows); the B2 Native API v4 bucket endpoints. Where the usage guide and the Core SDKs page
 disagree, the Core SDKs page wins. Wire shapes and behavior were verified against blazer
 (`internal/b2types/b2types.go`, `b2/b2.go`, `b2/baseline.go`, `base/base.go`; path:line cited per requirement);
-anything blazer does not define is labeled "recommendation (blazer silent)".
+Rust-specific choices are verified as described by each requirement.
 
 ## Requirements
 
 - **R1.** `BucketCreate::file_lock_enabled(true)` MUST send `fileLockEnabled: true` on `b2_create_bucket`; `false` is omitted (blazer `internal/b2types/b2types.go:98`, `omitempty`) — Verify: unit test asserts the request body.
-- **R2.** `DefaultRetention` MUST serialize as `{"mode": "governance"|"compliance", "period": {"duration": N, "unit": "days"|"years"}}` (blazer `b2types.go:561-576`, carried as plain strings; the mode and unit vocabularies are recommendation, blazer silent) and `BucketUpdate` MUST send it when set. `BucketCreate` MUST NOT carry a default-retention field and `b2_create_bucket` MUST NOT include `defaultRetention`, matching blazer v0.10.1 (the Go guide and `b2/b2.go:546-547,571`) — Verify: serde test against a verbatim v4 fixture, an update-body assertion, and a create-body assertion that `defaultRetention` is absent for a lock-enabled create (the create builder has no method to set it, checked at compile time).
-- **R3.** `BucketUpdate::default_retention` of `None` (`Keep`) MUST omit the key (blazer `b2types.go:180`, `b2/baseline.go:473-484`); an explicit `Clear` value MUST send `"defaultRetention":{"mode":null}`. Recommendation (blazer silent: blazer's `Retention` omits an empty mode so it cannot express a clear); confirm against a live bucket before release — Verify: serialization tests for unset and clear.
+- **R2.** `DefaultRetention` MUST serialize as `{"mode": "governance"|"compliance", "period": {"duration": N, "unit": "days"|"years"}}` (blazer `b2types.go:561-576`, carried as plain strings; the live demo verified governance in days and compliance in years) and `BucketUpdate` MUST send it when set. `BucketCreate` MUST NOT carry a default-retention field and `b2_create_bucket` MUST NOT include `defaultRetention`, matching blazer v0.10.1 (the Go guide and `b2/b2.go:546-547,571`) — Verify: serde test against a verbatim v4 fixture, an update-body assertion, and a create-body assertion that `defaultRetention` is absent for a lock-enabled create (the create builder has no method to set it, checked at compile time).
+- **R3.** `BucketUpdate::default_retention` of `None` (`Keep`) MUST omit the key (blazer `b2types.go:180`, `b2/baseline.go:473-484`); an explicit `Clear` value MUST send `"defaultRetention":{"mode":null}`. — Verify: serialization tests for keep and clear. The [live verification](../../live-verification.md#bucket-settings-and-keys) run (#49) confirmed that B2 clears the default while leaving Object Lock enabled.
 - **R4.** `list`/`get` MUST parse `fileLockConfiguration` as the envelope `{"isClientAuthorizedToRead": bool, "value": {"isFileLockEnabled": bool, "defaultRetention": {"mode": string|null, "period": {"duration": N, "unit": string|null}|null}}}` (blazer `internal/b2types/b2types.go:132-148`; `b2/update_cors_name_test.go` fixture shows `"defaultRetention":{"mode":null,"period":null}`), expose a hidden configuration (`isClientAuthorizedToRead: false`, key lacks `readBucketRetentions`) as distinct from "not enabled", treat a `null` mode or unit as no default retention (`base/base.go:950-967`), and map an unknown mode string to a catch-all variant — Verify: parse test with a compliance bucket, a null-mode bucket, a hidden envelope and an unknown mode.
-- **R5.** A retention period of zero MUST be rejected locally with `InvalidConfig`; mode and period MUST be set together. Recommendation (blazer silent: it validates nothing and the service rejects these) — Verify: table test over zero duration and mode-without-period.
+- **R5.** A retention period of zero MUST be rejected locally with `InvalidConfig`; mode and period MUST be set together. The live-mode run exercised zero-day and zero-year rejection locally. Incomplete-setting validation remains offline coverage — Verify: table test over zero duration and mode-without-period.
 - **R6.** The SDK MUST NOT send `fileLockEnabled: false` and `BucketUpdate` MUST offer no disable path; on update `fileLockEnabled: true` is sent only to enable (blazer `b2/baseline.go:496-500` sends it only when enabling a bucket that does not have it) — Verify: compile-time API check (no such method) and a test that an update of an already-locked bucket omits `fileLockEnabled`.
 - **R7.** A service error such as Object Lock not enabled MUST surface its B2 code and message — Verify: mock returns the error and the test asserts `b2_code()`.
 - **R8.** These settings MUST NOT alter per-file retention or legal hold calls and MUST NOT call `b2_update_file_retention` — Verify: mock panics on file-retention endpoints and the test passes.
@@ -54,7 +61,7 @@ anything blazer does not define is labeled "recommendation (blazer silent)".
 ## Open questions from the intent
 
 - Default retention on create: decided, not sent; set it with `update` after create, as blazer v0.10.1 does (R2). The earlier proposal to diverge is withdrawn.
-- Clear form: decided as `{"mode":null}`; recommendation (blazer silent), to be confirmed live. (R3)
+- Clear form: `{"mode":null}`, verified live in R3.
 
 ## Areas of concern
 

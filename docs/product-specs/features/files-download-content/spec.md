@@ -12,6 +12,12 @@ implements: docs/product-specs/features/files-download-content/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `files.download_content`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: bytes, checksum, metadata, ranges and missing-name handling.
+Exact-length corrupt-stream errors and midstream retry remain offline coverage.
+[Demo evidence](../../live-verification.md#files-and-native-urls).
+
 ## What it does
 Streams the currently visible version of `bucket/name` through `b2_download_file_by_name`, optionally limited
 to a byte range, and exposes the response metadata (size, content type, file ID, SHA-1, file info). It
@@ -83,7 +89,7 @@ disagree, blazer is the parity target and the Core SDKs page wins on retry defau
   skip verification and report `verification: Unavailable`. Blazer exposes this as an explicit `Reader.Verify`
   (`b2/reader.go`), returns an error only when offset is 0, the read hit end of object and the hash has 40
   characters, and cannot detect an exact-length read (its documented TODO); automatic verification at end of
-  stream and the exact-length case are recommendations (blazer silent). — Verify:
+  stream and the exact-length mismatch are SDK requirements covered by offline tests. — Verify:
   `full_download_sha1_mismatch_errors`, `partial_range_not_verified`, `exact_length_range_is_verified`.
 - **R6.** When `contentSha1` is `none` and `large_file_sha1` is present in `X-Bz-Info-*` (matched
   case-insensitively), the SDK MUST use it as the expected digest for a full read (blazer `newFileReader`). —
@@ -101,7 +107,7 @@ disagree, blazer is the parity target and the Core SDKs page wins on retry defau
   yielded bytes may be delivered again. See https://www.backblaze.com/apidocs/b2-download-file-by-id. If the first
   response carried no file ID the failure MUST surface unretried. Blazer's equivalent re-fetches a whole
   buffered chunk (`b2/reader.go` `thread`, `maxShortReadAttempts` = first try plus 20); byte-level resume is a
-  recommendation (blazer silent for a streaming reader). — Verify: `midstream_failure_resumes_at_offset`
+  recommendation for a streaming reader (unverified live). — Verify: `midstream_failure_resumes_at_offset`
   with a mock that drops after N bytes and asserts the resumed request URL is by ID with `Range: bytes=N-`,
   and `resume_without_file_id_surfaces_error`.
 - **R9.** A 401 `expired_auth_token` MUST trigger the single coalesced refresh from `foundation/transport-auth`,

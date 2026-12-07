@@ -12,6 +12,12 @@ implements: docs/product-specs/features/files-upload/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `files.upload`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: a disposable upload returned the expected name, bucket, length, type,
+action, and verified SHA-1. Replay and fault-injected retries remain offline coverage.
+[Demo evidence](../../live-verification.md#files-and-native-urls).
+
 ## What it does
 Uploads a known-length file at or below the threshold in one `b2_upload_file` request after obtaining
 an upload URL and token from `b2_get_upload_url`. It sends the name and custom file information
@@ -129,7 +135,7 @@ core-types codec; the size check runs before the first request. Above the thresh
 
 - Upload endpoint host policy: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D1.
 
-- Body type: resolved, `UploadBody` trait with a `replayable()` accessor (R7, Design). Blazer silent on the type.
+- Body type: resolved, `UploadBody` trait with a `replayable()` accessor (R7, Design). This is a Rust API design. Replayability checks remain offline coverage.
 - Single-pass multipart checksum and buffering: Resolved: see
   `docs/exec-plans/active/rust-sdk-build/decisions.md` §D7. Unknown-length streams use bounded slabs.
 

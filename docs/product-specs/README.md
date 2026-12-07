@@ -25,9 +25,10 @@ docs/product-specs/
     spec.md
 ```
 
-Plans are **not** in this PR. After the specs are reviewed and merged, each feature gets a
-`docs/exec-plans/active/<slug>/plan.md` (a separate PR) that points at its spec folder with a specific
-build goal. A human approves intent → spec → plan in order; approval is a commit or PR review.
+The [master build plan](../exec-plans/active/rust-sdk-build/plan.md) links the per-feature plans.
+The [live verification record](live-verification.md) distinguishes observed B2 behavior from
+local checks and unverified cases. Requirements listed as recommendations describe Rust SDK choices.
+Their live coverage is limited to the observations explicitly cited in each spec.
 
 ## Foundation (`foundation/`)
 
@@ -48,7 +49,7 @@ it covers, so coverage is traceable cell by cell against the parity matrix.
 
 | Area | Folders (capability) |
 | --- | --- |
-| Client | `client-auth-persistence`, `client-progress`, `client-sync` (deferred build), `client-simulator` (test infra) |
+| Client | `client-auth-persistence`, `client-progress`, `client-sync`, `client-simulator` (test infra) |
 | Buckets | `bucket-crud`, `bucket-cors`, `bucket-lifecycle`, `bucket-replication-config`, `bucket-replication-helper`, `bucket-default-lock`, `bucket-notification-rules` |
 | Keys | `keys-crud`, `keys-multi-bucket` |
 | Files | `files-list`, `files-metadata`, `files-hide`, `files-delete-version`, `files-upload`, `files-download-content`, `files-download-by-id` |
@@ -57,8 +58,7 @@ it covers, so coverage is traceable cell by cell against the parity matrix.
 | Object Lock | `lock-per-file-retention`, `lock-legal-hold`, `lock-bypass-governance` |
 | Encryption | `enc-sse-b2`, `enc-sse-c` |
 
-That is exactly 34. `client-sync` has a spec but is deferred past the first implementation wave;
-`client-simulator` is the offline test transport (see issue #18).
+That is exactly 34. `client-sync` shipped in Wave 4. `client-simulator` is the offline test transport (see issue #18).
 
 ## Build order (for the later plans, recorded here so specs note their dependencies)
 

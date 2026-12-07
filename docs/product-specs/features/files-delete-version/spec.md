@@ -12,6 +12,13 @@ implements: docs/product-specs/features/files-delete-version/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `files.delete_version`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: repeat deletion is classified as not found, and deletion returns the
+intended version identity. Empty-name and empty-ID checks ran locally in live mode. Object Lock
+results are recorded in R3–R5.
+[Demo evidence](../../live-verification.md#files-and-native-urls).
+
 ## What it does
 Permanently deletes exactly one file version through `b2_delete_file_version`, identified by `fileName`
 and `fileId`. An opt-in `bypass_governance` flag sends `bypassGovernance: true` so a governance-retained
@@ -28,16 +35,13 @@ capability preflight (B2 decides); no retry policy (`foundation/errors-retries`)
 ## Limits & caveats
 Deletion is permanent and cannot be undone. `bypassGovernance` defaults to false and is sent only when set.
 It applies to governance retention only: a version under compliance retention, or with legal hold on, is
-refused by B2 even with the flag, and the SDK MUST report that refusal rather than retry. A governance-retained version deleted without the flag, and a delete with the flag by a key lacking
-`bypassGovernance`, are both surfaced as B2's `401` with code `access_denied` (blazer live check, `docs/delete-options.md`,
-2026-11-10, verified for the governance case; the missing-capability code is not shown by blazer and is a
-recommendation to treat it as the same class). The 401 is an authorization refusal and MUST NOT trigger a
-token refresh. The shared gate also refreshes unknown 401 codes, but never `access_denied` or `unauthorized`. Compliance and legal-hold refusal codes are
-UNVERIFIED by blazer (it forbids creating compliance data in live tests): the SDK passes the server error
-through classified and never alters the request. Prefix cleanup is the
+refused by B2 even with the flag, and the SDK MUST report that refusal rather than retry. The [live verification](../../live-verification.md#object-lock-and-notifications) run observed HTTP 401 `access_denied` for a governance-retained version without
+bypass, a compliance-retained version with bypass, and an actively held version with and without bypass.
+The exact refusal code for a key lacking `bypassGovernance` remains unverified live. The SDK preserves
+the service error. A 401 `access_denied` or `unauthorized` does not trigger token refresh. Prefix cleanup is the
 caller's loop: enumerate versions with `files-list`, skip `Folder` entries (virtual, not stored), and delete
 only versions the application owns. Deleting a version that is already gone returns the server's not-found
-error, surfaced as classified, not hidden (recommendation, blazer silent). See `lock-bypass-governance` for the capability and rules.
+error. The live version-delete checks verified that a repeat deletion is classified as not found. See `lock-bypass-governance` for the capability and rules.
 Mirrors Go `Object.Delete` with `b2.BypassGovernance()` and `base.File.DeleteFileVersion(ctx, bypass)`; the
 wire field is `bypassGovernance`, omitted when false (blazer `omitempty`).
 
@@ -54,12 +58,13 @@ wire field is `bypassGovernance`, omitted when false (blazer `omitempty`).
   `governance_refusal_classified_not_retried` (mock records one request).
 - **R4.** A compliance-retained or legal-hold version refused by B2 MUST be surfaced as the server's
   classified error even with bypass set, and the SDK MUST NOT alter the request to try another way. The
-  exact status and code are UNVERIFIED by blazer; the test uses a scripted fixture, not live evidence. — Verify:
-  `compliance_refusal_with_bypass_surfaced`.
+  [live verification](../../live-verification.md#object-lock-and-notifications) run (#51) observed HTTP 401 `access_denied` for both cases.
+  — Verify: the live checks compare SDK and raw responses. `compliance_refusal_with_bypass_surfaced`
+  separately checks propagation of a scripted HTTP 403 response.
 - **R5.** Setting bypass with a key lacking `bypassGovernance` MUST surface the server's authorization
-  error unchanged (recommendation on the code, blazer silent; it is not retried or refreshed). — Verify: `bypass_without_capability_surfaces_unauthorized`.
+  error unchanged (the missing-capability code is unverified live; this refusal is neither retried nor refreshed). — Verify: `bypass_without_capability_surfaces_unauthorized`.
 - **R6.** An empty `fileName` or `fileId` MUST fail locally with a validation error and send no request
-  (recommendation, blazer silent).
+  (local validation, exercised in live mode).
   — Verify: `empty_name_or_id_rejected_sends_nothing`.
 - **R7.** Deleting a non-existent version MUST return a classified not-found error, not success. —
   Verify: `delete_missing_version_not_found`.
@@ -98,9 +103,8 @@ this method on a marker without bypass.
 ## Open questions from the intent
 
 - Input shape: resolved — a non-empty name plus a `FileId` pair; handle types are not required. (R1, R6)
-- Already-deleted version: resolved — classified not-found error; recommendation, blazer silent. (R7)
-- Lock refusal status: resolved — 401 `access_denied` for governance without bypass, verified live in
-  blazer; compliance/legal-hold code stays UNVERIFIED. (R3, R4)
+- Already-deleted version: classified not-found error, verified live. (R7)
+- Lock refusal status: the live deletion cases returned HTTP 401 `access_denied`. (R3, R4)
 
 ## Areas of concern
 

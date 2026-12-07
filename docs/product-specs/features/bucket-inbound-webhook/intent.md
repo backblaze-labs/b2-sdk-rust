@@ -47,4 +47,4 @@ All resolved; each is restated as a decision in the spec.
   `event_id`/`object_version_id`/`account_id` kept as Rust spellings, with `event_version` and
   `matched_rule_name` added.
 - Whether `verify_and_parse` exists. Resolved: yes, a Rust convenience (blazer exposes only `VerifySignature`
-  and `ParseEvent`); it is a recommendation (blazer silent) and must verify first.
+  and `ParseEvent`); it verifies first. Local vectors in the [live-mode demo](../../live-verification.md#client-behavior-and-inbound-webhooks) exercised this ordering.

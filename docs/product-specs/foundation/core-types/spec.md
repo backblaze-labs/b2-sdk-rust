@@ -131,12 +131,12 @@ CI while production stays lenient.
 
 - Unknown enum values: resolved — always `Unknown(String)`, with an opt-in drift test mode. Blazer carries
   capabilities and `bucketType` as plain strings (`internal/b2types/b2types.go`), which is consistent with
-  an open set; the typed `Unknown` variant is a recommendation (blazer silent). (R4)
+  an open set; the typed `Unknown` variant is a recommendation (blazer silent, unverified live). (R4)
 - Characters left unescaped: resolved — pinned to ASCII `A-Za-z0-9-_.~` plus `/` in file names only; every
   other byte is `%XX`, space always `%20`; blazer `base/strings.go` `escape`/`unescape` is the reference
   (it emits `+` for space; this SDK deliberately emits `%20`). (R5)
 - Fixture refresh source: resolved — fixtures are hand-verified against blazer's wire types now and
-  refreshed from a live account at release time (recommendation, blazer silent). (R7)
+  refreshed from a live account at release time (recommendation, blazer silent, unverified live). (R7)
 
 ## Areas of concern
 

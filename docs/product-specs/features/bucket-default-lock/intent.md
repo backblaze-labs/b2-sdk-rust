@@ -27,9 +27,9 @@ Typed `FileLockEnabled` and `DefaultRetention` (mode plus period) accepted by `B
 - Unit-testable offline through the injected `HttpTransport` mock; no live account needed for the default suite.
 - Async-only (tokio); every public future is `Send`. Reuses the `Client` session, retries and error type from `foundation/transport-auth` and `foundation/errors-retries`.
 - Retention mode is `governance` or `compliance`; the period is a number of days or years. Enabling Object Lock on a bucket is a one-way change on the service, so the SDK documents it and never turns it off.
-- Setting these needs `writeBucketRetentions` (blazer `b2/b2.go:326,337`, `b2/baseline.go:473,498`); reading needs `readBucketRetentions` (recommendation, blazer silent: the string does not occur in blazer, which only documents a hidden value as `isClientAuthorizedToRead: false`, `internal/b2types/b2types.go:132-148`).
+- Setting these needs `writeBucketRetentions` (blazer `b2/b2.go:326,337`, `b2/baseline.go:473,498`); reading needs `readBucketRetentions` (recommendation, blazer silent, unverified live: the string does not occur in blazer, which only documents a hidden value as `isClientAuthorizedToRead: false`, `internal/b2types/b2types.go:132-148`).
 
 ## Open questions
 All resolved; decisions are normative in `spec.md`.
 - Whether to send default retention on create: resolved, no. Blazer v0.10.1 forwards CORS, file-lock, default encryption and replication at create but not `DefaultRetention` (Go guide "Work with buckets"; `b2/b2.go:571` passes no retention to `createBucket`); `DefaultRetention` needs a follow-up update (`b2/b2.go:546-547,581-590`; main performs that update inside `NewBucket` and deletes the new bucket if it fails). The Rust `BucketCreate` has no default-retention field; callers create with `file_lock_enabled(true)` and then call `update`. Spec R2.
-- The clear form of default retention: resolved as a recommendation (blazer silent: its `Retention` type omits an empty mode, `internal/b2types/b2types.go:561-565`, so blazer cannot send a clear). The SDK sends `{"mode":null}`; to be confirmed by the live test before release. Spec R3.
+- Default retention clear: the SDK sends `{"mode":null}`. [Live verification](../../live-verification.md#bucket-settings-and-keys) confirmed the default was cleared and Object Lock stayed enabled (#49). See spec R3.

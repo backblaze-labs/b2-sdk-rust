@@ -12,6 +12,14 @@ implements: docs/product-specs/features/lock-bypass-governance/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `lock.bypass_governance`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: governance requires explicit bypass, and bypass cannot delete a
+version with compliance retention or legal hold. Both protected deletions returned HTTP 401
+`access_denied`. The specific missing-capability path and wire-level retry assertions remain
+offline coverage.
+[Demo evidence](../../live-verification.md#object-lock-and-notifications).
+
 ## What it does
 Provides a typed `BypassGovernance` marker that, when carried by `DeleteVersionOptions` or
 `UpdateRetentionOptions`, sets `bypassGovernance: true` on `b2_delete_file_version` and
@@ -78,7 +86,7 @@ in `foundation/errors-retries` maps the service refusal; this feature adds no ne
   asserted in `b2/lock_wire_test.go`) (`internal/b2types/b2types.go`); the capability name
   `bypassGovernance` (`b2/b2.go` `BypassGovernance` doc); B2 rejects compliance bypass (same doc); a legal
   hold is separate and not bypassable (`docs/object-lock.md`).
-- Blazer divergence (recommendation, blazer silent): blazer takes a bare `bool` on `UpdateFileRetention`;
+- Rust uses a typed marker. The live demo exercised its opt-in behavior. For comparison, blazer takes a bare `bool` on `UpdateFileRetention`;
   Rust uses the typed marker on both calls.
 
 ## How each constraint in the intent is met
