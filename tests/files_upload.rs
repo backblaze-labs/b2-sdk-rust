@@ -3201,56 +3201,97 @@ async fn multipart_cancel_failure_preserves_original_part_error() {
 }
 
 #[cfg(feature = "simulator")]
-#[tokio::test(start_paused = true)]
-async fn multipart_finish_lost_response_reconciles_finalized_version() {
-    #[derive(Debug)]
-    struct LostFinish {
-        inner: SmallPartSimulator,
-        finishes: std::sync::atomic::AtomicUsize,
-    }
-    impl HttpTransport for LostFinish {
-        fn execute(
-            &self,
-            request: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
-            let lose = request.uri().path().ends_with("b2_finish_large_file")
-                && self
-                    .finishes
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                    == 0;
-            Box::pin(async move {
-                let response = self.inner.execute(request).await?;
-                if lose {
-                    Err(TransportError::outcome_unknown(
-                        "response lost after finish",
-                    ))
-                } else {
-                    Ok(response)
+#[derive(Debug)]
+enum FirstFinish {
+    LoseResponse,
+    LoseRequest,
+    CompetingWriter,
+}
+
+#[cfg(feature = "simulator")]
+#[derive(Debug)]
+struct LostFinish {
+    first: FirstFinish,
+    inner: SmallPartSimulator,
+    finishes: std::sync::atomic::AtomicUsize,
+}
+#[cfg(feature = "simulator")]
+impl HttpTransport for LostFinish {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        let lose = request.uri().path().ends_with("b2_finish_large_file")
+            && self
+                .finishes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 0;
+        Box::pin(async move {
+            if !lose {
+                return self.inner.execute(request).await;
+            }
+            match self.first {
+                FirstFinish::LoseResponse => {
+                    self.inner.execute(request).await?;
                 }
-            })
-        }
-        fn execute_upload(
-            &self,
-            request: Request<RequestBody>,
-        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
-            self.inner.execute_upload(request)
-        }
+                FirstFinish::LoseRequest => {}
+                FirstFinish::CompetingWriter => {
+                    let (headers, body) = request.into_parts();
+                    let mut finish: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let id = finish["fileId"].as_str().unwrap();
+                    // B overwrites A's last part and commits its own ordered hash list.
+                    let b_hash = "ae4f281df5a5d0ff3cad6371f76d5c29b6d953ec"; // SHA-1("B")
+                    let part = Request::post(format!("/upload/part/{id}"))
+                        .header("authorization", "simulator-token")
+                        .header("x-bz-part-number", "2")
+                        .header("x-bz-content-sha1", b_hash)
+                        .body(Bytes::from_static(b"B"))
+                        .unwrap();
+                    assert!(self.inner.execute(part).await?.status().is_success());
+                    assert_ne!(finish["partSha1Array"][1], b_hash);
+                    finish["partSha1Array"][1] = b_hash.into();
+                    let competing = Request::from_parts(headers, Bytes::from(finish.to_string()));
+                    assert!(self.inner.execute(competing).await?.status().is_success());
+                }
+            }
+
+            Err(TransportError::outcome_unknown(
+                "response lost after finish",
+            ))
+        })
     }
-    let sim = b2_sdk::transport::Simulator::new();
-    let bucket = sim.seed("finish-reconcile");
-    let client = Client::new(
+    fn execute_upload(
+        &self,
+        request: Request<RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        self.inner.execute_upload(request)
+    }
+}
+
+#[cfg(feature = "simulator")]
+async fn lost_finish_client(sim: &b2_sdk::transport::Simulator, first: FirstFinish) -> Client {
+    Client::new(
         "id",
         "secret",
         ClientOptions::new()
             .transport(Arc::new(LostFinish {
                 inner: SmallPartSimulator(sim.clone()),
-                finishes: std::sync::atomic::AtomicUsize::new(0),
+                first,
+                finishes: 0.into(),
             }))
             .api_base("http://b2sim.invalid")
             .danger_accept_any_host(),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_lost_response_reconciles_finalized_version() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("finish-reconcile");
+    let client = lost_finish_client(&sim, FirstFinish::LoseResponse).await;
     let result = client
         .files()
         .upload(
@@ -3266,6 +3307,95 @@ async fn multipart_finish_lost_response_reconciles_finalized_version() {
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciliation_404_preserves_timeout() {
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+
+    // Reject both finish requests so the upload stays unfinished. LostFinish
+    // discards the first response to simulate a timeout with unknown outcome.
+    let sim = Simulator::new().with_failures(vec![
+        ScriptedFailure::new(
+            "b2_finish_large_file",
+            1,
+            400,
+            "bad_request",
+            "not finished",
+        ),
+        ScriptedFailure::new(
+            "b2_finish_large_file",
+            2,
+            400,
+            "bad_request",
+            "not finished",
+        ),
+        ScriptedFailure::new("b2_get_file_info", 1, 404, "not_found", "file not found"),
+    ]);
+    let bucket = sim.seed("finish-reconcile-missing");
+    let client = lost_finish_client(&sim, FirstFinish::LoseResponse).await;
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "unfinished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout, "{error:?}");
+    assert_eq!(error.status(), None);
+}
+
+#[cfg(feature = "simulator")]
+async fn resume_after_unknown_finish(
+    first: FirstFinish,
+) -> Result<b2_sdk::UploadResult, b2_sdk::Error> {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("resume-finish-race");
+    let start = Request::post("/b2api/v4/b2_start_large_file")
+        .header("authorization", "simulator-token")
+        .body(Bytes::from(
+            serde_json::json!({"bucketId":bucket,"fileName":"shared"}).to_string(),
+        ))
+        .unwrap();
+    assert!(sim.execute(start).await.unwrap().status().is_success());
+    let client = lost_finish_client(&sim, first).await;
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "shared",
+            Bytes::from(vec![b'A'; 5_000_001]),
+            UploadOptions::default().resume(true),
+        )
+        .await;
+    assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_list_parts"), Some(&1));
+    result
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_resume_rejects_competing_writers_bytes() {
+    let error = resume_after_unknown_finish(FirstFinish::CompetingWriter)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_resume_retry_accepts_matching_ordered_parts() {
+    let file = resume_after_unknown_finish(FirstFinish::LoseRequest)
+        .await
+        .unwrap();
+    assert_eq!(file.content_length, 5_000_001);
+    assert_eq!(file.file_name, "shared");
 }
 
 #[cfg(feature = "simulator")]
