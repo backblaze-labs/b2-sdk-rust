@@ -331,10 +331,7 @@ impl Drop for CancelGuard {
         if let Some(id) = self.id.take() {
             let client = self.client.clone();
             self.runtime.spawn(async move {
-                super::large_upload::background_cleanup_failed(&id, async {
-                    cancel(&client, &id).await.is_err()
-                })
-                .await;
+                let _ = super::large_upload::cancel_large_file_in_background(&client, &id).await;
             });
         }
     }

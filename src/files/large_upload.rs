@@ -2,7 +2,7 @@
 use crate::error::Error;
 use crate::files::FilesClient;
 use crate::files::upload::{UploadBody, UploadOptions, UploadResult, UploadVerification};
-use crate::retry::{CallClass, RetryPolicy};
+use crate::retry::{self, CallClass};
 use crate::transport::RequestBody;
 use crate::types::{BucketId, Encryption, FileId, Sha1Digest, file::FileVersion};
 use bytes::{Bytes, BytesMut};
@@ -10,7 +10,6 @@ use futures_util::StreamExt;
 use http::{HeaderValue, Request, header};
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
-use std::io::Write;
 use std::time::Duration;
 
 fn checked_part_size(size: u64, address_limit: u64) -> Result<usize, Error> {
@@ -150,29 +149,36 @@ async fn cancel_large_file(
         .await
 }
 
-/// Bound detached cleanup while leaving room for every API attempt and retry delay.
-pub(super) async fn background_cleanup_failed(
+/// Cancel a detached upload with a separate deadline for each API attempt.
+pub(super) async fn cancel_large_file_in_background(
+    client: &crate::Client,
     id: &FileId,
-    cleanup: impl Future<Output = bool>,
-) -> bool {
-    // Client::new uses the default policy. Every retry may sleep up to cap,
-    // including when B2 supplies Retry-After.
-    let policy = RetryPolicy::default();
-    let attempts = policy.tries(CallClass::Api).max(1);
-    let deadline = Duration::from_secs(30)
-        .saturating_mul(attempts)
-        .saturating_add(policy.cap.saturating_mul(attempts - 1));
-    match tokio::time::timeout(deadline, cleanup).await {
-        Ok(failed) => failed,
-        Err(_) => {
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "B2 background multipart cleanup timed out for unfinished file ID {:?}",
-                id.as_str()
-            );
-            true
-        }
-    }
+) -> Result<(), Error> {
+    const ENDPOINT: &str = "b2_cancel_large_file";
+    const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60);
+    let body = Bytes::from(serde_json::json!({"fileId": id}).to_string());
+    let (policy, sleeper, seed) = client.upload_retry_settings();
+    retry::run(
+        policy,
+        sleeper,
+        CallClass::Api,
+        retry::idempotency_of(ENDPOINT),
+        seed,
+        |_| async {
+            let response =
+                tokio::time::timeout(ATTEMPT_TIMEOUT, client.post_json(ENDPOINT, body.clone()))
+                    .await
+                    .map_err(|_| {
+                        Error::timeout("background multipart cancel attempt timed out")
+                    })??;
+            if !response.status().is_success() {
+                return Err(client.upload_response_error(&response, &[], None, false));
+            }
+            Ok(())
+        },
+    )
+    .await
+    .map_err(|error| error.with_orphaned_upload(id))
 }
 
 impl Drop for CancelOnDrop {
@@ -185,15 +191,10 @@ impl Drop for CancelOnDrop {
             let client = self.client.clone();
             let completion = self.cleanup_tracker.as_ref().map(|tracker| tracker.start());
             handle.spawn(async move {
-                let cleanup = async {
-                    if let Some(tasks) = tasks.as_mut() {
-                        while tasks.join_next().await.is_some() {}
-                    }
-                    !cancel_large_file(&client, &id)
-                        .await
-                        .is_ok_and(|response| response.status().is_success())
-                };
-                let failed = background_cleanup_failed(&id, cleanup).await;
+                if let Some(tasks) = tasks.as_mut() {
+                    while tasks.join_next().await.is_some() {}
+                }
+                let failed = cancel_large_file_in_background(&client, &id).await.is_err();
                 if let Some(completion) = completion {
                     completion.complete(failed);
                 }
@@ -1726,24 +1727,31 @@ mod start_cleanup_tests {
         let (sim, bucket, client) =
             malformed_start_client(CancelReply::Stalled(dropped.clone()), None).await;
         let files = client.files();
+        let tracker = crate::files::upload::CleanupTracker::default();
         let upload = files.upload(
             &bucket,
             "dropped-cleanup",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .cleanup_tracker(tracker.clone()),
         );
         let result = tokio::time::timeout(Duration::from_secs(1), upload).await;
         assert!(result.is_err());
         assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
 
-        // Five 30s attempts plus four delays capped at 64s leave 406s for cleanup.
-        tokio::time::sleep(Duration::from_secs(407)).await;
+        // A timed-out cancel has an unknown outcome and does not qualify for retry.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(61), tracker.wait())
+                .await
+                .expect("stalled background attempt should time out"),
+        );
         assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&2));
         assert_eq!(
             dropped.load(Ordering::SeqCst),
             2,
-            "background cancel exceeded its deadline"
+            "background cancel future must be dropped after its attempt timeout"
         );
     }
 
@@ -1800,9 +1808,11 @@ mod start_cleanup_tests {
         }
     }
 
-    async fn assert_background_cancel_retries(compose: bool) {
+    async fn retry_after_cancel_client(
+        failed_attempts: u64,
+    ) -> (Arc<RetryAfterCancel>, crate::types::BucketId, Client) {
         let sim = Simulator::new().with_failures(
-            (1..=4)
+            (1..=failed_attempts)
                 .map(|attempt| {
                     ScriptedFailure::new(
                         "b2_cancel_large_file",
@@ -1816,7 +1826,7 @@ mod start_cleanup_tests {
         );
         let bucket = sim.seed("background-cancel-retry");
         let transport = Arc::new(RetryAfterCancel {
-            simulator: sim.clone(),
+            simulator: sim,
             attempts: AtomicUsize::new(0),
         });
         let client = Client::new(
@@ -1829,6 +1839,12 @@ mod start_cleanup_tests {
         )
         .await
         .unwrap();
+        (transport, bucket, client)
+    }
+
+    async fn assert_background_cancel_retries(compose: bool) {
+        let (transport, bucket, client) = retry_after_cancel_client(4).await;
+        let sim = &transport.simulator;
         let list_unfinished = || async {
             let response = client
                 .send_api(
@@ -1905,6 +1921,27 @@ mod start_cleanup_tests {
     #[tokio::test(start_paused = true)]
     async fn background_compose_cancel_honors_retry_after() {
         assert_background_cancel_retries(true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_cancel_exhaustion_preserves_orphan_id() {
+        let (transport, bucket, client) = retry_after_cancel_client(5).await;
+        let start = client
+            .files()
+            .start_large_file(&bucket, "exhausted-cancel", &UploadOptions::default())
+            .await
+            .unwrap();
+        let id = start.file_id;
+        let error = tokio::time::timeout(
+            Duration::from_secs(408),
+            super::cancel_large_file_in_background(&client, &id),
+        )
+        .await
+        .expect("background cancel must finish after the fifth response")
+        .unwrap_err();
+        assert_eq!(error.status(), Some(429));
+        assert_eq!(error.orphaned_file_id(), Some(&id));
+        assert_eq!(transport.attempts.load(Ordering::SeqCst), 5);
     }
 
     #[tokio::test(start_paused = true)]

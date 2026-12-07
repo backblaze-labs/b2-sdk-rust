@@ -1,0 +1,3 @@
+kind: Fixed
+body: Bound each background multipart cancellation attempt and preserve Retry-After delays without writing cleanup diagnostics to stderr.
+time: 2026-12-07T14:42:54.848396-06:00
