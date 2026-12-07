@@ -168,6 +168,49 @@ fn api_ingress_redacts_header_values_and_named_credentials() {
     }
 }
 
+fn assert_api_message_redacted(message: String, expected: &str) {
+    let body = serde_json::json!({"code": "access_denied", "message": message});
+    let error = Error::from_api_response(&resp(403, &body.to_string(), &[]));
+    assert_redacted(&error, CANARY);
+    assert_eq!(error.b2_code(), Some("access_denied"));
+    assert_eq!(error.message(), expected);
+    assert!(error.to_string().contains("bucket access denied"));
+    assert!(format!("{error:?}").contains("bucket access denied"));
+}
+
+#[test]
+fn api_message_redacts_authorization_token_and_retains_reason() {
+    assert_api_message_redacted(
+        format!(
+            r#"bucket access denied: {{"authorizationToken":"{CANARY}","reason":"scope mismatch"}}"#
+        ),
+        r#"bucket access denied: {"authorizationToken":"[REDACTED]","reason":"scope mismatch"}"#,
+    );
+}
+
+#[test]
+fn api_message_redacts_escaped_authorization_token_and_retains_reason() {
+    assert_api_message_redacted(
+        format!(
+            r#"bucket access denied: {{\"authorizationToken\":\"{CANARY}\",\"reason\":\"scope mismatch\"}}"#
+        ),
+        r#"bucket access denied: {\"authorizationToken\":\"[REDACTED]\",\"reason\":\"scope mismatch\"}"#,
+    );
+}
+
+#[test]
+fn api_message_retains_benign_reason_and_b2_code() {
+    let reason = r#"bucket access denied: {\"reason\":\"scope mismatch\"}"#;
+    let body = serde_json::json!({"code": "access_denied", "message": reason});
+    let error = Error::from_api_response(&resp(403, &body.to_string(), &[]));
+    assert_eq!(error.b2_code(), Some("access_denied"));
+    assert_eq!(error.message(), reason);
+    assert_eq!(
+        error.to_string(),
+        format!("B2 API error (HTTP 403 access_denied): {reason}")
+    );
+}
+
 #[test]
 fn api_ingress_preserves_safe_structured_diagnostics_on_one_line() {
     let error = Error::from_api_response(&resp(
