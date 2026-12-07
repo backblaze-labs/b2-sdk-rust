@@ -3005,7 +3005,7 @@ async fn live_protected_deletion_is_access_denied() {
             .as_mut()
             .unwrap()["isFileLockEnabled"] = json!(true);
     }
-    for name in ["held", "compliance"] {
+    for name in ["compliance", "held"] {
         let id = json_of(&upload(&sim, &bucket, name, b"one").await)["fileId"]
             .as_str()
             .unwrap()
@@ -3061,4 +3061,17 @@ async fn live_revoked_and_unknown_key_deletion() {
     .await;
     assert_eq!(unknown.status(), 400);
     assert_eq!(code(&unknown), "bad_request");
+}
+
+#[tokio::test]
+async fn live_never_issued_key_deletion_is_bad_request() {
+    let sim = Simulator::new();
+    let response = api(
+        &sim,
+        "b2_delete_key",
+        json!({"applicationKeyId":"never-issued"}),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "bad_request");
 }
