@@ -1025,19 +1025,10 @@ impl FilesClient {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
         }
-        self.finish_large_with_digest(id, result?, expected_digest)
-            .await
+        self.finish_large(id, result?, expected_digest).await
     }
 
     pub(super) async fn finish_large(
-        &self,
-        id: &FileId,
-        hashes: Vec<String>,
-    ) -> Result<FileVersion, Error> {
-        self.finish_large_with_digest(id, hashes, None).await
-    }
-
-    async fn finish_large_with_digest(
         &self,
         id: &FileId,
         hashes: Vec<String>,
@@ -1279,8 +1270,7 @@ impl FilesClient {
             while let Some(joined) = tasks.join_next().await {
                 check_part_task(joined)?;
             }
-            self.finish_large_with_digest(&id, hashes, expected_digest)
-                .await
+            self.finish_large(&id, hashes, expected_digest).await
         }
         .await;
         if result.is_err() {

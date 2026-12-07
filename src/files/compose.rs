@@ -271,7 +271,8 @@ impl FilesClient {
                 };
                 hashes.push(digest);
             }
-            self.finish_large(&id, hashes).await
+            self.finish_large(&id, hashes, options.whole_file_sha1)
+                .await
         };
         let work = if let Some(token) = &options.cancellation {
             tokio::select! { biased; _ = token.cancelled() => Err(Error::new(crate::ErrorKind::Cancelled, "composition cancelled")), result = work => result }
