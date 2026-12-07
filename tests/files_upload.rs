@@ -3207,6 +3207,7 @@ enum FirstFinish {
     // Exercise the verified contentSha1 branch separately from normal multipart metadata.
     VerifiedContentSha1,
     WrongLength,
+    GatewayError(u16),
     LoseRequest,
     CompetingWriter,
 }
@@ -3253,6 +3254,15 @@ impl HttpTransport for LostFinish {
                 | FirstFinish::VerifiedContentSha1
                 | FirstFinish::WrongLength => {
                     self.inner.execute(request).await?;
+                }
+                FirstFinish::GatewayError(status) => {
+                    assert!(self.inner.execute(request).await?.status().is_success());
+                    return Ok(Response::builder()
+                        .status(status)
+                        .body(Bytes::from_static(
+                            br#"{"code":"internal_error","message":"gateway error"}"#,
+                        ))
+                        .unwrap());
                 }
                 FirstFinish::LoseRequest => {}
                 FirstFinish::CompetingWriter => {
@@ -3445,6 +3455,31 @@ async fn multipart_finish_reconciliation_propagates_lookup_error_without_cleanup
     assert_eq!(error.b2_code(), Some("access_denied"));
     assert_eq!(error.orphaned_file_id(), None);
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_gateway_errors_preserve_status_without_cleanup() {
+    for status in [500, 502, 504] {
+        let sim = b2_sdk::transport::Simulator::new();
+        let bucket = sim.seed("finish-gateway-error");
+        let client = lost_finish_client(&sim, FirstFinish::GatewayError(status)).await;
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "finished",
+                Bytes::from(vec![1; 5_000_001]),
+                UploadOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), Some(status));
+        assert_eq!(error.orphaned_file_id(), None, "HTTP {status}");
+        assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+        assert_eq!(sim.calls().get("b2_get_file_info"), None);
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    }
 }
 
 #[cfg(feature = "simulator")]
