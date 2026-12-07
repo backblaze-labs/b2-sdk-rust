@@ -1,5 +1,7 @@
 #![cfg(all(feature = "unstable-data-plane", feature = "simulator"))]
 //! Replication setup contracts through the public API and simulator.
+#![allow(clippy::field_reassign_with_default)]
+
 use b2_sdk::buckets::replication_helper::{ReplicationOptions, setup_replication};
 use b2_sdk::transport::{BoxFuture, HttpTransport, Simulator, TransportError};
 use b2_sdk::{Client, ClientOptions};
@@ -193,13 +195,11 @@ async fn bucket_replication_helper_r2_preserves_rules_and_idempotent() {
     let source_config = json!({"asReplicationSource":{"sourceApplicationKeyId":"source-key","replicationRules":[existing_rule.clone()],"futureSource":"preserve"}});
     client
         .buckets()
-        .update(
-            &source,
-            BucketUpdate {
-                replication_configuration: Some(source_config),
-                ..Default::default()
-            },
-        )
+        .update(&source, {
+            let mut update = BucketUpdate::default();
+            update.replication_configuration = Some(source_config);
+            update
+        })
         .await
         .unwrap();
     capture.calls.lock().unwrap().clear();
@@ -263,13 +263,11 @@ async fn bucket_replication_helper_r3_preserves_mappings_and_conflicts() {
     let mapping = json!({"asReplicationDestination":{"sourceToDestinationKeyMapping":{"other-source":"other-dest"},"futureDestination":"preserve"}});
     client
         .buckets()
-        .update(
-            &destination,
-            BucketUpdate {
-                replication_configuration: Some(mapping),
-                ..Default::default()
-            },
-        )
+        .update(&destination, {
+            let mut update = BucketUpdate::default();
+            update.replication_configuration = Some(mapping);
+            update
+        })
         .await
         .unwrap();
     capture.calls.lock().unwrap().clear();
@@ -388,13 +386,11 @@ async fn bucket_replication_helper_r8_status_disabled_hidden_unauthorized() {
     let config = json!({"asReplicationSource":{"sourceApplicationKeyId":"key","replicationRules":[{"replicationRuleName":"disabled","destinationBucketId":"other","isEnabled":false}]}});
     client
         .buckets()
-        .update(
-            &bucket,
-            BucketUpdate {
-                replication_configuration: Some(config),
-                ..Default::default()
-            },
-        )
+        .update(&bucket, {
+            let mut update = BucketUpdate::default();
+            update.replication_configuration = Some(config);
+            update
+        })
         .await
         .unwrap();
     let rules = replication_status(&client.buckets(), &bucket)
@@ -602,13 +598,11 @@ async fn replication_helper_priority_adds_five_and_saturates() {
         let raw = json!({"asReplicationSource":{"sourceApplicationKeyId":"key","replicationRules":[{"replicationRuleName":"existing","destinationBucketId":"other","isEnabled":true,"priority":old}]}});
         client
             .buckets()
-            .update(
-                &source,
-                BucketUpdate {
-                    replication_configuration: Some(raw),
-                    ..Default::default()
-                },
-            )
+            .update(&source, {
+                let mut update = BucketUpdate::default();
+                update.replication_configuration = Some(raw);
+                update
+            })
             .await
             .unwrap();
         let result = setup_replication(
@@ -642,13 +636,11 @@ async fn replication_helper_conflicting_named_rule_and_third_rule_send_no_update
         let raw = json!({"asReplicationSource":{"sourceApplicationKeyId":"key","replicationRules":[{"replicationRuleName":"same","destinationBucketId":destination.as_str(),"fileNamePrefix":if disabled { "" } else { "old/" },"isEnabled":!disabled,"priority":128}]}});
         client
             .buckets()
-            .update(
-                &source,
-                BucketUpdate {
-                    replication_configuration: Some(raw),
-                    ..Default::default()
-                },
-            )
+            .update(&source, {
+                let mut update = BucketUpdate::default();
+                update.replication_configuration = Some(raw);
+                update
+            })
             .await
             .unwrap();
         capture.calls.lock().unwrap().clear();
@@ -682,13 +674,11 @@ async fn replication_helper_conflicting_named_rule_and_third_rule_send_no_update
     let raw = json!({"asReplicationSource":{"sourceApplicationKeyId":"key","replicationRules":[rule.clone(),rule]}});
     client
         .buckets()
-        .update(
-            &source,
-            BucketUpdate {
-                replication_configuration: Some(raw),
-                ..Default::default()
-            },
-        )
+        .update(&source, {
+            let mut update = BucketUpdate::default();
+            update.replication_configuration = Some(raw);
+            update
+        })
         .await
         .unwrap();
     capture.calls.lock().unwrap().clear();

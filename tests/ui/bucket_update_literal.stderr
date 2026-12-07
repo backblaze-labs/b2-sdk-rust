@@ -1,0 +1,5 @@
+error[E0639]: cannot create non-exhaustive struct using struct expression
+ --> tests/ui/bucket_update_literal.rs:4:13
+  |
+4 |     let _ = BucketUpdate { ..Default::default() };
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

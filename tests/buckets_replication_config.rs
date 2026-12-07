@@ -1,4 +1,5 @@
 #![cfg(all(feature = "unstable-data-plane", feature = "simulator"))]
+#![allow(clippy::field_reassign_with_default)]
 
 use b2_sdk::buckets::replication::{
     ReplicationConfiguration, ReplicationDestination, ReplicationRule, ReplicationSource,
@@ -131,9 +132,10 @@ async fn bucket_replication_config_r4_empty_config_invalid_no_calls() {
             .kind(),
         ErrorKind::InvalidConfig
     );
-    let update = BucketUpdate {
-        replication_configuration: Some(invalid),
-        ..Default::default()
+    let update = {
+        let mut update = BucketUpdate::default();
+        update.replication_configuration = Some(invalid);
+        update
     };
     assert_eq!(
         client
@@ -174,9 +176,10 @@ async fn bucket_replication_config_r5_rule_validation_table() {
                 .kind(),
             ErrorKind::InvalidConfig
         );
-        let update = BucketUpdate {
-            replication_configuration: Some(config),
-            ..Default::default()
+        let update = {
+            let mut update = BucketUpdate::default();
+            update.replication_configuration = Some(config);
+            update
         };
         assert_eq!(
             client

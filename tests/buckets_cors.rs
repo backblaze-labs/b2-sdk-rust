@@ -1,5 +1,7 @@
 #![cfg(all(feature = "unstable-data-plane", feature = "simulator"))]
 //! Bucket CORS contracts over the public API and offline simulator.
+#![allow(clippy::field_reassign_with_default)]
+
 use b2_sdk::buckets::cors::{CorsOperation, CorsRule};
 use b2_sdk::buckets::{BucketCreate, BucketUpdate};
 use b2_sdk::transport::{BoxFuture, HttpTransport, Simulator, TransportError};
@@ -190,9 +192,10 @@ async fn bucket_cors_r5_invalid_rules_rejected_no_calls() {
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidConfig);
-        let update = BucketUpdate {
-            cors_rules: Some(raw),
-            ..Default::default()
+        let update = {
+            let mut update = BucketUpdate::default();
+            update.cors_rules = Some(raw);
+            update
         };
         let error = client.buckets().update(&id, update).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidConfig);

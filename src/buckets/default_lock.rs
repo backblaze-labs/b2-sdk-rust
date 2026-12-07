@@ -13,9 +13,11 @@
 //! // Create with Object Lock enabled; submit the retention in a later update.
 //! let create = BucketCreate { file_lock_enabled: Some(true), ..Default::default() };
 //! let retention = DefaultRetention::new(RetentionMode::Governance, RetentionPeriod::Days(7))?;
-//! let set = BucketUpdate { default_retention: RetentionUpdate::Set(retention), ..Default::default() };
+//! let mut set = BucketUpdate::default();
+//! set.default_retention = RetentionUpdate::Set(retention);
 //! let keep = BucketUpdate::default();
-//! let clear = BucketUpdate { default_retention: RetentionUpdate::Clear, ..Default::default() };
+//! let mut clear = BucketUpdate::default();
+//! clear.default_retention = RetentionUpdate::Clear;
 //! assert!(DefaultRetention::new(RetentionMode::Compliance, RetentionPeriod::Years(0)).is_err());
 //! # let _ = (create, set, keep, clear);
 //! # Ok::<(), b2_sdk::Error>(())

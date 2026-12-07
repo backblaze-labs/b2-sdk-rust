@@ -7,6 +7,8 @@
 //! `deleteFiles`. Clients reading configuration need `listBuckets` and `readBucketReplications`;
 //! clients writing need `writeBuckets` and `writeBucketReplications`. Provision and check those
 //! permissions separately. The simulator stores configuration but does not replicate files.
+#![allow(clippy::field_reassign_with_default)]
+
 use crate::buckets::replication::{
     ReplicationConfiguration, ReplicationDestination, ReplicationRead, ReplicationRule,
     ReplicationSource,
@@ -198,19 +200,21 @@ pub async fn setup_replication(
             );
     }
     if destination_changed {
-        let mut update = BucketUpdate {
-            replication_configuration: Some(
-                serde_json::json!({"asReplicationDestination":destination_side}),
-            ),
-            ..Default::default()
+        let mut update = {
+            let mut update = BucketUpdate::default();
+            update.replication_configuration =
+                Some(serde_json::json!({"asReplicationDestination":destination_side}));
+            update
         };
         update.if_revision_is = Some(destination_bucket.revision);
         destination_client.update(destination_id, update).await?;
     }
     if source_changed {
-        let mut update = BucketUpdate {
-            replication_configuration: Some(serde_json::json!({"asReplicationSource":source_side})),
-            ..Default::default()
+        let mut update = {
+            let mut update = BucketUpdate::default();
+            update.replication_configuration =
+                Some(serde_json::json!({"asReplicationSource":source_side}));
+            update
         };
         update.if_revision_is = Some(source_bucket.revision);
         if let Err(error) = source_client.update(source_id, update).await {
