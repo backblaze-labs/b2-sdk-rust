@@ -239,6 +239,36 @@ fn api_message_redacts_structured_credential_value_and_retains_reason() {
 }
 
 #[test]
+fn api_message_redacts_composite_json_header_and_retains_reason() {
+    assert_api_message_redacted(
+        format!(r#"bucket access denied: Cookie: {{"sid":"{CANARY}"}}; scope mismatch"#),
+        "bucket access denied: Cookie: [REDACTED]; scope mismatch",
+    );
+}
+
+#[test]
+fn api_message_redacts_escaped_structured_value_and_retains_reason() {
+    let message = serde_json::json!({
+        "applicationKey": [{"value": format!("{{}}{CANARY}")}],
+        "reason": "scope mismatch",
+    })
+    .to_string();
+    let nested = serde_json::to_string(&message).unwrap();
+    assert_api_message_redacted(
+        format!("bucket access denied: {nested}"),
+        r#"bucket access denied: "{\"applicationKey\":[REDACTED],\"reason\":\"scope mismatch\"}""#,
+    );
+}
+
+#[test]
+fn api_message_redacts_unquoted_token_scheme_and_retains_reason() {
+    assert_api_message_redacted(
+        format!("bucket access denied: Authorization: Token {CANARY}; scope mismatch"),
+        "bucket access denied: Authorization: [REDACTED]; scope mismatch",
+    );
+}
+
+#[test]
 fn api_message_retains_benign_reason_and_b2_code() {
     let reason = r#"bucket access denied: {\"reason\":\"scope mismatch\"}"#;
     let body = serde_json::json!({"code": "access_denied", "message": reason});
