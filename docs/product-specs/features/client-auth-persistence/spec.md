@@ -15,7 +15,11 @@ The session-store mechanism (trait, in-memory default, refresh gate) is specifie
 `foundation/transport-auth` (R6, R8); this feature is the user-facing persistence capability built on it.
 Parity target: blazer `b2/accountinfo.go` (`AccountInfoFile`, `NewAccountInfoFile`, `ErrInvalidAccountInfo`),
 `b2/backend.go` (`authorizeAccount`, `usableCachedAuthData`, `reauthorizeAccount`) and `base/base.go` (`AuthData`).
-Items marked "recommendation (blazer silent)" are additions with no blazer counterpart.
+
+**Evidence.** Verified live: the store round-tripped and cleared a live session, and a reopened
+client successfully read the bucket. Saved-session wire format, host-policy rejections and exact
+reauthorization counts remain offline coverage.
+[Demo evidence](../../live-verification.md#client-behavior-and-inbound-webhooks).
 
 ## What it does
 Provides a file-backed session store. With it, `Client::new` loads a valid cached session (token, endpoints,
@@ -45,7 +49,7 @@ store directly sees `Invalid` for a corrupt or oversized file; `Client::new` tre
   `recommendedPartSize`, `absoluteMinimumPartSize` and the allowed buckets, prefix and capabilities as one JSON
   document with a `version` field, and MUST NOT persist the application key. (Blazer `AuthData` fields:
   `ApplicationKeyID, AccountID, AuthToken, APIURL, DownloadURL, S3URL, AbsMinPartSize, RecommendedPartSize,
-  AllowedBuckets, AllowedPrefix, AllowedCapabilities`; the `version` field is a recommendation, blazer silent.)
+  AllowedBuckets, AllowedPrefix, AllowedCapabilities`; the `version` field is a recommendation, blazer silent, unverified live.)
   — Verify: `file_store_never_writes_application_key` seeds a secret marker as the key and asserts the file
   bytes contain it 0 times; `round_trip_preserves_restricted_scope` for a key with a bucket and prefix.
 - **R2.** `Client::new` with a store holding a complete session for the same key ID MUST NOT call

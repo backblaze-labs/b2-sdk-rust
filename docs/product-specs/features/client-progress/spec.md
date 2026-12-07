@@ -13,6 +13,12 @@ From: `docs/product-specs/features/client-progress/intent.md` (Felipe Fumero). S
 Covers capability: `client.progress`.
 Parity target: blazer [progress reporter](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/progress.go), [writer](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/writer.go), [reader](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/reader.go), and [range reader](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/b2.go). Items marked "recommendation" have no blazer counterpart.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: upload/download updates were monotonic and terminal. Callback panic
+handling and forced cancellation remain offline coverage.
+[Demo evidence](../../live-verification.md#client-behavior-and-inbound-webhooks).
+
 ## What it does
 Lets a caller attach a progress callback to a single upload or download. The callback receives
 `(done: u64, total: i64)`; `total` is `-1` when unknown. Uploads report payload bytes as they are read for upload
@@ -32,7 +38,7 @@ before its length is known; `total = 0` for a known-empty source or a zero-lengt
 the previous `done`, so a caller cannot tell it apart by value. Always check the transfer's returned `Result`. The
 callback runs on its own task, never under a transfer lock, so a slow callback delays later updates but not the
 transfer, and re-entering the client from it is safe. A panic in the callback is caught without SDK logging,
-and disables further callbacks for that transfer (recommendation, blazer silent); the transfer itself continues.
+and disables further callbacks for that transfer (recommendation, blazer silent, unverified live); the transfer itself continues.
 The SDK emits no log output or logging dependency, as required by `docs/exec-plans/active/rust-sdk-build/decisions.md` §D4; the process panic hook may independently emit a panic payload.
 This applies when panics unwind; `panic = "abort"` cannot be caught.
 For a finite download range, `total` is the bytes actually available (clipped at end of file), not the requested
@@ -78,7 +84,7 @@ length.
   `progressSize`; `TestProgressMeterResetDoesNotDoubleCount`). — Verify:
   `multipart_retry_does_not_double_count_consumed_bytes`, `single_upload_retry_does_not_double_count_consumed_bytes`, `trailing_sha1_bytes_do_not_count_as_progress`.
 - **R9.** A panicking callback MUST NOT abort the transfer or poison the client; it is caught without SDK logging,
-  and further callbacks for that transfer are skipped (recommendation, blazer silent: an uncaught panic
+  and further callbacks for that transfer are skipped (recommendation, blazer silent, unverified live: an uncaught panic
   there ends the process). — Verify: `panicking_progress_callback_does_not_fail_upload`.
 - **R10.** A slow callback MUST NOT block the I/O path: producers only add to an atomic counter and wake the owner,
   which invokes synchronous callbacks on a blocking thread. — Verify: `slow_callback_does_not_block_upload_io`, `file_upload_progress_does_not_hold_tokio_blocking_pool`

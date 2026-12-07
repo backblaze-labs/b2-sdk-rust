@@ -12,6 +12,12 @@ implements: docs/product-specs/features/large-parallel-download/intent.md
 From: [intent](intent.md) (Felipe Fumero). Status: ready for review.
 Covers capability: `large.parallel_download`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: zero-byte download and ordered multipart download with whole-file
+checksum.
+[Demo evidence](../../live-verification.md#multipart-and-parallel-transfers).
+
 ## What it does
 Resolves a target (bucket and name, or a file ID) to an immutable file ID and content length, divides the
 length into fixed-size ranges, downloads them concurrently with `b2_download_file_by_id` under a semaphore, and

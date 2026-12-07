@@ -12,6 +12,12 @@ implements: docs/product-specs/features/keys-crud/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `keys.crud`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: create/list/delete, plus local zero-page-size rejection. The
+unknown-key classification fix landed after the live run (#110).
+[Demo evidence](../../live-verification.md#bucket-settings-and-keys).
+
 ## What it does
 Creates an application key (`b2_create_key`: `/b2api/v3/` for no scope or one bucket, `/b2api/v4/` for a
 multi-bucket scope, per blazer `base.CreateKey` / `CreateKeyMultiBucket`), lists key metadata with cursor
@@ -61,13 +67,13 @@ the secret. Mirrors Go `Client.CreateKey` / `ListKeys` / `Key.Delete` (`b2/key.g
   `maxKeyCount` and `startApplicationKeyId`, follows `nextApplicationKeyId`, and stops only when it is
   null or empty (blazer `Client.ListKeys` treats `""` as the end). `page_size` is `Option<u32>`: `None`
   sends 1,000 (the SDK default), above 10,000 is clamped to 10,000, and `Some(0)` fails locally
-  (recommendation, blazer silent: it omits `maxKeyCount` when zero). — Verify: `list_follows_cursor_until_null` with three pages including a short middle page.
+  (zero page size was rejected locally in live mode). — Verify: `list_follows_cursor_until_null` with three pages including a short middle page.
 - **R7.** The final batch MUST be yielded even when its cursor is null (blazer `Client.ListKeys` returns the
   last keys together with `io.EOF`; no dropped last page). — Verify:
   `list_yields_final_batch`.
 - **R8.** `keys().delete(key_id)` MUST send `b2_delete_key` with `applicationKeyId` and return the deleted
-  key metadata; deleting an unknown key MUST surface a classified not-found error (recommendation, blazer silent: its
-  `Key.Delete` discards the body and returns only the error; the response type is the same `Key`). — Verify:
+  key metadata; deleting an unknown key MUST surface a classified not-found error. The [live repro](../../live-verification.md#bucket-settings-and-keys) observed HTTP 400
+  `bad_request` with “application key does not exist.” The classification fix in #110 is covered offline. — Verify:
   `delete_by_id_and_not_found` using the mock transport.
 - **R9.** A null, absent or zero `expirationTimestamp` MUST map to `None`; a millisecond value MUST map to a UTC instant.
   — Verify: `expiry_maps_null_and_millis` fixture test.

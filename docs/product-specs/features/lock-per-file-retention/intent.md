@@ -42,8 +42,8 @@ All resolved; each is restated as a decision in the spec.
   `Unknown` is rejected locally (blazer rejects any mode other than governance/compliance before sending,
   `b2/lock.go` `FileRetention.validate`).
 - Return value. Resolved: the call returns the retention B2 reports (`UpdatedRetention`). Blazer discards the
-  response (`base/base.go` `File.UpdateFileRetention` passes a nil response), so this is a Rust
-  recommendation (blazer silent).
+  response (`base/base.go` `File.UpdateFileRetention` passes a nil response). The
+  [live demo](../../live-verification.md#object-lock-and-notifications) checked the returned identity and governance state.
 - Where the bypass flag lives. Resolved: `UpdateRetentionOptions`, owned by `lock-bypass-governance`.
 - Reading a retention the key cannot see. Resolved: `FileRetentionState::{Set, Unset, Unauthorized}` on the
   read side (the `isClientAuthorizedToRead` envelope, `internal/b2types/b2types.go` `FileRetentionResponse`).

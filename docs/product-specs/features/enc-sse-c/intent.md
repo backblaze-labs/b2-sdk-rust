@@ -49,7 +49,6 @@ All resolved; each is restated as a decision in the spec.
 - Whether the key ID is validated. Resolved: blazer imposes no format (`b2/ssec.go` `NewSSECKeyWithID` accepts
   any string; empty means no ID and no resume). Rust: the ID is optional and caller-chosen; an empty string and
   control characters (including CR/LF) are rejected, there is no separate length cap (the file-info budget of
-  2,048 bytes with SSE-C bounds it), and the SDK never derives it from the key. Blazer-silent
-  recommendation, consistent with `docs/b2-contracts.md` "SSE-C keys and identity".
+  2,048 bytes with SSE-C bounds it), and the SDK never derives it from the key. This SDK validation is unverified live and is consistent with `docs/b2-contracts.md` "SSE-C keys and identity".
 - Whether `b2_copy_part` takes a key. Resolved: no; blazer's `CopyPartRequest` has no encryption fields and
   Compose has no SSE-C option.

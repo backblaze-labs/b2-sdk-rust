@@ -12,6 +12,12 @@ implements: docs/product-specs/features/files-metadata/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `files.metadata`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: unfinished IDs returned HTTP 404 `not_found` from `b2_get_file_info`.
+See #111 for the corresponding spec correction.
+[Demo evidence](../../live-verification.md#files-and-native-urls).
+
 ## What it does
 Reads a file's metadata through `b2_get_file_info` by file ID, and by name through a one-result
 `b2_list_file_names` probe whose single entry already carries the metadata (blazer `base.GetFileInfoByName`). Returns size, content type, SHA-1 (or its

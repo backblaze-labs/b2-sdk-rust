@@ -48,9 +48,9 @@ Parity target: blazer `x/b2sim/sim.go` (package doc, `RoundTrip`, `Seed`, `Bucke
 All resolved (decision, then source):
 - Cargo feature gate versus always compiled: gated by a `simulator` cargo feature, compiled for the crate's own unit
   tests via `cfg(any(test, feature = "simulator"))`, and required by integration tests through `required-features`
-  (CI runs `--all-features`). Recommendation, blazer silent: its simulator is an ordinary importable package
+  (CI runs `--all-features`). This is simulator-only coverage. Its simulator is an ordinary importable package
   (`x/b2sim`) with no gate.
 - Fault injection in this feature or a follow-up: a small `with_failures` hook now, since `errors-retries` tests
-  need it. Recommendation, blazer silent: `x/b2sim` has no fault injection.
+  need it. This is simulator-only coverage. `x/b2sim` has no fault injection.
 - Pseudo-host: the simulator issues `http://b2sim.invalid` URLs (blazer `origin`); the client accepts them only
   through the `danger_` builder of `foundation/transport-auth` R6.

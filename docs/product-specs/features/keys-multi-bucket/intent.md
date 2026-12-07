@@ -36,4 +36,4 @@ sent. Omitting the scope entirely is the only way to get an account-wide key.
 
 ## Open questions
 - Whether duplicates in the ID list are rejected or deduplicated. Resolved in the spec: rejected
-  (recommendation; blazer is silent and forwards duplicates unchanged).
+  (local validation, exercised in the [live-mode demo](../../live-verification.md#bucket-settings-and-keys)).

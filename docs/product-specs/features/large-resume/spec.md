@@ -12,6 +12,12 @@ implements: docs/product-specs/features/large-resume/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `large.resume`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: seeded part length and digest, rejection of a changed source, then
+completion using the original source.
+[Demo evidence](../../live-verification.md#multipart-and-parallel-transfers).
+
 ## What it does
 With `resume` enabled, finds an unfinished large file of the same name in the bucket, lists its parts with
 `b2_list_parts`, compares each listed part's number, length and SHA-1 with the current source and layout,

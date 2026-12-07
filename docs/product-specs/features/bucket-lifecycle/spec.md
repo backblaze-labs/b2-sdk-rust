@@ -12,8 +12,14 @@ implements: docs/product-specs/features/bucket-lifecycle/intent.md
 From: [intent](../../../product-specs/features/bucket-lifecycle/intent.md) (Felipe Fumero). Status: ready for review.
 Covers capability: `bucket.lifecycle`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: rule intervals and create/read/keep/replace/clear. Local invalid-rule
+checks ran in live mode. Lifecycle execution was outside the checks.
+[Demo evidence](../../live-verification.md#bucket-settings-and-keys).
+
 ## What it does
-Serializes a list of `LifecycleRule` into `lifecycleRules` on create and update, parses them from list/get, and keeps or clears them per the `bucket-crud` rule. It validates each rule locally: a rule must set at least one day count, and day counts must be positive (recommendation, blazer silent: blazer performs no local lifecycle validation and the service rejects these rules).
+Serializes a list of `LifecycleRule` into `lifecycleRules` on create and update, parses them from list/get, and keeps or clears them per the `bucket-crud` rule. It validates each rule locally: a rule must set at least one day count, and day counts must be positive (the live-mode demo exercised local invalid-rule checks).
 
 ## What it does not do
 No evaluation of when a rule fires and no preview of which files it will delete; no per-file expiry; no Object Lock interaction (`bucket-default-lock` and the lock capabilities govern retention, and locked versions are not removed by a rule before retention ends). No helper that edits one rule in place.
@@ -24,7 +30,7 @@ A lifecycle rule deletes data irreversibly and the SDK cannot undo it, so an emp
 Sources: Core SDKs page §9 (defaults); the Blazer usage guide ("Work with buckets" and the matching
 reference rows); the B2 Native API v4 bucket endpoints. Where the usage guide and the Core SDKs page
 disagree, the Core SDKs page wins. Wire shapes were verified against blazer `internal/b2types/b2types.go`
-(path:line cited per requirement); anything blazer does not define is labeled "recommendation (blazer silent)".
+(path:line cited per requirement); Rust-specific choices are verified as described by each requirement.
 
 ## Requirements
 

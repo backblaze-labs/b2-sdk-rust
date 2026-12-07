@@ -36,7 +36,7 @@ All resolved; each is restated as a decision in the spec.
 - Representation of a hold the key cannot read. Resolved: `LegalHoldState::{ Known(LegalHold), Unset,
   Unauthorized }`, driven by the `isClientAuthorizedToRead` envelope (`internal/b2types/b2types.go`
   `LegalHoldResponse`). Blazer collapses unauthorized and unset to an empty string (`base/base.go`
-  `fileLockFromResponse`); the explicit variants are a Rust recommendation (blazer silent).
+  `fileLockFromResponse`); the explicit variants are a Rust recommendation (blazer silent, unverified live).
 - Writing an unrecognized hold value. Resolved: rejected locally; only `on` and `off` are sendable (blazer
   `b2/lock.go` `LegalHold.validate`).
 - Return value. Resolved: `UpdatedLegalHold` from the response (blazer discards it; recommendation).

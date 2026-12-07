@@ -49,4 +49,4 @@ host before any token is sent to them.
   1 MiB cap, never the key (blazer `b2/accountinfo.go`); spec R8.
 - Whether a host-allowlist override (for the local simulator) is a `danger_`-prefixed builder method or a
   cargo feature. Resolved: a `danger_`-prefixed builder method (blazer analogue: `InsecureAPIBase`,
-  `b2/b2.go`); the host allowlist itself is a recommendation, blazer silent; spec R6.
+  `b2/b2.go`); the host allowlist itself is a recommendation, blazer silent, unverified live; spec R6.

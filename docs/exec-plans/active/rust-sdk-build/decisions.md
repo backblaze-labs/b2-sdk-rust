@@ -168,9 +168,8 @@ No error, no buffering of the whole source, no automatic replay. Remove the `Inv
 - **#40, #41, #42, #43** (large-file uploads), **#52, #53** (SSE-B2 / SSE-C), **#55** (progress) are
   unblocked by **D1** (host) + **D2** (names). Implement them to their existing specs/plans; no separate
   decision is needed.
-- **Live-confirm only** — **#49** (retention clear form), **#50** (SSE-C re-key), **#51** (lock refusal
-  codes): build to the documented behavior and leave a one-line "confirm live before release" note. **Not**
-  a build blocker (already the master plan's position).
+- **Live verified at `4605252`** — **#49** (retention clear form), **#50** (SSE-C re-key), and
+  **#51** (Object Lock refusal codes). See the [recorded operations and exact statuses](../../../product-specs/live-verification.md).
 - **Logistics** — **#37** (demo repository remote): the demo stays local unless a remote is configured;
   this is not a code decision and does not block the build.
 

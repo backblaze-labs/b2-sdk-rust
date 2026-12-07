@@ -30,4 +30,4 @@ A typed `CorsRule` accepted by `BucketCreate` and `BucketUpdate`, and parsed bac
 
 ## Open questions
 All resolved; decisions are normative in `spec.md`.
-- Local validation scope: resolved. Blazer validates nothing locally for CORS rules (`b2/baseline.go:304-319` only converts them). The SDK checks non-empty rule name, non-empty `allowedOrigins`, non-empty `allowedOperations` and unique names before sending; recommendation (blazer silent), because the service rejects those requests anyway and no request blazer can send is blocked. Origin patterns and operation names are not validated. Spec R5.
+- Local validation scope: resolved. Blazer validates nothing locally for CORS rules (`b2/baseline.go:304-319` only converts them). The SDK checks non-empty rule name, non-empty `allowedOrigins`, non-empty `allowedOperations` and unique names before sending; these local checks passed in the [live-mode demo](../../live-verification.md#bucket-settings-and-keys). Origin patterns and operation names are not validated. Spec R5.

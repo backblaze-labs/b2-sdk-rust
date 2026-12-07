@@ -12,6 +12,11 @@ implements: docs/product-specs/features/large-compose-mixed/intent.md
 From: `docs/product-specs/features/large-compose-mixed/intent.md` (Felipe Fumero). Status: ready for review.
 Covers capability: `large.compose_mixed`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: upload–copy–upload retained exact order, length and whole-file SHA-1.
+[Demo evidence](../../live-verification.md#multipart-and-parallel-transfers).
+
 ## What it does
 Validates an ordered part list, calls `b2_start_large_file`, fills each part number in order with
 `b2_copy_part` (server-side, optional inclusive byte range) or `b2_upload_part` (caller bytes with SHA-1), then

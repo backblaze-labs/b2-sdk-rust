@@ -12,6 +12,13 @@ implements: docs/product-specs/features/bucket-replication-config/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `bucket.replication_config`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: source rule and destination key mapping persisted and matched
+readback. The exact partial-update request, unreadable-state protection and replication payload
+delivery remain unverified live.
+[Demo evidence](../../live-verification.md#bucket-settings-and-keys).
+
 ## What it does
 Models `ReplicationConfiguration { as_replication_source, as_replication_destination }` with both sides optional, serializes it on create and update, and parses it from list/get. For an update that supplies only one side it reads the bucket's current configuration, keeps the other side, and sends the merged result.
 
@@ -25,7 +32,7 @@ Sources: Core SDKs page §9 (defaults); the Blazer usage guide ("Work with bucke
 reference rows); the B2 Native API v4 bucket endpoints. Where the usage guide and the Core SDKs page
 disagree, the Core SDKs page wins. Wire shapes and behavior were verified against blazer
 (`internal/b2types/b2types.go`, `b2/baseline.go`, `b2/replication.go`, `docs/b2-contracts.md`; path:line cited per
-requirement); anything blazer does not define is labeled "recommendation (blazer silent)".
+requirement); Rust-specific choices are verified as described by each requirement.
 
 ## Requirements
 
@@ -33,8 +40,8 @@ requirement); anything blazer does not define is labeled "recommendation (blazer
 - **R2.** `BucketCreate::replication_configuration` MUST send the configuration on `b2_create_bucket` — Verify: unit test asserts the request body.
 - **R3.** `BucketUpdate::replication_configuration` of `None` MUST omit the key, leaving replication unchanged — Verify: serialization test asserts absence.
 - **R4.** A configuration with no source (empty `sourceApplicationKeyId` and no rules) and no destination MUST be rejected with `InvalidConfig` before sending, on both create and update (blazer `b2/baseline.go:326-334`, called at `:266` and `:430`) — Verify: test asserts `InvalidConfig` and zero transport calls.
-- **R5.** A rule MUST carry a non-empty `replicationRuleName` and a `destinationBucketId`, and more than two source rules MUST be rejected locally. Recommendation (blazer silent: the direct path does no per-rule validation; only the helper caps at two rules, `b2/replication.go:208-210`); the service enforces the same limits — Verify: table test over missing name, missing destination and three rules.
-- **R6.** A partial update (only one side supplied) MUST merge the unsupplied side from the bucket's current configuration and send both sides; supplying both sides replaces both with no merge (blazer `b2/baseline.go:336-368`, `b2/b2.go:371-388`). The current configuration is obtained by re-reading the bucket through `b2_list_buckets` (recommendation, blazer silent: blazer uses the handle's cached state), and the merged update SHOULD pass the read `revision` as `ifRevisionIs` — Verify: mock returns an existing configuration and the test asserts the sent body contains the preserved side byte-for-byte.
+- **R5.** A rule MUST carry a non-empty `replicationRuleName` and a `destinationBucketId`, and more than two source rules MUST be rejected locally. This validation remains unverified live (blazer silent: the direct path does no per-rule validation; only the helper caps at two rules, `b2/replication.go:208-210`); the service enforces the same limits — Verify: table test over missing name, missing destination and three rules.
+- **R6.** A partial update (only one side supplied) MUST merge the unsupplied side from the bucket's current configuration and send both sides; supplying both sides replaces both with no merge (blazer `b2/baseline.go:336-368`, `b2/b2.go:371-388`). The current configuration is obtained by re-reading the bucket through `b2_list_buckets` (recommendation, blazer silent, unverified live: blazer uses the handle's cached state), and the merged update SHOULD pass the read `revision` as `ifRevisionIs` — Verify: mock returns an existing configuration and the test asserts the sent body contains the preserved side byte-for-byte.
 - **R7.** If the current configuration is hidden (`isClientAuthorizedToRead: false`) or the read fails, a partial update MUST fail with a typed `ReplicationUnreadable` error and MUST NOT send `b2_update_bucket`; read failures retain the original error as a source, and a hidden configuration is never replaced from a partial input (blazer `b2/baseline.go:433-436`, `docs/b2-contracts.md:61-63`). An update with `replication_configuration` of `None` MUST still succeed against an unreadable configuration and leave it untouched (`b2/b2.go:345-348`) — Verify: mock returns the hidden envelope and the test asserts zero update calls; a second test with `None` asserts the update proceeds.
 - **R8.** `list`/`get` MUST parse `replicationConfiguration` (including the envelope), disabled rules and rules whose `priority` is absent (decoded as 0, as in blazer `b2types.go:611`), and MUST expose a hidden configuration as distinct from an absent one; an authorized `null` value or absent envelope means no configuration and permits first-time setup (blazer `base/base.go:975-985`) — Verify: parse test with a disabled rule, a missing priority, a hidden envelope and a `null`-sides envelope.
 

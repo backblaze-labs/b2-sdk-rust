@@ -12,6 +12,13 @@ implements: docs/product-specs/features/lock-per-file-retention/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `lock.per_file_retention`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: governance set, extension and clear with bypass, and HTTP 403
+`access_denied` when shortening compliance retention. Pre-epoch validation also ran locally in
+live mode.
+[Demo evidence](../../live-verification.md#object-lock-and-notifications).
+
 ## What it does
 Sets or updates the retention of one file version through `b2_update_file_retention`. Modes are
 `governance` (protected, removable or shortenable only with the `bypassGovernance` capability and an
@@ -47,7 +54,7 @@ Sources: Go SDK usage guide, "Apply Object Lock and legal hold"; B2 Object Lock 
   `retention_mode_wire_strings`, `retention_mode_unknown_roundtrip` and `unknown_mode_rejected_without_request`.
 - **R3.** `retain_until` MUST be a `SystemTime`/`DateTime` converted to integer milliseconds since the Unix
   epoch, sent as a JSON number; a value before the epoch MUST be rejected locally as `ErrorKind::InvalidConfig`
-  (recommendation, blazer silent: it only rejects the zero time). — Verify:
+  (local validation, exercised in the live-mode demo). — Verify:
   `retain_until_millis_conversion` and `retain_until_before_epoch_rejected`.
 - **R4.** `None` (clear retention) MUST send `"fileRetention": {"mode": null, "retainUntilTimestamp": null}`
   (both keys present, as blazer's `FileRetention` zero value does). It sets `bypassGovernance` only when the
@@ -97,8 +104,8 @@ authorized JSON POST helper and deserializes the response. `UpdateRetentionOptio
   serialized on this call (`b2/lock_wire_test.go`, "want explicit false").
 - Corrected: the earlier R4 said clearing must never set the bypass flag; clearing governance retention
   needs it when the caller opts in, so the flag follows the options, not the operation.
-- Blazer silent (recommendations): the `UpdatedRetention` return value, the pre-epoch rejection, the
-  three-way read state, and idempotent retry.
+- Rust additions include the `UpdatedRetention` return value and pre-epoch validation, both exercised
+  in live mode. The full three-way read state and idempotent retry remain offline coverage.
 
 ## How each constraint in the intent is met
 
@@ -115,7 +122,7 @@ Per-file retention uses an absolute timestamp. The SDK checks timestamp represen
 
 - `RetentionMode` catch-all: resolved, an `Unknown(String)` variant, read-only (rejected on write). Source:
   blazer `b2/lock.go`. (R2)
-- Return value: resolved, `UpdatedRetention` (recommendation, blazer silent). (R5)
+- Return value: `UpdatedRetention`. The [live verification](../../live-verification.md#object-lock-and-notifications) run checked the returned identity and governance state. (R5)
 - Bypass flag location: resolved, `UpdateRetentionOptions` from `lock-bypass-governance`. (R1, R4)
 - Unreadable retention: resolved, `FileRetentionState::Unauthorized`. (R6)
 

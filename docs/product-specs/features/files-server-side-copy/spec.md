@@ -12,6 +12,13 @@ implements: docs/product-specs/features/files-server-side-copy/intent.md
 From: [intent](intent.md) (Felipe Fumero). Status: ready for review.
 Covers capability: `files.server_side_copy`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: default copy kept source bytes and metadata, explicit replacement
+handled new and empty metadata, and an inclusive range copied the exact first byte. The isolated
+copy-part wire case remains offline coverage.
+[Demo evidence](../../live-verification.md#encryption-and-copy).
+
 ## What it does
 Copies a source file version (optionally an inclusive byte range) to a new file name in a chosen destination
 bucket of the same account, through `b2_copy_file`. Metadata is copied from the source by default or replaced

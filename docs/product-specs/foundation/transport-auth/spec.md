@@ -75,7 +75,7 @@ research and the Core SDKs page disagree, the Core SDKs page wins.
   Blazer is silent on a host allowlist and redirects; it checks only the scheme (`b2/b2.go`
   `validateServiceURL`: https required, http only for loopback or via `InsecureAPIBase`) and applies the
   same rule to URLs restored from a saved session. This requirement is therefore stricter than blazer by
-  design (recommendation, blazer silent); a saved session whose URLs fail validation MUST be discarded and
+  design (recommendation, blazer silent, unverified live); a saved session whose URLs fail validation MUST be discarded and
   re-authorized, as in blazer. — Verify: host tests accept both trusted domain apexes and pod hosts,
   reject HTTP, userinfo, malformed ports and lookalikes with `InvalidUrlHost`, and a wire test verifies
   that a 302 response is returned without following it or forwarding the token.
@@ -103,7 +103,7 @@ research and the Core SDKs page disagree, the Core SDKs page wins.
   see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D6.
 - **R9.** No whole-call timeout is set by default; the caller bounds an operation with a context/deadline.
   Connect and idle-pool timeouts have documented defaults (connect 10s, pool-idle 60s) — recommendation
-  (blazer silent: it uses Go's `http.DefaultTransport`, `base/base.go` `getTransport`, and no whole-call
+  (timeout defaults remain unverified live; blazer uses Go's `http.DefaultTransport`, `base/base.go` `getTransport`, and no whole-call
   timeout). — Verify: a test
   asserts a long transfer is not aborted by a client-level total timeout, and that a caller deadline does
   cancel it.
@@ -141,11 +141,11 @@ private permissions), storing a JSON document of token + endpoints + part sizes,
 - Endpoint trust domains: Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D1.
 - Host-allowlist override: resolved — a `danger_`-prefixed builder method, not a cargo feature. Blazer's
   analogue is the `InsecureAPIBase` option (`b2/b2.go`), also a builder-level opt-in, which supports the
-  choice; the allowlist itself is a recommendation (blazer silent). (R6)
+  choice; the allowlist itself is a recommendation (blazer silent, unverified live). (R6)
 - 401 handling for permission failures: resolved — no re-auth for code `unauthorized` or `access_denied`
   (the governance-lock refusal), re-auth for every other non-upload 401; blazer re-auths on all, the Core
   SDKs table and the live `access_denied` finding narrow it. (R4)
-- Connect / pool-idle defaults: resolved — 10s / 60s, recommendation (blazer silent). (R9)
+- Connect / pool-idle defaults: resolved — 10s / 60s, recommendation (blazer silent, unverified live). (R9)
 - Clock/token lifetime: resolved — no proactive expiry refresh; the session is refreshed only on a 401
   (blazer has no proactive refresh either; `base/base.go` `Action`). (R4)
 

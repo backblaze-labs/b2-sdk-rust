@@ -12,6 +12,12 @@ implements: docs/product-specs/features/bucket-inbound-webhook/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `bucket.inbound_webhook`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Local signature and event vectors passed in live mode, including `verify_and_parse`.
+End-to-end webhook delivery remains unverified.
+[Demo evidence](../../live-verification.md#client-behavior-and-inbound-webhooks).
+
 ## What it does
 Provides pure functions to authenticate and decode an incoming event-notification webhook:
 `verify_signature(raw_body, signature_header, secret)`, `parse_events(raw_body)` and
@@ -116,8 +122,8 @@ and a catch-all event-type variant. Deduplication is documented as the caller's 
   uses `eventTimestamp` as integer milliseconds, wraps events in `{ "events": [...] }`); `parse_events` does
   not return `EmptySecret` because it takes no secret; absent per-event fields no longer imply a parse
   error.
-- Blazer silent (recommendations): `verify_and_parse`, the `WebhookError` variant names, the `Unknown`
-  event-type variant, secret redaction type, and the exact known-event-type enum.
+- Rust-specific API choices include `verify_and_parse`, `WebhookError`, the event-type enum and
+  the redacting secret type. Local vectors cover verification, unknown events and redaction.
 
 ## How each constraint in the intent is met
 
@@ -135,7 +141,7 @@ and a catch-all event-type variant. Deduplication is documented as the caller's 
 - Schema forward compatibility: resolved, tolerate unknown fields and event types and absent per-event
   fields, matching blazer. (R7)
 - Event field list: resolved, blazer's eleven fields. (R7)
-- `verify_and_parse`: resolved, provided as a convenience (recommendation, blazer silent). (R6)
+- `verify_and_parse`: a convenience API exercised by local signature and event vectors in live mode. (R6)
 
 ## Areas of concern
 

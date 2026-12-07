@@ -29,7 +29,10 @@ Wave: 3. Depends on foundation (Wave 0) and files-list. The delete-version endpo
 7. A marker that vanished during deletion returns success for B2's HTTP 400 `file_not_present` (and 404 not-found where applicable), without treating other 400 errors as success. Test `reveal_tolerates_concurrent_removal` with a representative B2 error body.
 8. Expired-token 401 refreshes once for hide and for each reveal operation (R9). Tests: `hide_refreshes_once_on_expired_token` and `reveal_refreshes_once_on_expired_token`, exercising both list and delete refresh paths.
 9. Compile-time `assert_send` test inside `tokio::spawn`; `#[non_exhaustive]` on result types (R10).
-10. Rustdoc stating plainly that hide is not delete (no data removed, storage still billed) and that repeat hide adds another marker; changie fragment; fill the demo stub.
+10. Document that hiding preserves stored data and that B2 rejects a consecutive hide with HTTP 400
+    `already_hidden` (R6). The existing runtime rustdoc and simulator still describe or model
+    consecutive hides as stacking. The [live evidence](../../../product-specs/live-verification.md#hide-backfill)
+    records the discrepancy for a follow-up. Use a synthetic listing for the defensive stacked-marker reveal case.
 
 - **Simulator endpoint work:** Implement `b2_hide_file` as a new version marker with action `hide`, preserving previous versions; by-name reads and name listings must reflect a latest hide marker while version listing retains it, and deleting one marker must reveal the next version. Return the documented 404 `not_found` for a missing file and reject malformed bucket/name without mutation.
 - Add failing tests for stacked markers, exact-name isolation, hide/reveal, older-version preservation and missing-file errors, then run the existing demo checks offline with dedicated seeded fixtures. Sources: [hide file](https://www.backblaze.com/apidocs/b2-hide-file), [delete file version](https://www.backblaze.com/apidocs/b2-delete-file-version), and R1–R11.

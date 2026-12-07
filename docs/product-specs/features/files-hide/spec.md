@@ -12,6 +12,12 @@ implements: docs/product-specs/features/files-hide/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `files.hide`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: single-marker hide/reveal and repeat-hide refusal. The missing-name
+hide, concurrent removal and exact-name neighbor cases remain offline coverage.
+[Demo evidence](../../live-verification.md#hide-backfill).
+
 ## What it does
 `hide` calls `b2_hide_file` for a bucket and file name, creating a hide marker as the newest version of
 that name; older versions stay intact. `reveal` removes the newest hide marker for a name, restoring the
@@ -27,8 +33,9 @@ retry policy (`foundation/errors-retries`).
 ## Limits & caveats
 `b2_hide_file` takes `bucketId` and `fileName` and responds with `fileId`, `uploadTimestamp` and `action`
 (blazer `b2types.HideFileRequest/Response`; blazer fills the name from the request, and this SDK uses the
-response `fileName` when present, else the request name). Hiding an already-hidden name adds another marker
-(recommendation, blazer silent). Reveal reads the newest version of the exact name with one
+response `fileName` when present, else the request name). A second consecutive hide of the same name
+returns HTTP 400 `already_hidden` and creates no additional marker. The SDK surfaces that service
+error. Reveal reads the newest version of the exact name with one
 `b2_list_file_versions` call (`bucketId`, `prefix = name`, `startFileName = name`, `maxFileCount = 1`) and
 deletes it with `b2_delete_file_version` only if its action is `hide`. Blazer `Bucket.Reveal` lists with
 `prefix` only and takes the first entry whose name equals `name`; versions sort newest first within a name,
@@ -57,12 +64,15 @@ bypass flag (blazer `Reveal` calls `obj.Delete(ctx)` with no options).
   `NotHidden`. — Verify: `reveal_noop_when_newest_is_upload`.
 - **R5.** `reveal` MUST match the exact name, not a prefix: a different name sharing the prefix MUST NOT
   be affected. — Verify: `reveal_exact_name_not_prefix`.
-- **R6.** `reveal` MUST remove only one marker per call; if two stacked markers exist, one remains. —
-  Verify: `reveal_removes_one_of_two_markers`.
+- **R6.** If the latest version is already a hide marker, `hide` MUST surface B2 HTTP 400
+  `already_hidden` without treating it as success. `reveal` MUST still remove at most one
+  marker per call if a listing contains multiple markers. — Verify: [live verification](../../live-verification.md#hide-backfill)
+  covers the consecutive hide refusal and single-marker reveal. `reveal_removes_one_of_two_markers`
+  uses a synthetic listing to cover the defensive multiple-marker case.
 - **R7.** If the marker disappears between the read and the delete (not-found on delete), `reveal` MUST
   return success as already revealed (recommendation, blazer returns the error). — Verify: `reveal_tolerates_concurrent_removal`.
 - **R8.** Hiding a name that does not exist MUST surface the server's classified error rather than
-  succeeding silently (recommendation, blazer silent: its `Object.Hide` resolves the object first and
+  succeeding silently (recommendation, blazer silent, unverified live: its `Object.Hide` resolves the object first and
   raw `HideFile` forwards the server result). — Verify: `hide_missing_name_error_classified`.
 - **R9.** An expired-token 401 MUST refresh once through the shared gate for both hide and reveal. —
   Verify: `hide_refreshes_once_on_expired_token`.
@@ -76,7 +86,7 @@ bypass flag (blazer `Reveal` calls `obj.Delete(ctx)` with no options).
 
 `Files::hide(BucketId, name)` is one POST over the authorized session. `Files::reveal(BucketId, name)`
 composes two existing calls: a bounded read via the `files-list` version path to find the newest version of
-the exact name, then an internal `b2_delete_file_version` request on the marker's `fileId`, with no bypass flag. The separately scheduled `files-delete-version` feature may later expose the primitive publicly. The marker is recognized by the `FileEntry::HideMarker` variant from `files-list`, never by
+the exact name, then an internal `b2_delete_file_version` request on the marker's `fileId`, with no bypass flag. The delete primitive is also exposed by `files-delete-version`. The marker is recognized by the `FileEntry::HideMarker` variant from `files-list`, never by
 string comparison in this module. The returned `Revealed` enum has `Removed` and `NotHidden`; an absent name is `Err(NotFound)`.
 
 ## How each constraint in the intent is met
@@ -93,7 +103,7 @@ string comparison in this module. The returned `Revealed` enum has `Removed` and
 - Reveal on an uploaded newest version: resolved — returns `NotHidden`, no error; source blazer
   `Bucket.Reveal`. (R4)
 - Reveal on an absent name: resolved — not-found error; source blazer. (R11)
-- Repeat hide: resolved — adds another marker; documented; recommendation, blazer silent. (Limits & caveats)
+- Repeat hide: B2 rejects it with HTTP 400 `already_hidden`. See R6.
 
 ## Areas of concern
 

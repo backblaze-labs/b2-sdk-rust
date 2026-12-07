@@ -12,6 +12,12 @@ implements: docs/product-specs/features/files-list/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `files.list`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: scoped pagination, ordering and grouping. Request counts remain
+offline coverage.
+[Demo evidence](../../live-verification.md#files-and-native-urls).
+
 ## What it does
 Streams file entries from `b2_list_file_names` (the current visible version per name) and
 `b2_list_file_versions` (all versions, including hide markers). Both are lazy `Stream`s that request one
@@ -32,7 +38,7 @@ not stored files, so they MUST NOT be passed to a delete (blazer `listingTimesta
 a hide marker (blazer `GetFileInfoByName` relies on this: a hidden name is not found); use `list_versions` to see markers and older versions (see `files-hide`). The server limits
 `maxFileCount` per call; a requested size above 10,000 is clamped by the SDK to 10,000, matching blazer `b2/iterator.go`, and B2 may
 clamp lower. blazer's default page is 100 and `ListPageSize(0)` means default; this SDK's 1,000 default
-follows Core SDKs §9, and a zero size is rejected (recommendation, blazer silent on rejection). Dropping the stream
+follows Core SDKs §9, and a zero size is rejected (local validation, exercised in live mode). Dropping the stream
 simply stops requesting further pages; there is no server-side cursor state to release. `list_versions` also returns unfinished large files (`action: "start"`); blazer filters them out of object
 listings and keeps only `upload`, `copy` and `hide`, whereas this SDK yields them as `Started` entries.
 Mirrors Go `Bucket.List`, `ListPrefix`, `ListDelimiter`, `ListPageSize`, `ListHidden`.

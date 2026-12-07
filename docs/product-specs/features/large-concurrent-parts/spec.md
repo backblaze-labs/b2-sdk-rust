@@ -12,6 +12,12 @@ implements: docs/product-specs/features/large-concurrent-parts/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `large.concurrent_parts`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: two concurrent parts preserved order and checksum. The concurrency
+cap and abort behavior remain offline coverage.
+[Demo evidence](../../live-verification.md#multipart-and-parallel-transfers).
+
 ## What it does
 Runs the part uploads of `large.multipart` concurrently, bounded by a semaphore (default 4, range 1 to
 32). Each in-flight part owns its buffer and its own part upload URL. The first unrecoverable error aborts
@@ -38,7 +44,7 @@ Verified against blazer: each worker holds its own part URL (`b2/writer.go:638-6
 recorded by part index so finish is ordered (`base/base.go` `FinishLargeFile`); a failed part gets a fresh part URL
 that later parts keep (`b2/writer.go:1076-1115`, `docs/b2-contracts.md` Retries). Corrected: blazer's
 `ConcurrentUploads` default is 1, not 4 (`b2/writer.go:638-641`); 4 is the Core SDKs recommendation. Blazer has no
-upper cap; the 1..=32 range is a recommendation (blazer silent).
+upper cap; the 1..=32 range is a recommendation (blazer silent, unverified live).
 
 ## Requirements
 

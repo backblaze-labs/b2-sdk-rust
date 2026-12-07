@@ -34,7 +34,8 @@ To implement the SDK, start at the master build plan:
 
 Each capability has an intent and a spec under `product-specs/features/<slug>/`; the three shared modules
 are under `product-specs/foundation/<slug>/`. The full index and the 34-capability coverage table are in
-[product-specs/README.md](product-specs/README.md).
+[product-specs/README.md](product-specs/README.md). See the
+[live verification record](product-specs/live-verification.md) for observed behavior and coverage limits.
 
 ## Build plans
 

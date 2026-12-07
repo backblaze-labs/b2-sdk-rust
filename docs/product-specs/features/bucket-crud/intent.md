@@ -33,4 +33,4 @@ A `BucketsClient` reached through `Client::buckets()` with `create`, `get` (by n
 All resolved; the decisions are normative in `spec.md`.
 - `get` by name: resolved. `b2_list_buckets` with `bucketName`, then an exact-name match on the result, mirroring `Client.Bucket` (blazer `b2/b2.go:522-541`). Spec R4.
 - `ifRevisionIs` on update: resolved. The wire field is `ifRevisionIs` (blazer `internal/b2types/b2types.go:177`); it is an optional argument in the first version, and a service 409 `conflict` is the update-conflict error (blazer `b2/baseline.go:525-530`, `x/b2sim/sim.go:400-402`). Spec R7.
-- Whether `create` reports `existed`: resolved. Yes, as an additive return; recommendation (blazer silent). Spec R2.
+- Whether `create` reports `existed`: resolved. Yes, as an additive return, verified in the [live demo](../../live-verification.md#bucket-settings-and-keys). Spec R2.

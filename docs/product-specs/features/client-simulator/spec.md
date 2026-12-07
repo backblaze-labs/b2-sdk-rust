@@ -17,6 +17,9 @@ Parity target: blazer `x/b2sim/sim.go` (package doc, `RoundTrip`, `upload`, `upl
 `download`, `Seed`, `Buckets`, `Calls`) and `x/b2sim/sim_test.go`. Items marked "recommendation" have no blazer
 counterpart.
 
+**Evidence.** Offline by design. The live run exercised B2 separately from the simulator.
+[Demo evidence](../../live-verification.md#client-behavior-and-inbound-webhooks).
+
 ## What it does
 Provides `Simulator`, an `HttpTransport` that answers selected `/b2api/v4/` calls and v3 `b2_create_key`
 from in-memory state and the verbatim v4 fixtures. Supported (including these operations from blazer): `b2_authorize_account`, `b2_create_bucket`,
@@ -43,12 +46,12 @@ confirmation. The simulator also implements v3 and v4 `b2_create_key`, v4 `b2_li
 with version-preserving markers, and `b2_copy_file`/`b2_copy_part` with range, metadata and
 customer-key validation; synthetic download grants also enforce bucket, prefix, expiry and a disposition
 when one was bound at issuance. An unbound grant can use a response disposition override. Notification-rule calls
-store and validate bucket rules without delivering webhooks. Uploads, copies, and multipart starts apply explicit and bucket-default retention and legal holds; multipart completion preserves them. Default years use 365 days as in the sibling simulator; live B2 year-boundary behavior remains unverified. Retention and legal-hold updates retain exact-version state. Retention updates enforce the documented transition rules even for expired settings, matching the sibling simulator; deletion respects active retention and legal holds. Live B2 behavior for expired-setting updates and the refusal codes for compliance and legal hold remain unverified. This models key management
+store and validate bucket rules without delivering webhooks. Uploads, copies, and multipart starts apply explicit and bucket-default retention and legal holds; multipart completion preserves them. Default years use 365 days as in the sibling simulator; live B2 year-boundary behavior remains unverified. Retention and legal-hold updates retain exact-version state. Retention updates enforce the documented transition rules even for expired settings, matching the sibling simulator; deletion respects active retention and legal holds. Live B2 behavior for expired-setting updates remains unverified. For active settings, the [live verification](../../live-verification.md#object-lock-and-notifications) run observed HTTP 403 `access_denied` on compliance shortening and HTTP 401 `access_denied` on deletion under compliance retention or legal hold. These are live service observations, separate from simulator fixtures. This models key management
 but does not enforce key credentials or capabilities. Other paths outside `/b2api/v4/` return 404 `not_found`.
 A call without the simulator token or a valid synthetic download grant returns 401, and
 authorize without HTTP Basic returns 401 `unauthorized`. Every request, including rejected and unsupported ones,
 is counted in `calls()`. Do not report an example as verified because a simpler transfer passed. Behind the
-`simulator` cargo feature (recommendation, blazer silent; on in the crate's own tests and in `--all-features` CI).
+`simulator` cargo feature (simulator-only; on in the crate's own tests and in `--all-features` CI).
 Not for production use; the host allowlist override it needs is the `danger_`-prefixed builder from
 `foundation/transport-auth` (R6), since its URLs use `http://b2sim.invalid`.
 
@@ -87,7 +90,7 @@ Not for production use; the host allowlist override it needs is the `danger_`-pr
   upload and download paths) MUST allow setup and inspection. — Verify: `seed_buckets_and_calls_inspection`.
 - **R8.** Scripted failures (`with_failures`: match endpoint name, status, B2-shaped body, Nth call) MUST let tests
   drive the SDK retry and refresh paths deterministically; a scripted failure replaces the normal response and is
-  still counted in `calls()` (recommendation, blazer silent). — Verify: `scripted_503_then_success_exercises_retry`,
+  still counted in `calls()` (simulator-only). — Verify: `scripted_503_then_success_exercises_retry`,
   `scripted_401_expired_token_exercises_refresh`.
 - **R9.** All fixture-backed responses MUST deserialize with the SDK's own wire types, so a fixture or type drift
   fails a test. — Verify: `every_fixture_response_parses_with_core_types`.

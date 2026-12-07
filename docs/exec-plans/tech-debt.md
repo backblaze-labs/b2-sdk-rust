@@ -11,26 +11,15 @@ owner: team:applied-ai
 
 What is deliberately not done yet, and what to revisit. Add a line when a review or a run teaches something.
 
-## Deferred capabilities (specs and plans exist; not built in the first wave)
+## Live verification follow-ups
 
-- `client-sync` — one-way local-directory push. Spec and plan written; excluded from the autonomous build.
-- `large-compose-mixed` — compose from uploaded + server-side-copied parts. Spec and plan written; excluded.
+The [live verification record](../product-specs/live-verification.md) confirms default-retention clear
+(#49), SSE-C re-key with a destination ID (#50), and the tested compliance and legal-hold refusals
+(#51). The remaining unverified cases are listed alongside the observed behaviors.
 
-## Confirm live before release (built to the spec's recommendation; verify against a live bucket)
-
-- `bucket-default-lock`: the default-retention clear form `{"mode": null}` is a recommendation (blazer's
-  `Retention` type cannot express a clear). Confirm against a live bucket before release.
-- `enc-sse-c`: the SSE-C re-key path on copy carries one `#[ignore]` live test; run it once against a live
-  account before release.
-- `files-delete-version` / `lock-*`: the compliance- and legal-hold refusal codes are unverified live
-  (blazer's test policy cannot create compliance data); they use scripted fixtures. Verify live before release.
-
-## Module map to finalize as the code lands
-
-`ARCHITECTURE.md` lists the intended modules; a few are a file-or-directory decision made during
-implementation: `src/retry.rs` or `src/retry/`, `src/buckets.rs` or `src/buckets/`. New modules the table
-flags — `src/codec.rs`, `src/urls.rs`, `src/progress.rs`, `src/sync/` — are introduced by their feature's
-plan. Update `ARCHITECTURE.md` as each lands.
+- Align the hide simulator, runtime rustdoc and demo with B2's consecutive-hide refusal. The
+  [hide backfill](../product-specs/live-verification.md#hide-backfill) establishes HTTP 400
+  `already_hidden`. The SDK already surfaces that service response.
 
 ## Docs written after the API exists
 

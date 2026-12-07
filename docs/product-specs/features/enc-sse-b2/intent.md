@@ -39,6 +39,6 @@ All resolved; each is restated as a decision in the spec.
   `addServerSideEncryptionHeaders`).
 - Whether `SseB2` is allowed on copy. Resolved: yes, as `destinationServerSideEncryption` in the
   `b2_copy_file` body. Blazer's `Copy` only exposes SSE-C keys (`b2/copy.go`), so this is a recommendation
-  (blazer silent) that reuses blazer's copy body field names.
+  that reuses blazer's copy body field names. Explicit SSE-B2 on copy remains unverified live.
 - Clearing a bucket default. Resolved: not supported; omission keeps the default on update, and only
   SSE-B2/AES256 is accepted as a default (blazer `b2/b2.go` `canBeUsedAsBucketDefault`).

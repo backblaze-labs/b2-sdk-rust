@@ -12,6 +12,13 @@ implements: docs/product-specs/features/keys-multi-bucket/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `keys.multi_bucket`.
 
+> **Preview** — requires the off-by-default `unstable-data-plane` feature; may change before release.
+
+**Evidence.** Verified live: create/list preserved both bucket IDs and the prefix. Duplicate IDs
+were rejected locally during the live-mode run. Exact endpoint and request-shape assertions remain
+offline.
+[Demo evidence](../../live-verification.md#bucket-settings-and-keys).
+
 ## What it does
 Adds a bucket scope to key creation. With two or more bucket IDs it sends the v4 `bucketIds` array to `/b2api/v4/b2_create_key`; with
 exactly one ID it sends the legacy single `bucketId` (v3 shape) to `/b2api/v3/b2_create_key`; with an explicitly empty set or any empty
@@ -47,7 +54,7 @@ which the Rust API satisfies by not offering a list there.
 - **R5.** An absent scope (`None`) MUST send neither `bucketId` nor `bucketIds` (to `/b2api/v3/`, as blazer
   does), producing an account-wide key. — Verify: `no_scope_is_account_wide`.
 - **R6.** Duplicate IDs MUST be rejected as a validation error rather than silently deduplicated
-  (recommendation, blazer silent). —
+  (local validation, exercised in the live-mode demo). —
   Verify: `duplicate_ids_rejected`.
 - **R7.** A created or listed key MUST expose its scope as a list of bucket IDs regardless of which wire
   shape (`bucketId` or `bucketIds`) the response used; a non-empty `bucketIds` wins, else a non-empty
@@ -76,7 +83,7 @@ the transport; the encoding is a pure function that is unit-tested directly.
 
 ## Open questions from the intent
 
-- Duplicates: resolved — rejected, so a caller bug is visible; recommendation, blazer silent. (R6)
+- Duplicates: resolved — rejected, so a caller bug is visible; verified locally in live mode. (R6)
 
 ## Areas of concern
 

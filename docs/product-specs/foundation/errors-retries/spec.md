@@ -59,7 +59,7 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
   the `Retry-After` and `X-Bz-Request-Id` headers. `Retry-After` is parsed as integer seconds (blazer,
   `parseRetryAfterSeconds`: non-integer ignored, value <= 0 treated as absent); HTTP-date support is a
   recommendation (blazer ignores a date and falls back to backoff). `X-Bz-Request-Id` is a recommendation
-  (blazer silent). A non-JSON body becomes the message text, as in blazer `mkErr`. A missing field MUST yield `None`, not a default. — Verify: a table test over
+  (request-ID extraction remains unverified live). A non-JSON body becomes the message text, as in blazer `mkErr`. A missing field MUST yield `None`, not a default. — Verify: a table test over
   synthetic payloads (full, missing code, non-JSON body, HTTP-date `Retry-After`) asserting each accessor.
 - **R3.** `is_retryable()` MUST be true for 408, 429, 500, 502, 503, 504 and transient network failures
   (DNS, connect, reset, timeout), and false for 400, 403, `cap_exceeded`, `unauthorized`,
@@ -111,7 +111,7 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
   treats it as non-idempotent and has no reconciliation). — Verify: one test with a
   single-pass stream asserts exactly one attempt and the non-retryable error; one asserts zero retries of
   `b2_create_key` after a read timeout and one retry after a 429.
-- **R9.** (Recommendation, blazer silent; rule from the Core SDKs retry notes.) On a timeout from
+- **R9.** (Recommendation, blazer silent, unverified live; rule from the Core SDKs retry notes.) On a timeout from
   `b2_finish_large_file` followed by a 400 on retry, the executor MUST call
   `b2_get_file_info` and return success when the file exists with `action == "upload"`; otherwise it MUST
   return the original error. — Verify: a mock sequence (timeout, then 400, then a finalized file-info
@@ -157,7 +157,7 @@ deterministic tests.
 - Retry-After format: resolved — integer seconds as blazer; HTTP-date accepted as a recommendation. (R2)
 - Jitter width and exact try counting: resolved — +/-10%, total tries 5/20; recommendation where blazer
   differs (+/-1%, 6/21 attempts). (R5)
-- `b2_finish_large_file` reconciliation: resolved — implemented as R9, recommendation (blazer silent). (R9)
+- `b2_finish_large_file` reconciliation: resolved — implemented as R9, recommendation (blazer silent, unverified live). (R9)
 - Upload 429: resolved — sleep and retry the same upload URL; new URL only for 401/408/5xx/transport and
   the `more than one upload` 400 (blazer `Action`). (R7)
 
