@@ -1,0 +1,76 @@
+error[E0432]: unresolved imports `b2_sdk::retry::run_finish`, `b2_sdk::retry::run_upload`
+ --> tests/ui/data_plane_details.rs:1:45
+  |
+1 | use b2_sdk::retry::{CallClass, RetryPolicy, run_finish, run_upload};
+  |                                             ^^^^^^^^^^  ^^^^^^^^^^ no `run_upload` in `retry`
+  |                                             |
+  |                                             no `run_finish` in `retry`
+  |
+note: found an item that was configured out
+ --> src/retry/mod.rs
+  |
+  | #[cfg(feature = "unstable-data-plane")]
+  |       ------------------------------- the item is gated behind the `unstable-data-plane` feature
+  | pub async fn run_finish<T, FF, GF, Fin, Get>(
+  |              ^^^^^^^^^^
+note: found an item that was configured out
+ --> src/retry/mod.rs
+  |
+  | #[cfg(feature = "unstable-data-plane")]
+  |       ------------------------------- the item is gated behind the `unstable-data-plane` feature
+  | pub async fn run_upload<U, T, GF, UF, G, Up>(
+  |              ^^^^^^^^^^
+
+error[E0432]: unresolved import `b2_sdk::types::file`
+ --> tests/ui/data_plane_details.rs:2:20
+  |
+2 | use b2_sdk::types::file::{FileVersion, ListFileNamesResponse};
+  |                    ^^^^ could not find `file` in `types`
+  |
+note: found an item that was configured out
+ --> src/types/mod.rs
+  |
+  | #[cfg(feature = "unstable-data-plane")]
+  |       ------------------------------- the item is gated behind the `unstable-data-plane` feature
+  | pub mod file {
+  |         ^^^^
+
+error[E0432]: unresolved import `b2_sdk::types::upload`
+ --> tests/ui/data_plane_details.rs:3:20
+  |
+3 | use b2_sdk::types::upload::UploadUrlResponse;
+  |                    ^^^^^^ could not find `upload` in `types`
+  |
+note: found an item that was configured out
+ --> src/types/mod.rs
+  |
+  | #[cfg(feature = "unstable-data-plane")]
+  |       ------------------------------- the item is gated behind the `unstable-data-plane` feature
+  | pub mod upload;
+  |         ^^^^^^
+
+error[E0599]: no variant, associated function, or constant named `Upload` found for enum `CallClass` in the current scope
+ --> tests/ui/data_plane_details.rs:7:24
+  |
+7 |     let _ = CallClass::Upload;
+  |                        ^^^^^^ variant, associated function, or constant not found in `CallClass`
+
+error[E0609]: no field `upload_url_attempts` on type `RetryPolicy`
+ --> tests/ui/data_plane_details.rs:8:36
+  |
+8 |     let _ = RetryPolicy::default().upload_url_attempts;
+  |                                    ^^^^^^^^^^^^^^^^^^^ unknown field
+  |
+  = note: available fields are: `api_tries`, `transfer_tries`, `base`, `cap`, `jitter_frac`
+
+error[E0599]: no variant, associated function, or constant named `NonReplayableUpload` found for enum `b2_sdk::ErrorKind` in the current scope
+ --> tests/ui/data_plane_details.rs:9:24
+  |
+9 |     let _ = ErrorKind::NonReplayableUpload;
+  |                        ^^^^^^^^^^^^^^^^^^^ variant, associated function, or constant not found in `b2_sdk::ErrorKind`
+
+error[E0599]: no method named `is_lock_refusal` found for reference `&b2_sdk::Error` in the current scope
+  --> tests/ui/data_plane_details.rs:10:19
+   |
+10 |     let _ = error.is_lock_refusal();
+   |                   ^^^^^^^^^^^^^^^ method not found in `&b2_sdk::Error`

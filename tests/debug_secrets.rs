@@ -1,7 +1,6 @@
-use b2_sdk::{
-    Secret,
-    types::{auth::AuthorizeAccountResponse, upload::UploadUrlResponse},
-};
+#[cfg(feature = "unstable-data-plane")]
+use b2_sdk::types::upload::UploadUrlResponse;
+use b2_sdk::{Secret, types::auth::AuthorizeAccountResponse};
 
 fn redacted(value: &impl std::fmt::Debug, secret: &str) {
     for output in [format!("{value:?}"), format!("{value:#?}")] {
@@ -18,6 +17,7 @@ fn account_response_debug_redacts_token() {
     redacted(&value, "account-token-canary");
 }
 
+#[cfg(feature = "unstable-data-plane")]
 #[test]
 fn upload_response_debug_redacts_token_and_url() {
     let value: UploadUrlResponse = serde_json::from_value(serde_json::json!({
@@ -47,7 +47,7 @@ fn stored_session_debug_redacts_token() {
 }
 
 #[test]
-fn account_response_serializes_and_upload_token_requires_explicit_access() {
+fn account_response_serializes() {
     let mut value: AuthorizeAccountResponse =
         serde_json::from_str(include_str!("fixtures/v4/authorize_account_master.json")).unwrap();
     value.authorization_token = "wire-token-canary".into();
@@ -56,6 +56,11 @@ fn account_response_serializes_and_upload_token_requires_explicit_access() {
         "wire-token-canary"
     );
     redacted(&value, "wire-token-canary");
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn upload_token_requires_explicit_access() {
     let upload: UploadUrlResponse = serde_json::from_value(serde_json::json!({"bucketId":"bucket", "uploadUrl":"https://example.invalid/?Authorization=wire-token-canary", "authorizationToken":"wire-token-canary"})).unwrap();
     assert_eq!(upload.authorization_token.expose(), "wire-token-canary");
     assert_eq!(
@@ -165,6 +170,7 @@ async fn ordinary_connection_failure_preserves_url() {
     );
 }
 
+#[cfg(feature = "unstable-data-plane")]
 #[test]
 fn diagnostics_hide_only_credential_components() {
     for url in [

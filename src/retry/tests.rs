@@ -6,8 +6,12 @@
 //! module (R10) is a CI gate, not part of `make verify`; the revert-sensitivity check in the PR is
 //! the local evidence these tests catch a changed retry set or cap.
 
-use super::{CallClass, Idempotency, RetryPolicy, Sleeper, run, run_finish, run_upload};
-use crate::error::{Error, ErrorKind};
+use super::{CallClass, Idempotency, RetryPolicy, Sleeper, run};
+#[cfg(feature = "unstable-data-plane")]
+use super::{run_finish, run_upload};
+use crate::error::Error;
+#[cfg(feature = "unstable-data-plane")]
+use crate::error::ErrorKind;
 use crate::retry::policy::idempotency_of;
 use crate::transport::BoxFuture;
 use bytes::Bytes;
@@ -203,6 +207,7 @@ async fn r6_retry_after_on_4xx_is_not_honored() {
 
 // --- R7: upload-URL renewal, never re-login --------------------------------
 
+#[cfg(feature = "unstable-data-plane")]
 #[tokio::test]
 async fn r7_upload_503_fetches_new_url_and_never_authorizes() {
     let policy = RetryPolicy::default();
@@ -251,6 +256,7 @@ async fn r7_upload_503_fetches_new_url_and_never_authorizes() {
     );
 }
 
+#[cfg(feature = "unstable-data-plane")]
 #[tokio::test]
 async fn r7_upload_429_sleeps_and_reuses_same_url() {
     let policy = RetryPolicy::default();
@@ -297,6 +303,7 @@ async fn r7_upload_429_sleeps_and_reuses_same_url() {
 
 // --- R8: replayability and non-idempotent narrowing ------------------------
 
+#[cfg(feature = "unstable-data-plane")]
 #[tokio::test]
 async fn r8_single_pass_stream_tries_once() {
     let policy = RetryPolicy::default();
@@ -381,6 +388,7 @@ async fn r8_create_key_retried_once_after_429() {
 
 // --- R9: b2_finish_large_file reconciliation -------------------------------
 
+#[cfg(feature = "unstable-data-plane")]
 #[tokio::test]
 async fn r9_finish_timeout_then_400_reconciles_to_ok() {
     let policy = RetryPolicy::default();
@@ -406,6 +414,7 @@ async fn r9_finish_timeout_then_400_reconciles_to_ok() {
     );
 }
 
+#[cfg(feature = "unstable-data-plane")]
 #[tokio::test]
 async fn r9_finish_timeout_then_400_no_file_returns_original_error() {
     let policy = RetryPolicy::default();
@@ -474,6 +483,7 @@ async fn r10_thirtytwo_concurrent_operations_each_make_their_own_five_tries() {
     );
 }
 
+#[cfg(feature = "unstable-data-plane")]
 #[tokio::test]
 async fn upload_timeout_renews_url_for_replayable_body() {
     let policy = RetryPolicy::default();
@@ -500,6 +510,7 @@ async fn upload_timeout_renews_url_for_replayable_body() {
     assert_eq!(fetches.load(Ordering::SeqCst), 2);
 }
 
+#[cfg(feature = "unstable-data-plane")]
 #[tokio::test]
 async fn upload_url_renewal_waits_for_backoff() {
     let policy = RetryPolicy::default();

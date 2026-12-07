@@ -1,0 +1,3 @@
+kind: Changed
+body: The file and upload wire types, upload and multipart finish retry helpers, and upload-specific retry settings and error details now require the unstable-data-plane feature. Initialize RetryPolicy with Default and assign public fields. Match CallClass with a wildcard.
+time: 2026-12-07T15:34:37.014846-06:00

@@ -6,14 +6,17 @@
 
 use std::time::Duration;
 
-/// What an operation is, which sets its try budget and the upload-vs-transfer rules.
+/// The retry budget category for an operation. Match with a wildcard so a
+/// dependency enabling Preview can add a category without breaking the match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CallClass {
     /// A JSON API call. 5 tries.
     Api,
-    /// A download. 20 tries.
+    /// A transfer. 20 tries.
     Transfer,
-    /// An upload. 20 tries, with upload-URL renewal (R7) instead of re-login.
+    /// A Preview upload. 20 tries.
+    #[cfg(feature = "unstable-data-plane")]
     Upload,
 }
 
@@ -61,13 +64,16 @@ pub fn idempotency_of(method: &str) -> Idempotency {
 }
 
 /// The retry/backoff configuration. Constructed once per client; cheap to copy.
+/// Start with `RetryPolicy::default()` and assign the fields you need.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct RetryPolicy {
     /// Total tries for an API call (R5).
     pub api_tries: u32,
     /// Total tries for a download or upload (R5).
     pub transfer_tries: u32,
     /// How many fresh upload URLs an upload may fetch before giving up (R7).
+    #[cfg(feature = "unstable-data-plane")]
     pub upload_url_attempts: u32,
     /// First backoff delay; doubles each try (R5).
     pub base: Duration,
@@ -82,6 +88,7 @@ impl Default for RetryPolicy {
         Self {
             api_tries: 5,
             transfer_tries: 20,
+            #[cfg(feature = "unstable-data-plane")]
             upload_url_attempts: 5,
             base: Duration::from_secs(1),
             cap: Duration::from_secs(64),
@@ -95,7 +102,9 @@ impl RetryPolicy {
     pub fn tries(&self, class: CallClass) -> u32 {
         match class {
             CallClass::Api => self.api_tries,
-            CallClass::Transfer | CallClass::Upload => self.transfer_tries,
+            CallClass::Transfer => self.transfer_tries,
+            #[cfg(feature = "unstable-data-plane")]
+            CallClass::Upload => self.transfer_tries,
         }
     }
 

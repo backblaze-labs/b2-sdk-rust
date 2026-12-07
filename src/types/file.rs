@@ -44,6 +44,7 @@ pub struct FileVersion {
 }
 
 /// The `b2_list_file_names` response.
+#[cfg(any(test, feature = "unstable-data-plane"))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

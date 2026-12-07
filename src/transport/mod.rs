@@ -84,6 +84,7 @@ impl TransportError {
             diagnostic_is_sanitized: false,
         }
     }
+    #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn is_upload_unsupported(&self) -> bool {
         self.upload_unsupported
     }

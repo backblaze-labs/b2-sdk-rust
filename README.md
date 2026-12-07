@@ -16,7 +16,9 @@ Minimum supported Rust version: **1.88.0**.
 
 File operations, application-key management, native download URLs, transfer progress, sync,
 file encryption, and notification APIs require the off-by-default `unstable-data-plane` Cargo feature.
-Some bucket settings also use this feature. These APIs may change before release:
+Some bucket settings also use this feature. The gate also covers the file and upload URL wire
+responses and the retry helpers for uploads and multipart finish. Generic retry and HTTP
+transport APIs are part of the foundation. Preview APIs may change before release:
 
 ```toml
 b2-sdk = { version = "0.0.0", features = ["unstable-data-plane"] }

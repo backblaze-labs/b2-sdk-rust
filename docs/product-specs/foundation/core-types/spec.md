@@ -17,7 +17,9 @@ Foundation module: every capability uses these types and fixtures. It supplies t
 Defines the ID newtypes and `Sha1Digest`, the `#[non_exhaustive]` wire request and response structs for
 the v4 Native API, extensible string enums (`Capability`, `BucketType` and similar) with an `Unknown(String)`
 catch-all, and the percent-encoding codec for `X-Bz-File-Name` and `X-Bz-Info-*`. It also owns the verbatim
-v4 JSON fixtures under `tests/fixtures/v4/`.
+v4 JSON fixtures under `tests/fixtures/v4/`. The public file-version, file-listing, and upload-URL
+responses require `unstable-data-plane`. ID newtypes, enums, and auth and bucket wire types are
+available by default.
 
 ## What it does not do
 No HTTP, auth or retry (see `foundation/transport-auth` and `foundation/errors-retries`); no per-feature
