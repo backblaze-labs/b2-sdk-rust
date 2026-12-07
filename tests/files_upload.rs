@@ -3384,12 +3384,11 @@ async fn multipart_finish_fresh_wrong_length_preserves_timeout_without_cleanup()
 }
 
 #[cfg(feature = "simulator")]
-#[tokio::test(start_paused = true)]
-async fn multipart_finish_reconciliation_404_preserves_timeout() {
+async fn assert_finish_lookup_404_cleanup<B: b2_sdk::UploadBody>(body: B, resume: bool) {
     use b2_sdk::transport::{ScriptedFailure, Simulator};
 
-    // Reject both finish requests so the upload stays unfinished. LostFinish
-    // discards the first response to simulate a timeout with unknown outcome.
+    // The first finish never arrives, the retry fails, and the simulator
+    // returns 404 when looking up the still-unfinished file.
     let sim = Simulator::new().with_failures(vec![
         ScriptedFailure::new(
             "b2_finish_large_file",
@@ -3399,32 +3398,84 @@ async fn multipart_finish_reconciliation_404_preserves_timeout() {
             "not finished",
         ),
         ScriptedFailure::new(
-            "b2_finish_large_file",
-            2,
-            400,
-            "bad_request",
-            "not finished",
+            "b2_cancel_large_file",
+            1,
+            403,
+            "access_denied",
+            "cleanup denied",
         ),
-        ScriptedFailure::new("b2_get_file_info", 1, 404, "not_found", "file not found"),
     ]);
     let bucket = sim.seed("finish-reconcile-missing");
-    let client = lost_finish_client(&sim, FirstFinish::LoseResponse).await;
+    let client = lost_finish_client(&sim, FirstFinish::LoseRequest).await;
+    let replayable = body.replayable();
     let error = client
         .files()
         .upload(
             &bucket,
             "unfinished",
-            Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default(),
+            body,
+            UploadOptions::default().resume(resume),
         )
         .await
         .unwrap_err();
-    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&2));
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout, "{error:?}");
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1)); // Only the retry arrived.
+    let timeout = if replayable {
+        &error
+    } else {
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::NonReplayableUpload);
+        std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<b2_sdk::Error>())
+            .expect("original finish error")
+    };
+    assert_eq!(timeout.kind(), b2_sdk::ErrorKind::Timeout, "{error:?}");
+    assert_eq!(timeout.status(), None);
     assert_eq!(error.status(), None);
-    assert_eq!(error.orphaned_file_id(), None);
-    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+
+    let response = client
+        .send_api(
+            "b2_list_unfinished_large_files",
+            Bytes::from(serde_json::json!({"bucketId": bucket}).to_string()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    let files = page["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["fileName"], "unfinished");
+    let id = files[0]["fileId"].as_str().expect("unfinished file ID");
+    assert_eq!(
+        error.orphaned_file_id().map(b2_sdk::types::FileId::as_str),
+        Some(id)
+    );
+    assert_eq!(
+        sim.calls().get("b2_cancel_large_file").copied(),
+        (!resume).then_some(1)
+    );
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciliation_404_preserves_timeout() {
+    assert_finish_lookup_404_cleanup(Bytes::from(vec![1; 5_000_001]), false).await;
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciliation_404_reports_resumable_id() {
+    assert_finish_lookup_404_cleanup(Bytes::from(vec![1; 5_000_001]), true).await;
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciliation_404_reports_unknown_length_upload_id() {
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(Bytes::from(vec![1; 5_000_000])),
+        Ok(Bytes::from_static(b"x")),
+    ]));
+    assert_finish_lookup_404_cleanup(stream, false).await;
 }
 
 #[cfg(feature = "simulator")]

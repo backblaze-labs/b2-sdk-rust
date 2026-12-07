@@ -721,6 +721,21 @@ async fn compose_after_lost_finish(
 ) -> Result<b2_sdk::types::file::FileVersion, b2_sdk::Error> {
     let sim = Simulator::new();
     let bucket = sim.seed("compose-finish-reconcile");
+    let (_, result) = compose_with_lost_finish(&sim, &bucket, reported_sha1, options).await;
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    result
+}
+
+async fn compose_with_lost_finish(
+    sim: &Simulator,
+    bucket: &b2_sdk::types::BucketId,
+    reported_sha1: Option<&'static str>,
+    options: ComposeOptions,
+) -> (
+    Client,
+    Result<b2_sdk::types::file::FileVersion, b2_sdk::Error>,
+) {
     let client = Client::new(
         "id",
         "simulator-key",
@@ -742,11 +757,9 @@ async fn compose_after_lost_finish(
         ),
         ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
     ];
-    let result = client.files().compose(&bucket, "out", parts, options).await;
+    let result = client.files().compose(bucket, "out", parts, options).await;
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
-    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
-    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
-    result
+    (client, result)
 }
 
 const COMPOSE_SHA1: &str = "a8dcca358ddb714ca2a65bcb7584c15e0cbb7e8f";
@@ -788,6 +801,46 @@ async fn finish_timeout_without_content_identity_stays_unknown() {
         assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
         assert_eq!(error.orphaned_file_id(), None);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn compose_finish_reconciliation_404_preserves_timeout_and_upload_id() {
+    use b2_sdk::transport::ScriptedFailure;
+
+    // Reject both finish requests. The first response is lost, and file info
+    // returns a real simulator 404 because the upload has not been finalized.
+    let sim = Simulator::new().with_failures(vec![
+        ScriptedFailure::new(
+            "b2_finish_large_file",
+            1,
+            400,
+            "bad_request",
+            "not finished",
+        ),
+        ScriptedFailure::new(
+            "b2_finish_large_file",
+            2,
+            400,
+            "bad_request",
+            "not finished",
+        ),
+        ScriptedFailure::new(
+            "b2_cancel_large_file",
+            1,
+            403,
+            "access_denied",
+            "cleanup denied",
+        ),
+    ]);
+    let bucket = sim.seed("compose-finish-unfinished");
+    let (client, result) =
+        compose_with_lost_finish(&sim, &bucket, None, compose_with_digest()).await;
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Timeout);
+    assert_eq!(error.status(), None);
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_compose_orphan_id(&client, &bucket, &error).await;
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
 }
 
 #[test]
