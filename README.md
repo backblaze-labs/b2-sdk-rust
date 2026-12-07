@@ -10,6 +10,8 @@ A Rust SDK for [Backblaze B2 Cloud Storage](https://www.backblaze.com/cloud-stor
 > for publication requirements. **TODO (Backblaze release maintainer)** — choose and reserve
 > the crates.io crate name before publication.
 
+Minimum supported Rust version: **1.88.0**.
+
 ## Preview APIs
 
 File operations, application-key management, native download URLs, transfer progress, sync,
