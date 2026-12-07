@@ -1,3 +1,3 @@
 kind: Fixed
-body: Recover a timed-out multipart finish for a newly started upload when its stored SHA-1 and length match. Keep stronger identity checks for resumed uploads, preserve the original timeout on inconclusive or 404 lookups, and avoid canceling or mislabeling a possibly finished file.
+body: Recover a timed-out multipart finish for a newly started upload or compose when its stored SHA-1 and length match. Keep stronger identity checks for resumed uploads, preserve the original timeout on inconclusive or 404 lookups, and avoid canceling or mislabeling a possibly finished file.
 time: 2026-12-07T14:24:16.38468-06:00

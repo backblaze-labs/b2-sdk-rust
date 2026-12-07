@@ -87,8 +87,9 @@ SDKs page §9 and the fact-sheet large-file limits.
 - **R8.** There MUST be no SSE-C parameter on `compose`; the API surface MUST NOT accept one. — Verify:
   the `ComposeOptions` compile-fail doc test.
 - **R9.** After the large file has started, on error or caller cancellation the SDK MUST call
-  `b2_cancel_large_file` when finish has not begun or its first attempt failed without timing out.
-  It MUST NOT cancel or attach an unfinished-file ID when finish may have committed.
+  `b2_cancel_large_file` when finish has not begun or its first attempt definitely failed.
+  It MUST NOT cancel or attach an unfinished-file ID when finish may have committed, including
+  on an unresolved timeout or HTTP 500, 502, or 504 from the first finish attempt.
   When cancellation is required, send `{ "fileId": ... }` on a fresh bounded context (30 seconds, independent of the
   caller's cancellation), and when cleanup also fails MUST return both errors (blazer `Compose` deferred
   cancel). On drop or panic before finish, a drop guard MUST attempt to spawn cleanup on the captured runtime; shutdown can prevent it from running. Those paths cannot return a cleanup error. Document the limitation and test runtime shutdown as well as ordinary drop (recommendation; blazer is Go and cancels in a defer). — Verify: `compose_cancels_started_file_if_source_is_short`,

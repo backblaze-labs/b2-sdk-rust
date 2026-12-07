@@ -123,7 +123,9 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
   survive another writer replacing parts, so only the service-verified digest can confirm identity
   via file info. HTTP 404 or inconclusive identity MUST preserve the original timeout. Other lookup
   errors MUST propagate. An unresolved finish MUST NOT trigger cancellation or an unfinished-file
-  ID annotation. — Verify: `multipart_finish_fresh_reconciles_with_start_digest_and_length`,
+  ID annotation. An initial HTTP 500, 502, or 504 is ambiguous under R8. Return that error
+  without a finish retry or cleanup. — Verify: `multipart_finish_gateway_errors_preserve_status_without_cleanup`,
+  `multipart_finish_fresh_reconciles_with_start_digest_and_length`,
   `multipart_finish_resume_rejects_competing_bytes_with_matching_start_metadata`, and the finish
   lookup error tests.
 - **R10.** The retry executor module MUST be covered by a mutation gate and a concurrency check: many

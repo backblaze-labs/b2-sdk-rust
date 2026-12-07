@@ -216,6 +216,10 @@ where
     let original = match finish(1).await {
         Ok(value) => return Ok(value),
         Err(err) if err.kind() == ErrorKind::Timeout => err,
+        // R8 classifies these statuses as ambiguous for non-idempotent requests.
+        Err(err) if matches!(err.status(), Some(500 | 502 | 504)) => {
+            return Err(FinishFailure::OutcomeUnknown(err));
+        }
         Err(err) => return Err(FinishFailure::BeforeReconciliation(err)),
     };
 

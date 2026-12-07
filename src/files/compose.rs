@@ -168,9 +168,10 @@ impl FilesClient {
     /// Explicit failures and cooperative cancellation await bounded cleanup while the upload can
     /// still be known to be unfinished. If cleanup fails or times out, the error exposes its ID
     /// via [`Error::orphaned_file_id`].
-    /// If this future is dropped or panics, cleanup is best effort and needs the captured runtime
-    /// to remain alive.
-    /// A lost start or finish response can leave the remote outcome unknown.
+    /// Before finish begins, drop or panic triggers best-effort cleanup on the captured runtime.
+    /// A lost start or finish response can leave the remote outcome unknown. If finish may have
+    /// committed, including after an HTTP 500, 502, or 504, the SDK skips cleanup and returns the
+    /// error without an unfinished-file ID.
     pub async fn compose(
         &self,
         bucket: &BucketId,
