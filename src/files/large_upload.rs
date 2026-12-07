@@ -1060,7 +1060,8 @@ impl FilesClient {
         let finish = serde_json::json!({"fileId":id,"partSha1Array":hashes}).to_string();
         let (policy, sleeper, seed) = self.client.upload_retry_settings();
         // Once finish is in flight, dropping this future must not cancel a file
-        // that may already be finished. Restore cleanup only on pre-reconciliation errors.
+        // that may already be finished. Restore cleanup if the first finish was
+        // rejected or the reconciliation lookup reports the file missing.
         let armed_cleanup = cleanup_id.take();
         let result = crate::retry::run_finish_with_outcome(
             policy,
@@ -1119,6 +1120,14 @@ impl FilesClient {
             Err(crate::retry::FinishFailure::BeforeReconciliation(error)) => {
                 *cleanup_id = armed_cleanup;
                 Err(error)
+            }
+            Err(crate::retry::FinishFailure::LookupNotFound(error)) => {
+                *cleanup_id = armed_cleanup;
+                if cleanup_id.is_some() {
+                    Err(error)
+                } else {
+                    Err(error.with_unfinished_upload(id))
+                }
             }
             Err(crate::retry::FinishFailure::OutcomeUnknown(error)) => Err(error),
         }

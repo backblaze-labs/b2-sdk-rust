@@ -193,7 +193,6 @@ impl Error {
         id: &crate::types::FileId,
         cleanup: Option<&Self>,
     ) -> Self {
-        self.0.orphaned_file_id = Some(id.clone());
         if let Some(cleanup) = cleanup {
             self.0
                 .message
@@ -203,6 +202,12 @@ impl Error {
                 .message
                 .push_str("; multipart cleanup failed or timed out");
         }
+        self.with_unfinished_upload(id)
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn with_unfinished_upload(mut self, id: &crate::types::FileId) -> Self {
+        self.0.orphaned_file_id = Some(id.clone());
         self.0
             .message
             .push_str(&format!("; unfinished file ID: {}", id.as_str()));
@@ -549,9 +554,9 @@ impl Error {
         self.0.request_id.as_deref()
     }
 
-    /// The ID of a started large file whose cancellation failed or timed out, when known.
+    /// The ID of an upload that may still be unfinished, when known.
     ///
-    /// Use this ID to check whether the upload is still unfinished and retry cancellation if needed.
+    /// Use it to check the upload and cancel it if needed.
     #[cfg(feature = "unstable-data-plane")]
     pub fn orphaned_file_id(&self) -> Option<&crate::types::FileId> {
         self.0.orphaned_file_id.as_ref()

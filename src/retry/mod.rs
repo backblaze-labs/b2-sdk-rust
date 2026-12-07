@@ -188,15 +188,16 @@ where
     run_finish_with_outcome(policy, sleeper, seed, finish, get_info)
         .await
         .map_err(|failure| match failure {
-            FinishFailure::BeforeReconciliation(error) | FinishFailure::OutcomeUnknown(error) => {
-                error
-            }
+            FinishFailure::BeforeReconciliation(error)
+            | FinishFailure::LookupNotFound(error)
+            | FinishFailure::OutcomeUnknown(error) => error,
         })
 }
 
 /// Whether a finish failure followed a request that may already have committed.
 pub(crate) enum FinishFailure {
     BeforeReconciliation(Error),
+    LookupNotFound(Error),
     OutcomeUnknown(Error),
 }
 
@@ -233,7 +234,7 @@ where
         Err(err) if err.status() == Some(400) => match get_info().await {
             Ok(Some(finalized)) => Ok(finalized),
             Ok(None) => Err(FinishFailure::OutcomeUnknown(original)),
-            Err(err) if err.status() == Some(404) => Err(FinishFailure::OutcomeUnknown(original)),
+            Err(err) if err.status() == Some(404) => Err(FinishFailure::LookupNotFound(original)),
             Err(err) => Err(FinishFailure::OutcomeUnknown(err)),
         },
         Err(err) => Err(FinishFailure::OutcomeUnknown(err)),
