@@ -269,6 +269,16 @@ fn api_message_redacts_unquoted_token_scheme_and_retains_reason() {
 }
 
 #[test]
+fn api_message_redacts_multi_parameter_authorization() {
+    assert_api_message_redacted(
+        format!(
+            r#"bucket access denied: Authorization: Digest username="fixture", response="{CANARY}""#
+        ),
+        "bucket access denied: Authorization: [REDACTED]",
+    );
+}
+
+#[test]
 fn api_message_retains_benign_reason_and_b2_code() {
     let reason = r#"bucket access denied: {\"reason\":\"scope mismatch\"}"#;
     let body = serde_json::json!({"code": "access_denied", "message": reason});
