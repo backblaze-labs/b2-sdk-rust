@@ -221,7 +221,22 @@ impl FilesClient {
         };
         let (id, _) = self
             .validate_large_file_start(start, &upload_options)
-            .await?;
+            .await
+            .map_err(|error| {
+                if error.orphaned_file_id().is_none()
+                    && options
+                        .cancellation
+                        .as_ref()
+                        .is_some_and(|token| *token.0.borrow())
+                {
+                    Error::new(
+                        crate::ErrorKind::Cancelled,
+                        "composition cancelled during multipart start",
+                    )
+                } else {
+                    error
+                }
+            })?;
         let mut guard = CancelGuard {
             #[cfg(all(test, feature = "simulator"))]
             test_name: name.to_owned(),

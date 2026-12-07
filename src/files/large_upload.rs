@@ -163,17 +163,13 @@ impl Drop for CancelOnDrop {
                     }
                     cancel_large_file(&client, &id).await
                 };
+                let failed =
+                    match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
+                        Ok(Ok(response)) => !response.status().is_success(),
+                        _ => true,
+                    };
                 if let Some(completion) = completion {
-                    let failed =
-                        match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup)
-                            .await
-                        {
-                            Ok(Ok(response)) => !response.status().is_success(),
-                            _ => true,
-                        };
                     completion.complete(failed);
-                } else {
-                    let _ = cleanup.await;
                 }
             });
         }
