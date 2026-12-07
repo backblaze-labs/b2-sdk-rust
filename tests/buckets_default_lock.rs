@@ -1,4 +1,6 @@
 #![cfg(all(feature = "unstable-data-plane", feature = "simulator"))]
+#![allow(clippy::field_reassign_with_default)]
+
 use b2_sdk::buckets::default_lock::{DefaultRetention, RetentionPeriod};
 use b2_sdk::types::RetentionMode;
 use serde_json::json;
@@ -55,18 +57,20 @@ fn bucket_default_lock_r1_create_sends_file_lock_enabled() {
 fn bucket_default_lock_r3_keep_omits_clear_sends_null_mode() {
     let keep = serde_json::to_value(BucketUpdate::default()).unwrap();
     assert!(keep.get("defaultRetention").is_none());
-    let clear = BucketUpdate {
-        default_retention: RetentionUpdate::Clear,
-        ..Default::default()
+    let clear = {
+        let mut update = BucketUpdate::default();
+        update.default_retention = RetentionUpdate::Clear;
+        update
     };
     assert_eq!(
         serde_json::to_value(clear).unwrap()["defaultRetention"],
         json!({"mode":null})
     );
     let set = DefaultRetention::new(RetentionMode::Governance, RetentionPeriod::Years(2)).unwrap();
-    let update = BucketUpdate {
-        default_retention: RetentionUpdate::Set(set),
-        ..Default::default()
+    let update = {
+        let mut update = BucketUpdate::default();
+        update.default_retention = RetentionUpdate::Set(set);
+        update
     };
     assert_eq!(
         serde_json::to_value(update).unwrap()["defaultRetention"],
@@ -246,13 +250,11 @@ async fn object_lock_simulator_create_and_retention_updates() {
         DefaultRetention::new(RetentionMode::Governance, RetentionPeriod::Days(7)).unwrap();
     let updated = client
         .buckets()
-        .update(
-            &created.bucket_id,
-            BucketUpdate {
-                default_retention: RetentionUpdate::Set(retention.clone()),
-                ..Default::default()
-            },
-        )
+        .update(&created.bucket_id, {
+            let mut update = BucketUpdate::default();
+            update.default_retention = RetentionUpdate::Set(retention.clone());
+            update
+        })
         .await
         .unwrap();
     let FileLockRead::Visible(lock) = updated.typed_file_lock_configuration().unwrap() else {
@@ -261,13 +263,11 @@ async fn object_lock_simulator_create_and_retention_updates() {
     assert_eq!(lock.default_retention, Some(retention));
     let cleared = client
         .buckets()
-        .update(
-            &created.bucket_id,
-            BucketUpdate {
-                default_retention: RetentionUpdate::Clear,
-                ..Default::default()
-            },
-        )
+        .update(&created.bucket_id, {
+            let mut update = BucketUpdate::default();
+            update.default_retention = RetentionUpdate::Clear;
+            update
+        })
         .await
         .unwrap();
     let FileLockRead::Visible(lock) = cleared.typed_file_lock_configuration().unwrap() else {
@@ -294,13 +294,11 @@ async fn bucket_default_lock_r6_no_disable_and_locked_update_omits_flag() {
     capture.calls.lock().unwrap().clear();
     client
         .buckets()
-        .update(
-            &locked.bucket_id,
-            BucketUpdate {
-                file_lock_enabled: Some(true),
-                ..Default::default()
-            },
-        )
+        .update(&locked.bucket_id, {
+            let mut update = BucketUpdate::default();
+            update.file_lock_enabled = Some(true);
+            update
+        })
         .await
         .unwrap();
     {
@@ -313,13 +311,11 @@ async fn bucket_default_lock_r6_no_disable_and_locked_update_omits_flag() {
     capture.calls.lock().unwrap().clear();
     client
         .buckets()
-        .update(
-            &locked.bucket_id,
-            BucketUpdate {
-                file_lock_enabled: Some(false),
-                ..Default::default()
-            },
-        )
+        .update(&locked.bucket_id, {
+            let mut update = BucketUpdate::default();
+            update.file_lock_enabled = Some(false);
+            update
+        })
         .await
         .unwrap();
     let calls = capture.calls.lock().unwrap();
@@ -333,13 +329,11 @@ async fn object_lock_enable_reads_unlocked_and_sends_true() {
     let id = capture.simulator.seed("enable-lock");
     let bucket = client
         .buckets()
-        .update(
-            &id,
-            BucketUpdate {
-                file_lock_enabled: Some(true),
-                ..Default::default()
-            },
-        )
+        .update(&id, {
+            let mut update = BucketUpdate::default();
+            update.file_lock_enabled = Some(true);
+            update
+        })
         .await
         .unwrap();
     let FileLockRead::Visible(lock) = bucket.typed_file_lock_configuration().unwrap() else {
@@ -365,13 +359,11 @@ async fn object_lock_hidden_or_failed_read_prevents_enable_update() {
         }
         let error = client
             .buckets()
-            .update(
-                &id,
-                BucketUpdate {
-                    file_lock_enabled: Some(true),
-                    ..Default::default()
-                },
-            )
+            .update(&id, {
+                let mut update = BucketUpdate::default();
+                update.file_lock_enabled = Some(true);
+                update
+            })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), b2_sdk::ErrorKind::ObjectLockUnreadable);
@@ -389,13 +381,11 @@ async fn bucket_default_lock_r7_service_error_code() {
         DefaultRetention::new(RetentionMode::Governance, RetentionPeriod::Days(1)).unwrap();
     let error = client
         .buckets()
-        .update(
-            &id,
-            BucketUpdate {
-                default_retention: RetentionUpdate::Set(retention),
-                ..Default::default()
-            },
-        )
+        .update(&id, {
+            let mut update = BucketUpdate::default();
+            update.default_retention = RetentionUpdate::Set(retention);
+            update
+        })
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
@@ -421,13 +411,11 @@ async fn deserialized_invalid_retention_is_rejected_before_transport() {
         let value: DefaultRetention = serde_json::from_value(raw).unwrap();
         let error = client
             .buckets()
-            .update(
-                &id,
-                BucketUpdate {
-                    default_retention: RetentionUpdate::Set(value),
-                    ..Default::default()
-                },
-            )
+            .update(&id, {
+                let mut update = BucketUpdate::default();
+                update.default_retention = RetentionUpdate::Set(value);
+                update
+            })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
@@ -441,14 +429,12 @@ async fn object_lock_enable_honors_caller_revision() {
     let id = capture.simulator.seed("lock-stale");
     let error = client
         .buckets()
-        .update(
-            &id,
-            BucketUpdate {
-                file_lock_enabled: Some(true),
-                if_revision_is: Some(0),
-                ..Default::default()
-            },
-        )
+        .update(&id, {
+            let mut update = BucketUpdate::default();
+            update.file_lock_enabled = Some(true);
+            update.if_revision_is = Some(0);
+            update
+        })
         .await
         .unwrap_err();
     assert!(error.is_conflict());
@@ -512,13 +498,11 @@ async fn object_lock_read_failure_preserves_service_error_as_source() {
     *capture.fail_list.lock().unwrap() = true;
     let error = client
         .buckets()
-        .update(
-            &id,
-            BucketUpdate {
-                file_lock_enabled: Some(true),
-                ..Default::default()
-            },
-        )
+        .update(&id, {
+            let mut update = BucketUpdate::default();
+            update.file_lock_enabled = Some(true);
+            update
+        })
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::ObjectLockUnreadable);
@@ -558,13 +542,11 @@ async fn object_lock_read_failure_preserves_transient_retry_classification() {
     *capture.fail_list_status.lock().unwrap() = 503;
     let error = client
         .buckets()
-        .update(
-            &id,
-            BucketUpdate {
-                file_lock_enabled: Some(true),
-                ..Default::default()
-            },
-        )
+        .update(&id, {
+            let mut update = BucketUpdate::default();
+            update.file_lock_enabled = Some(true);
+            update
+        })
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::ObjectLockUnreadable);

@@ -1,0 +1,3 @@
+kind: Changed
+body: BucketUpdate is non-exhaustive. Construct it with BucketUpdate::default() and assign public fields instead of using a struct literal.
+time: 2026-12-07T14:37:11.553166-06:00

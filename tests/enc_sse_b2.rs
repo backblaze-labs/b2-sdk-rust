@@ -1,4 +1,6 @@
 //! SSE-B2 public and wire contracts.
+#![allow(clippy::field_reassign_with_default)]
+
 use b2_sdk::types::EncryptionAlgorithm;
 
 #[test]
@@ -109,9 +111,10 @@ fn bucket_default_sse_b2_body_and_omission() {
         serde_json::to_value(create).unwrap()["defaultServerSideEncryption"],
         serde_json::json!({"mode":"SSE-B2","algorithm":"AES256"})
     );
-    let update = BucketUpdate {
-        default_server_side_encryption: Some(DefaultServerSideEncryption::sse_b2()),
-        ..Default::default()
+    let update = {
+        let mut update = BucketUpdate::default();
+        update.default_server_side_encryption = Some(DefaultServerSideEncryption::sse_b2());
+        update
     };
     assert_eq!(
         serde_json::to_value(update).unwrap()["defaultServerSideEncryption"],
@@ -297,13 +300,11 @@ async fn simulator_inherits_and_reports_bucket_sse_b2() {
     .unwrap();
     let updated = client
         .buckets()
-        .update(
-            &bucket,
-            BucketUpdate {
-                default_server_side_encryption: Some(DefaultServerSideEncryption::sse_b2()),
-                ..Default::default()
-            },
-        )
+        .update(&bucket, {
+            let mut update = BucketUpdate::default();
+            update.default_server_side_encryption = Some(DefaultServerSideEncryption::sse_b2());
+            update
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -458,13 +459,11 @@ async fn bucket_update_omits_default_when_unset() {
     .unwrap();
     client
         .buckets()
-        .update(
-            &bucket,
-            BucketUpdate {
-                default_server_side_encryption: Some(DefaultServerSideEncryption::sse_b2()),
-                ..Default::default()
-            },
-        )
+        .update(&bucket, {
+            let mut update = BucketUpdate::default();
+            update.default_server_side_encryption = Some(DefaultServerSideEncryption::sse_b2());
+            update
+        })
         .await
         .unwrap();
     let updated = client
@@ -500,13 +499,11 @@ async fn per_upload_encryption_overrides_bucket_default() {
     .unwrap();
     client
         .buckets()
-        .update(
-            &bucket,
-            BucketUpdate {
-                default_server_side_encryption: Some(DefaultServerSideEncryption::sse_b2()),
-                ..Default::default()
-            },
-        )
+        .update(&bucket, {
+            let mut update = BucketUpdate::default();
+            update.default_server_side_encryption = Some(DefaultServerSideEncryption::sse_b2());
+            update
+        })
         .await
         .unwrap();
     let file = client

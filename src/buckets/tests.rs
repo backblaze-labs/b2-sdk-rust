@@ -1,5 +1,7 @@
 //! Tests for `bucket-crud` (R1–R10), driven through the real `Client` against a scripted transport.
 
+#![allow(clippy::field_reassign_with_default)]
+
 use super::*;
 use crate::client::ClientOptions;
 use crate::transport::{BoxFuture, HttpTransport, TransportError};
@@ -211,45 +213,50 @@ fn single_field_updates() -> Vec<(&'static str, BucketUpdate, Value)> {
     vec![
         (
             "bucketType",
-            BucketUpdate {
-                bucket_type: Some(BucketType::AllPublic),
-                ..Default::default()
+            {
+                let mut update = BucketUpdate::default();
+                update.bucket_type = Some(BucketType::AllPublic);
+                update
             },
             json!("allPublic"),
         ),
         (
             "bucketInfo",
-            BucketUpdate {
-                bucket_info: Some(info(&[("a", "b")])),
-                ..Default::default()
+            {
+                let mut update = BucketUpdate::default();
+                update.bucket_info = Some(info(&[("a", "b")]));
+                update
             },
             json!({"a": "b"}),
         ),
         (
             "corsRules",
-            BucketUpdate {
-                cors_rules: Some(vec![
+            {
+                let mut update = BucketUpdate::default();
+                update.cors_rules = Some(vec![
                     json!({"corsRuleName": "validrule", "allowedOrigins": ["https"], "allowedOperations": ["b2_download_file_by_name"], "maxAgeSeconds": 60}),
-                ]),
-                ..Default::default()
+                ]);
+                update
             },
             json!([{"corsRuleName": "validrule", "allowedOrigins": ["https"], "allowedOperations": ["b2_download_file_by_name"], "maxAgeSeconds": 60}]),
         ),
         (
             "lifecycleRules",
-            BucketUpdate {
-                lifecycle_rules: Some(vec![
+            {
+                let mut update = BucketUpdate::default();
+                update.lifecycle_rules = Some(vec![
                     json!({"fileNamePrefix": "", "daysFromHidingToDeleting": 1}),
-                ]),
-                ..Default::default()
+                ]);
+                update
             },
             json!([{"fileNamePrefix": "", "daysFromHidingToDeleting": 1}]),
         ),
         (
             "ifRevisionIs",
-            BucketUpdate {
-                if_revision_is: Some(4),
-                ..Default::default()
+            {
+                let mut update = BucketUpdate::default();
+                update.if_revision_is = Some(4);
+                update
             },
             json!(4),
         ),
@@ -279,11 +286,12 @@ async fn bucket_crud_r6_none_omits_some_empty_clears() {
     for k in ["bucketInfo", "corsRules", "lifecycleRules"] {
         assert!(keep.get(k).is_none(), "None must omit {k}");
     }
-    let clear = BucketUpdate {
-        bucket_info: Some(BTreeMap::new()),
-        cors_rules: Some(vec![]),
-        lifecycle_rules: Some(vec![]),
-        ..Default::default()
+    let clear = {
+        let mut update = BucketUpdate::default();
+        update.bucket_info = Some(BTreeMap::new());
+        update.cors_rules = Some(vec![]);
+        update.lifecycle_rules = Some(vec![]);
+        update
     };
     b.update(&id(), clear).await.unwrap();
     let body = calls(&m)[1].1.clone();
@@ -295,9 +303,10 @@ async fn bucket_crud_r6_none_omits_some_empty_clears() {
 #[tokio::test]
 async fn bucket_crud_r7_conflict_409_not_retried() {
     let (b, m) = setup(MASTER, &[(409, CONFLICT)]).await;
-    let update = BucketUpdate {
-        if_revision_is: Some(1),
-        ..Default::default()
+    let update = {
+        let mut update = BucketUpdate::default();
+        update.if_revision_is = Some(1);
+        update
     };
     let err = b.update(&id(), update).await.unwrap_err();
     assert!(err.is_conflict());

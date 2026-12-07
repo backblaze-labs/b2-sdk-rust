@@ -1,5 +1,7 @@
 #![cfg(all(feature = "unstable-data-plane", feature = "simulator"))]
 //! Lifecycle rule contracts through public bucket operations.
+#![allow(clippy::field_reassign_with_default)]
+
 use b2_sdk::buckets::lifecycle::{LifecycleRule, LifecycleRules};
 use b2_sdk::buckets::{BucketCreate, BucketUpdate};
 use b2_sdk::transport::{BoxFuture, HttpTransport, Simulator, TransportError};
@@ -175,9 +177,10 @@ async fn bucket_lifecycle_r5_invalid_rules_rejected_no_calls() {
                 .kind(),
             ErrorKind::InvalidConfig
         );
-        let attrs = BucketUpdate {
-            lifecycle_rules: Some(vec![raw]),
-            ..Default::default()
+        let attrs = {
+            let mut update = BucketUpdate::default();
+            update.lifecycle_rules = Some(vec![raw]);
+            update
         };
         assert_eq!(
             client

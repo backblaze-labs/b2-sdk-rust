@@ -77,9 +77,18 @@ pub struct BucketCreate {
 /// let _ = BucketUpdate { ..Default::default() };
 /// ```
 /// Parameters for [`BucketsClient::update`]. `None` keeps the stored value; `Some(empty)` clears
-/// `bucket_info`, `cors_rules` or `lifecycle_rules`. Build with `..Default::default()`.
+/// `bucket_info`, `cors_rules` or `lifecycle_rules`.
+/// Create with `BucketUpdate::default()`, then assign the desired public fields.
+///
+/// ```
+/// use b2_sdk::buckets::BucketUpdate;
+/// let mut update = BucketUpdate::default();
+/// update.if_revision_is = Some(1);
+/// assert_eq!(update.if_revision_is, Some(1));
+/// ```
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct BucketUpdate {
     /// New visibility type.
     #[serde(skip_serializing_if = "Option::is_none")]
