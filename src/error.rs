@@ -83,6 +83,8 @@ struct ErrorImpl {
 ///
 /// The inner data is boxed so the type is a single pointer wide (R1). Use [`Error::kind`] and the
 /// classification accessors rather than matching the internal shape.
+/// Caller-provided causes are available through [`StdError::source`]. The SDK does not include
+/// their text in its own Display or Debug output.
 pub struct Error(Box<ErrorImpl>);
 
 impl Error {
@@ -141,6 +143,17 @@ impl Error {
 
     /// A response body could not be parsed.
     pub(crate) fn serialization(message: impl Into<String>) -> Self {
+        let message = Zeroizing::new(message.into());
+        // Serde can quote an upstream value in a type or value error. Keep the
+        // parsing context and omit the diagnostic suffix containing that value.
+        let message = ["invalid type: string ", "invalid value: string "]
+            .into_iter()
+            .filter_map(|marker| message.find(marker).map(|start| start + marker.len()))
+            .min()
+            .map_or_else(
+                || message.to_string(),
+                |end| format!("{}[REDACTED]", &message[..end]),
+            );
         Self::new(ErrorKind::Serialization, message)
     }
 
@@ -185,20 +198,7 @@ impl Error {
 
     /// Attaches the underlying cause for the [`source`](StdError::source) chain (R4).
     pub(crate) fn with_source(mut self, source: BoxError) -> Self {
-        self.0.source = Some(match source.downcast::<std::io::Error>() {
-            Ok(error) => Box::new(sanitize_io_error(*error)),
-            Err(source) => match source.downcast::<crate::auth::SessionStoreError>() {
-                Ok(error) => Box::new(match *error {
-                    crate::auth::SessionStoreError::Invalid(_) => {
-                        crate::auth::SessionStoreError::Invalid("invalid stored session".into())
-                    }
-                    crate::auth::SessionStoreError::Io(error) => {
-                        crate::auth::SessionStoreError::Io(sanitize_io_error(error))
-                    }
-                }),
-                Err(source) => source,
-            },
-        });
+        self.0.source = Some(source);
         self
     }
 
@@ -339,7 +339,6 @@ impl Error {
             || "upload request failed".to_owned(),
             |status| format!("B2 returned HTTP {status}"),
         );
-        self.0.source = None;
         self.redact_upload_fields(secrets, headers)
     }
 
@@ -399,7 +398,6 @@ impl Error {
         self.0.message = "notification request failed".to_owned();
         self.0.code = None;
         self.0.request_id = None;
-        self.0.source = None;
         self
     }
 
@@ -440,22 +438,6 @@ impl Error {
         if contains_secret(&error.0.message) {
             error.0.message = "copy operation failed".to_owned();
         }
-        let mut source: Option<&(dyn StdError + 'static)> = error
-            .0
-            .source
-            .as_deref()
-            .map(|value| value as &(dyn StdError + 'static));
-        let mut unsafe_source = false;
-        while let Some(current) = source {
-            if contains_secret(&current.to_string()) || contains_secret(&format!("{current:?}")) {
-                unsafe_source = true;
-                break;
-            }
-            source = current.source();
-        }
-        if unsafe_source {
-            error.0.source = None;
-        }
         if error.0.code.as_deref().is_some_and(contains_secret) {
             error.0.code = None;
         }
@@ -471,7 +453,6 @@ impl Error {
         self.0.message = "upload transport failed".to_owned();
         self.0.code = None;
         self.0.request_id = None;
-        self.0.source = None;
         self
     }
 
@@ -760,19 +741,9 @@ fn sanitize_response_text(text: &str, credentials: &[Zeroizing<String>]) -> Opti
 }
 
 /// Sanitize diagnostic text without response fields to supply known credential values.
-pub(crate) fn sanitize_diagnostic(message: String) -> String {
+fn sanitize_diagnostic(message: String) -> String {
     let message = Zeroizing::new(message);
     sanitize_response_text(&message, &[]).unwrap_or_else(|| "[REDACTED]".to_owned())
-}
-
-fn sanitize_io_error(error: std::io::Error) -> std::io::Error {
-    // OS errors and plain ErrorKind values carry no caller or upstream diagnostics.
-    if error.get_ref().is_none() {
-        return error;
-    }
-    // Keep the I/O category and safe reason. A custom error's Debug may include fields
-    // that its Display omits, so do not retain the original custom error.
-    std::io::Error::new(error.kind(), sanitize_diagnostic(error.to_string()))
 }
 
 /// Reads a header as UTF-8, if present and valid.
@@ -840,7 +811,7 @@ impl fmt::Debug for Error {
             .field("message", &self.0.message)
             .field("request_id", &self.0.request_id)
             .field("retry_after_secs", &self.0.retry_after_secs)
-            .field("source", &self.0.source)
+            .field("has_source", &self.0.source.is_some())
             .finish()
     }
 }
@@ -857,28 +828,26 @@ impl StdError for Error {
 impl From<crate::types::CoreError> for Error {
     fn from(e: crate::types::CoreError) -> Self {
         use crate::types::CoreError;
-        let (kind, source) = match e {
-            CoreError::InvalidConfig(message) => (
-                ErrorKind::InvalidConfig,
-                CoreError::InvalidConfig(sanitize_diagnostic(message)),
-            ),
-            CoreError::Serialization(message) => (
-                ErrorKind::Serialization,
-                CoreError::Serialization(sanitize_diagnostic(message)),
-            ),
+        let kind = match e {
+            CoreError::InvalidConfig(_) => ErrorKind::InvalidConfig,
+            CoreError::Serialization(_) => ErrorKind::Serialization,
         };
-        Self::from_safe_message(kind, source.to_string()).with_source(Box::new(source))
+        Self::new(kind, e.to_string()).with_source(Box::new(e))
     }
 }
 
 impl From<crate::transport::TransportError> for Error {
     fn from(e: crate::transport::TransportError) -> Self {
-        let kind = if e.is_outcome_unknown() {
-            ErrorKind::Timeout
+        let (kind, fallback) = if e.is_outcome_unknown() {
+            (ErrorKind::Timeout, "HTTP request outcome is unknown")
         } else {
-            ErrorKind::Transport
+            (ErrorKind::Transport, "HTTP transport failed")
         };
-        Self::from_safe_message(kind, e.diagnostic().to_owned()).with_source(Box::new(e))
+        if let Some(diagnostic) = e.sanitized_diagnostic() {
+            Self::from_safe_message(kind, diagnostic.to_owned()).with_source(Box::new(e))
+        } else {
+            Self::from_safe_message(kind, fallback.to_owned())
+        }
     }
 }
 

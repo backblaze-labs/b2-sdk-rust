@@ -44,33 +44,44 @@ pub struct TransportError {
     message: String,
     outcome_unknown: bool,
     upload_unsupported: bool,
+    diagnostic_is_sanitized: bool,
 }
 
 impl TransportError {
     /// Creates an error for a failure known to have occurred before transmission.
     pub fn new(message: impl Into<String>) -> Self {
-        Self::with_sanitized_diagnostic(crate::error::sanitize_diagnostic(message.into()), false)
+        Self {
+            message: message.into(),
+            outcome_unknown: false,
+            upload_unsupported: false,
+            diagnostic_is_sanitized: false,
+        }
     }
     /// Creates an error when a request may have reached the service.
     pub fn outcome_unknown(message: impl Into<String>) -> Self {
-        Self::with_sanitized_diagnostic(crate::error::sanitize_diagnostic(message.into()), true)
-    }
-    // The built-in backend uses this after validating and redacting its own diagnostics.
-    fn with_sanitized_diagnostic(message: String, outcome_unknown: bool) -> Self {
         Self {
-            message,
-            outcome_unknown,
-            upload_unsupported: false,
+            outcome_unknown: true,
+            ..Self::new(message)
         }
     }
-    pub(crate) fn diagnostic(&self) -> &str {
-        &self.message
+    // The built-in backend uses this after validating and redacting its own diagnostics.
+    #[cfg(feature = "reqwest-backend")]
+    fn with_sanitized_diagnostic(message: String, outcome_unknown: bool) -> Self {
+        Self {
+            outcome_unknown,
+            diagnostic_is_sanitized: true,
+            ..Self::new(message)
+        }
+    }
+    pub(crate) fn sanitized_diagnostic(&self) -> Option<&str> {
+        self.diagnostic_is_sanitized.then_some(&self.message)
     }
     fn unsupported_upload() -> Self {
         Self {
             message: "streaming upload not supported by transport".into(),
             outcome_unknown: false,
             upload_unsupported: true,
+            diagnostic_is_sanitized: false,
         }
     }
     pub(crate) fn is_upload_unsupported(&self) -> bool {

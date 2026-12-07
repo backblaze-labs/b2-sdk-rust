@@ -90,9 +90,8 @@ fn decimal(value: &str) -> Option<u64> {
 }
 
 pub(crate) fn range_error(offset: u64, reason: &str) -> Error {
-    let error = Error::stream_io(format!("GET range at offset {offset}: {reason}"));
-    let message = error.message().to_owned();
-    error.with_source(Box::new(InvalidRangeResponse { message }))
+    let message = format!("GET range at offset {offset}: {reason}");
+    Error::stream_io(message.clone()).with_source(Box::new(InvalidRangeResponse { message }))
 }
 
 /// Validate the status and range headers before allowing response bytes to be read.

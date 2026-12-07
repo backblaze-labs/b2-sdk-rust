@@ -929,20 +929,12 @@ async fn do_authorize(
             ),
         ));
     }
-    let parsed: AuthorizeAccountResponse =
-        serde_json::from_slice(response.body()).map_err(|e| {
-            // Serde's prose can include the rejected value from the credential response.
-            Error::serialization(format!(
-                "parsing authorize response at line {}, column {} ({:?})",
-                e.line(),
-                e.column(),
-                e.classify(),
-            ))
-        })?;
+    let parsed: AuthorizeAccountResponse = serde_json::from_slice(response.body())
+        .map_err(|e| Error::serialization(format!("parsing authorize response: {e}")))?;
     session_from_response(parsed, host_policy)
 }
 
-pub(crate) fn store_error(error: SessionStoreError) -> Error {
+fn store_error(error: SessionStoreError) -> Error {
     Error::new(crate::ErrorKind::SessionStore, "session persistence failed")
         .with_source(Box::new(error))
 }

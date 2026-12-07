@@ -330,7 +330,8 @@ impl ReqwestTransport {
 
     async fn send(&self, request: Request<Bytes>) -> Result<Response<Bytes>, TransportError> {
         let url = request.uri().to_string();
-        host::validate(&url, self.policy).map_err(|e| TransportError::new(e.to_string()))?;
+        host::validate(&url, self.policy)
+            .map_err(|e| TransportError::with_sanitized_diagnostic(e.to_string(), false))?;
         if request.uri().path().contains("/file/") {
             let (parts, mut body) = self.send_raw_path(request).await?.into_parts();
             let mut bytes = bytes::BytesMut::new();

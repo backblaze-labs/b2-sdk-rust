@@ -74,12 +74,16 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
   `expired_auth_token`/`bad_auth_token` are not retried by this executor (they trigger the single re-auth
   in `foundation/transport-auth`). — Verify: a table test
   mapping every row of the B2 error-code table to its expected `is_retryable()` and re-auth outcome.
-- **R4.** `Error::source()` MUST preserve the underlying cause chain (I/O, TLS, serde) without exposing
-  `reqwest::Error` in the public API, and no error string MAY contain credential or token material. —
-  Verify: a test walks `source()` on a wrapped I/O error and asserts the root cause type. The shared
-  secret-canary test from `foundation/transport-auth` R5 accounts for every `ErrorKind` and tests
-  Display and Debug for those that can carry external diagnostics. The transport ingress tests
-  assert that a safe reason survives in both the error and its typed source.
+- **R4.** `Error::source()` MUST preserve caller-provided typed causes unchanged for inspection and
+  downcasting. SDK Display and Debug MUST omit their text. Custom transport failures MUST retain
+  their classification and use a fixed SDK diagnostic without exposing the raw transport text or
+  attaching the raw transport error as a source. The built-in transport MAY retain diagnostics it
+  has already redacted, without exposing `reqwest::Error` in the public API. — Verify:
+  `upload_stream_keeps_caller_io_source_without_printing_it`,
+  `session_store_keeps_caller_io_source_without_printing_it`,
+  `custom_transport_does_not_expose_opaque_auth_diagnostics`,
+  `built_in_transport_keeps_its_redacted_host_diagnostic`, and the exhaustive canary test for SDK
+  Display and Debug.
 - **R5.** The executor MUST retry up to 5 tries for API calls and 20 for uploads and downloads, with
   exponential backoff starting at 1s, doubling each try, capped at 64s, with +/-10% multiplicative jitter
   (the final sleep never exceeds 64s). The jitter width is a recommendation: blazer uses +/-1%
