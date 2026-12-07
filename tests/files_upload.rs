@@ -3531,3 +3531,88 @@ async fn untouched_nonreplayable_source_keeps_retryable_url_failure() {
     assert_eq!(error.status(), Some(503));
     assert!(error.is_retryable(), "source was never opened: {error:?}");
 }
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn lost_small_upload_response_can_leave_two_versions() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Debug)]
+    struct LoseFirstResponse {
+        sim: b2_sdk::transport::Simulator,
+        first: AtomicBool,
+        first_id: Mutex<Option<String>>,
+    }
+    impl HttpTransport for LoseFirstResponse {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            self.sim.execute(request)
+        }
+        fn execute_upload(
+            &self,
+            request: Request<RequestBody>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async move {
+                let response = self.sim.execute_upload(request).await?;
+                if !self.first.swap(true, Ordering::SeqCst) {
+                    assert!(response.status().is_success());
+                    let json: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+                    *self.first_id.lock().unwrap() =
+                        Some(json["fileId"].as_str().unwrap().to_owned());
+                    return Err(TransportError::outcome_unknown(
+                        "response lost after upload",
+                    ));
+                }
+                Ok(response)
+            })
+        }
+    }
+
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("lost-upload-response");
+    let transport = Arc::new(LoseFirstResponse {
+        sim: sim.clone(),
+        first: AtomicBool::new(false),
+        first_id: Mutex::new(None),
+    });
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(transport.clone())
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "object",
+            Bytes::from_static(b"abc"),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let first_id = transport.first_id.lock().unwrap().clone().unwrap();
+    assert_ne!(result.file_id.as_str(), first_id);
+    let response = client
+        .send_api(
+            "b2_list_file_versions",
+            Bytes::from(
+                serde_json::json!({"bucketId":bucket,"startFileName":"object"}).to_string(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let listing: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    let files = listing["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0]["fileId"], result.file_id.as_str());
+    assert_eq!(files[1]["fileId"], first_id);
+    assert_eq!(sim.calls().get("b2_upload_file"), Some(&2));
+}

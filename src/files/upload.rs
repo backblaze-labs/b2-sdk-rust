@@ -677,6 +677,11 @@ impl FilesClient {
     /// In-flight buffers are bounded by the configured concurrency and part size, in addition
     /// to caller-provided chunks. If multipart cleanup fails or times out, the returned error
     /// identifies the unfinished file so the caller can cancel it.
+    ///
+    /// A replayable single-request upload may be retried after a response is lost or its outcome
+    /// is unknown. If the earlier attempt succeeded, the retry may leave an extra stored version.
+    /// The returned file ID identifies the successful retry's version. To detect and clean up
+    /// duplicates, list file versions by name and delete the extra versions.
     pub async fn upload<B: UploadBody>(
         &self,
         bucket: &BucketId,

@@ -145,6 +145,8 @@ where
                     n += 1;
                     continue;
                 }
+                // Whole-file replay after an unknown outcome is deliberately at-least-once;
+                // see `FilesClient::upload` for duplicate-version cleanup guidance.
                 if renew_upload_url(&err) {
                     if url_fetches >= policy.upload_url_attempts {
                         return Err(err);
