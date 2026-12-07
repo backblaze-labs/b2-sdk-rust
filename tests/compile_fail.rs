@@ -80,3 +80,20 @@ fn upload_url_response_is_not_serializable() {
 fn sse_c_default_rejected_at_compile_time() {
     trybuild::TestCases::new().compile_fail("tests/ui/client_default_sse_c.rs");
 }
+
+#[test]
+fn bucket_update_rejects_external_struct_literals() {
+    trybuild::TestCases::new().compile_fail("tests/ui/bucket_update_literal.rs");
+}
+
+#[test]
+fn bucket_update_default_supports_public_field_assignment() {
+    let mut update = b2_sdk::buckets::BucketUpdate::default();
+    update.if_revision_is = Some(7);
+    assert_eq!(update.if_revision_is, Some(7));
+    #[cfg(feature = "unstable-data-plane")]
+    {
+        update.file_lock_enabled = Some(true);
+        assert_eq!(update.file_lock_enabled, Some(true));
+    }
+}
