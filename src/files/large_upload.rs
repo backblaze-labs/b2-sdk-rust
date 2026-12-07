@@ -119,6 +119,34 @@ struct CancelOnDrop {
     tasks: Option<tokio::task::JoinSet<Result<(), Error>>>,
     cleanup_tracker: Option<crate::files::upload::CleanupTracker>,
 }
+impl CancelOnDrop {
+    /// Cancel now, returning whether cleanup failed. Keep the guard armed across the await.
+    async fn cancel(&mut self) -> bool {
+        let Some(id) = &self.id else { return false };
+        let failed = match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            cancel_large_file(&self.client, id),
+        )
+        .await
+        {
+            Ok(Ok(response)) => !response.status().is_success(),
+            _ => true,
+        };
+        self.id = None;
+        failed
+    }
+}
+
+async fn cancel_large_file(
+    client: &crate::Client,
+    id: &FileId,
+) -> Result<http::Response<Bytes>, Error> {
+    let body = serde_json::json!({"fileId": id}).to_string();
+    client
+        .send_api("b2_cancel_large_file", Bytes::from(body))
+        .await
+}
+
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         let mut tasks = self.tasks.take();
@@ -133,10 +161,7 @@ impl Drop for CancelOnDrop {
                     if let Some(tasks) = tasks.as_mut() {
                         while tasks.join_next().await.is_some() {}
                     }
-                    let body = serde_json::json!({"fileId": id}).to_string();
-                    client
-                        .send_api("b2_cancel_large_file", Bytes::from(body))
-                        .await
+                    cancel_large_file(&client, &id).await
                 };
                 if let Some(completion) = completion {
                     let failed =
@@ -520,21 +545,9 @@ impl FilesClient {
                     .cleanup_tracker
                     .as_ref()
                     .map(|tracker| tracker.start());
-                let cancel = serde_json::json!({"fileId":id}).to_string();
-                let failed = match tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
-                    self.client
-                        .send_api("b2_cancel_large_file", Bytes::from(cancel)),
-                )
-                .await
-                {
-                    Ok(Ok(response)) => !response.status().is_success(),
-                    _ => true,
-                };
-                guard.id = None;
-                cleanup_failed = failed;
+                cleanup_failed = guard.cancel().await;
                 if let Some(completion) = completion {
-                    completion.complete(failed);
+                    completion.complete(cleanup_failed);
                 }
             }
             let error = Error::new(
@@ -567,20 +580,7 @@ impl FilesClient {
             )
             .await;
         if result.is_err() {
-            let mut cleanup_failed = false;
-            if cancel_on_failure {
-                let cancel = serde_json::json!({"fileId":id}).to_string();
-                let cleanup = self
-                    .client
-                    .send_api("b2_cancel_large_file", Bytes::from(cancel));
-                cleanup_failed =
-                    match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
-                        Ok(Ok(response)) => !response.status().is_success(),
-                        _ => true,
-                    };
-            }
-            guard.id = None;
-            let result = if cleanup_failed {
+            let result = if guard.cancel().await {
                 result.map_err(|error| error.with_orphaned_upload(&id))
             } else {
                 result
@@ -810,9 +810,37 @@ impl FilesClient {
                 false,
             ));
         }
-        let start: FileVersion = serde_json::from_slice(response.body())
-            .map_err(|_| Error::serialization("invalid start large file response"))?;
-        Ok((start.file_id, secure_headers))
+        #[derive(serde::Deserialize)]
+        struct StartedFile {
+            #[serde(rename = "fileId")]
+            file_id: FileId,
+        }
+
+        let invalid = || Error::serialization("invalid start large file response");
+        let body = response.body();
+        // Require a named fileId. Serde also accepts positional arrays for structs.
+        if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(invalid());
+        }
+        let StartedFile { file_id } = serde_json::from_slice(body).map_err(|_| invalid())?;
+        if serde_json::from_slice::<FileVersion>(body).is_err() {
+            // All callers share this start path. Arm cleanup as soon as validation fails
+            // so a dropped future still attempts to cancel the server-issued ID.
+            let mut guard = CancelOnDrop {
+                client: self.client.clone(),
+                id: Some(file_id.clone()),
+                runtime: tokio::runtime::Handle::try_current().ok(),
+                tasks: None,
+                cleanup_tracker: options.cleanup_tracker.clone(),
+            };
+            let error = invalid();
+            return Err(if guard.cancel().await {
+                error.with_orphaned_upload(&file_id)
+            } else {
+                error
+            });
+        }
+        Ok((file_id, secure_headers))
     }
 
     async fn send_large_parts<B: UploadBody>(
@@ -1186,16 +1214,7 @@ impl FilesClient {
         if result.is_err() {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
-            let cancel = serde_json::json!({"fileId":id}).to_string();
-            let cleanup = self
-                .client
-                .send_api("b2_cancel_large_file", Bytes::from(cancel));
-            let failed =
-                match tokio::time::timeout(std::time::Duration::from_secs(30), cleanup).await {
-                    Ok(Ok(response)) => !response.status().is_success(),
-                    _ => true,
-                };
-            if failed {
+            if guard.cancel().await {
                 result = result.map_err(|error| error.with_orphaned_upload(&id));
             }
         }
