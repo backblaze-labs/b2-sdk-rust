@@ -3354,13 +3354,15 @@ async fn multipart_finish_reconciliation_404_preserves_timeout() {
 #[cfg(feature = "simulator")]
 async fn resume_after_unknown_finish(
     first: FirstFinish,
+    file_info: serde_json::Value,
 ) -> Result<b2_sdk::UploadResult, b2_sdk::Error> {
     let sim = b2_sdk::transport::Simulator::new();
     let bucket = sim.seed("resume-finish-race");
     let start = Request::post("/b2api/v4/b2_start_large_file")
         .header("authorization", "simulator-token")
         .body(Bytes::from(
-            serde_json::json!({"bucketId":bucket,"fileName":"shared"}).to_string(),
+            serde_json::json!({"bucketId":bucket,"fileName":"shared","fileInfo":file_info})
+                .to_string(),
         ))
         .unwrap();
     assert!(sim.execute(start).await.unwrap().status().is_success());
@@ -3382,7 +3384,7 @@ async fn resume_after_unknown_finish(
 #[cfg(feature = "simulator")]
 #[tokio::test(start_paused = true)]
 async fn multipart_finish_resume_rejects_competing_writers_bytes() {
-    let error = resume_after_unknown_finish(FirstFinish::CompetingWriter)
+    let error = resume_after_unknown_finish(FirstFinish::CompetingWriter, serde_json::json!({}))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
@@ -3391,11 +3393,24 @@ async fn multipart_finish_resume_rejects_competing_writers_bytes() {
 #[cfg(feature = "simulator")]
 #[tokio::test(start_paused = true)]
 async fn multipart_finish_resume_retry_accepts_matching_ordered_parts() {
-    let file = resume_after_unknown_finish(FirstFinish::LoseRequest)
+    let file = resume_after_unknown_finish(FirstFinish::LoseRequest, serde_json::json!({}))
         .await
         .unwrap();
     assert_eq!(file.content_length, 5_000_001);
     assert_eq!(file.file_name, "shared");
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_resume_rejects_competing_bytes_with_matching_start_metadata() {
+    let stored = "52e5fe9207d1563ca94fbcc6b241c81bd3ad595a"; // SHA-1 of writer A's bytes
+    let error = resume_after_unknown_finish(
+        FirstFinish::CompetingWriter,
+        serde_json::json!({"large_file_sha1": stored}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
 }
 
 #[cfg(feature = "simulator")]
