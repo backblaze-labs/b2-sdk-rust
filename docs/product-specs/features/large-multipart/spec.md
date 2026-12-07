@@ -85,11 +85,17 @@ blazer is silent or differs: default part size from authorize (blazer fixes 1e8)
   valid digest. Resolved: see `docs/exec-plans/active/rust-sdk-build/decisions.md` §D7. — Verify:
   `known_nonreplayable_large_source_uploads_without_inventing_checksum`,
   `upload_above_threshold_finishes_two_parts_in_order`, and caller-supplied checksum tests.
-- **R9.** If `b2_finish_large_file` times out and the retry returns 400, the SDK MUST call `b2_get_file_info` and return success if the file is finalized (rule owned by errors-retries;
-  unverified live). — Verify:
-  `large_finish_timeout_reconciles_via_get_file_info`.
-- **R10.** On an unrecoverable error or caller cancellation the SDK MUST call `b2_cancel_large_file`
-  best-effort and report the original error; the cancel failure MUST NOT mask it (default on; blazer makes it opt-in). Drop cancellation uses the runtime captured at start and requires that Tokio runtime to remain running. — Verify:
+- **R9.** Follow `foundation/errors-retries` R9 on a finish timeout. Retry the same ordered part
+  SHA-1s, then look up the file on HTTP 400. A matching ID, finalized action, and expected length
+  are required. For a self-started upload with `contentSha1: "none"`, matching stored
+  `large_file_sha1` establishes identity. For a resumed upload, the lookup requires a matching
+  service-verified digest. A 404 or inconclusive lookup preserves the original timeout. Other
+  lookup errors propagate. — Verify: the `multipart_finish_*` tests.
+- **R10.** When cleanup is enabled, on an unrecoverable error or caller cancellation the SDK MUST
+  attempt to cancel an upload that has not entered an ambiguous finish. The SDK MUST NOT send
+  `b2_cancel_large_file` or attach an unfinished-file ID after an unresolved finish. Cleanup
+  failure MUST NOT mask the original error. Drop cancellation before finish requires the Tokio
+  runtime captured at start to remain running. — Verify:
   `large_failure_cancels_upload` and `large_cancel_failure_does_not_mask_error`.
 
 ## Design

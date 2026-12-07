@@ -1,6 +1,7 @@
 //! Compose ordered upload and copy parts into a large file.
 use crate::error::Error;
 use crate::files::copy::CopyRange;
+use crate::files::large_upload::FinishIdentity;
 use crate::files::{FileVersion, FilesClient};
 use crate::types::{BucketId, FileId};
 use tokio::io::AsyncRead;
@@ -164,11 +165,13 @@ impl FilesClient {
     ///
     /// Uploaded parts are spooled to temporary files so their contents can be retried without
     /// buffering an entire part in memory. Caller-provided metadata is not independently verified.
-    /// Explicit failures and cooperative cancellation await bounded cleanup. If cancellation of a
-    /// started upload fails or times out, the error exposes its ID via [`Error::orphaned_file_id`].
-    /// If this future is dropped or panics, cleanup is best effort and needs the captured runtime
-    /// to remain alive.
-    /// A lost start or finish response can leave the remote outcome unknown.
+    /// Explicit failures and cooperative cancellation await bounded cleanup while the upload can
+    /// still be known to be unfinished. If cleanup fails or times out, the error exposes its ID
+    /// via [`Error::orphaned_file_id`].
+    /// Before finish begins, drop or panic triggers best-effort cleanup on the captured runtime.
+    /// A lost start or finish response can leave the remote outcome unknown. If finish may have
+    /// committed, including after an HTTP 500, 502, or 504, the SDK skips cleanup and returns the
+    /// error without an unfinished-file ID.
     pub async fn compose(
         &self,
         bucket: &BucketId,
@@ -246,6 +249,7 @@ impl FilesClient {
         };
         let work = async {
             let mut hashes = Vec::with_capacity(parts.len());
+            let mut length = 0;
             let mut cached = None;
             for (index, part) in parts.into_iter().enumerate() {
                 let number = index as u32 + 1;
@@ -262,16 +266,28 @@ impl FilesClient {
                                 return Err(Error::serialization("copied range length mismatch"));
                             }
                         }
+                        length = checked_total(length, copied.content_length)?;
                         copied.content_sha1
                     }
                     ComposePart::Upload { reader, len } => {
+                        length = checked_total(length, len)?;
                         let (file, digest) = spool(reader, len).await?;
                         send_upload(self, &id, number, len, file, digest, &mut cached).await?
                     }
                 };
                 hashes.push(digest);
             }
-            self.finish_large(&id, hashes).await
+            self.finish_large(
+                &id,
+                hashes,
+                FinishIdentity {
+                    length,
+                    digest: options.whole_file_sha1,
+                    started_here: true,
+                },
+                &mut guard.id,
+            )
+            .await
         };
         let work = if let Some(token) = &options.cancellation {
             tokio::select! { biased; _ = token.cancelled() => Err(Error::new(crate::ErrorKind::Cancelled, "composition cancelled")), result = work => result }
@@ -283,6 +299,7 @@ impl FilesClient {
                 guard.id = None;
                 Ok(file)
             }
+            Err(error) if guard.id.is_none() => Err(error),
             Err(error) => {
                 let cleanup = tokio::time::timeout(
                     std::time::Duration::from_secs(30),

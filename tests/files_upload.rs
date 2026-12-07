@@ -3201,56 +3201,127 @@ async fn multipart_cancel_failure_preserves_original_part_error() {
 }
 
 #[cfg(feature = "simulator")]
-#[tokio::test(start_paused = true)]
-async fn multipart_finish_lost_response_reconciles_finalized_version() {
-    #[derive(Debug)]
-    struct LostFinish {
-        inner: SmallPartSimulator,
-        finishes: std::sync::atomic::AtomicUsize,
-    }
-    impl HttpTransport for LostFinish {
-        fn execute(
-            &self,
-            request: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
-            let lose = request.uri().path().ends_with("b2_finish_large_file")
-                && self
-                    .finishes
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                    == 0;
-            Box::pin(async move {
+#[derive(Debug)]
+enum FirstFinish {
+    LoseResponse,
+    // Exercise the verified contentSha1 branch separately from normal multipart metadata.
+    VerifiedContentSha1,
+    WrongLength,
+    GatewayError(u16),
+    LoseRequest,
+    CompetingWriter,
+}
+
+#[cfg(feature = "simulator")]
+#[derive(Debug)]
+struct LostFinish {
+    first: FirstFinish,
+    inner: SmallPartSimulator,
+    finishes: std::sync::atomic::AtomicUsize,
+}
+#[cfg(feature = "simulator")]
+impl HttpTransport for LostFinish {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        let lose = request.uri().path().ends_with("b2_finish_large_file")
+            && self
+                .finishes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 0;
+        Box::pin(async move {
+            if matches!(
+                self.first,
+                FirstFinish::VerifiedContentSha1 | FirstFinish::WrongLength
+            ) && request.uri().path().ends_with("b2_get_file_info")
+            {
                 let response = self.inner.execute(request).await?;
-                if lose {
-                    Err(TransportError::outcome_unknown(
-                        "response lost after finish",
-                    ))
+                let (parts, body) = response.into_parts();
+                let mut file: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                if matches!(self.first, FirstFinish::WrongLength) {
+                    file["contentLength"] = 5_000_000.into();
                 } else {
-                    Ok(response)
+                    file["contentSha1"] = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6".into(); // 5,000,001 bytes of 0x01
                 }
-            })
-        }
-        fn execute_upload(
-            &self,
-            request: Request<RequestBody>,
-        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
-            self.inner.execute_upload(request)
-        }
+                return Ok(Response::from_parts(parts, Bytes::from(file.to_string())));
+            }
+            if !lose {
+                return self.inner.execute(request).await;
+            }
+            match self.first {
+                FirstFinish::LoseResponse
+                | FirstFinish::VerifiedContentSha1
+                | FirstFinish::WrongLength => {
+                    self.inner.execute(request).await?;
+                }
+                FirstFinish::GatewayError(status) => {
+                    assert!(self.inner.execute(request).await?.status().is_success());
+                    return Ok(Response::builder()
+                        .status(status)
+                        .body(Bytes::from_static(
+                            br#"{"code":"internal_error","message":"gateway error"}"#,
+                        ))
+                        .unwrap());
+                }
+                FirstFinish::LoseRequest => {}
+                FirstFinish::CompetingWriter => {
+                    let (headers, body) = request.into_parts();
+                    let mut finish: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let id = finish["fileId"].as_str().unwrap();
+                    // B overwrites A's last part and commits its own ordered hash list.
+                    let b_hash = "ae4f281df5a5d0ff3cad6371f76d5c29b6d953ec"; // SHA-1("B")
+                    let part = Request::post(format!("/upload/part/{id}"))
+                        .header("authorization", "simulator-token")
+                        .header("x-bz-part-number", "2")
+                        .header("x-bz-content-sha1", b_hash)
+                        .body(Bytes::from_static(b"B"))
+                        .unwrap();
+                    assert!(self.inner.execute(part).await?.status().is_success());
+                    assert_ne!(finish["partSha1Array"][1], b_hash);
+                    finish["partSha1Array"][1] = b_hash.into();
+                    let competing = Request::from_parts(headers, Bytes::from(finish.to_string()));
+                    assert!(self.inner.execute(competing).await?.status().is_success());
+                }
+            }
+
+            Err(TransportError::outcome_unknown(
+                "response lost after finish",
+            ))
+        })
     }
-    let sim = b2_sdk::transport::Simulator::new();
-    let bucket = sim.seed("finish-reconcile");
-    let client = Client::new(
+    fn execute_upload(
+        &self,
+        request: Request<RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        self.inner.execute_upload(request)
+    }
+}
+
+#[cfg(feature = "simulator")]
+async fn lost_finish_client(sim: &b2_sdk::transport::Simulator, first: FirstFinish) -> Client {
+    Client::new(
         "id",
         "secret",
         ClientOptions::new()
             .transport(Arc::new(LostFinish {
                 inner: SmallPartSimulator(sim.clone()),
-                finishes: std::sync::atomic::AtomicUsize::new(0),
+                first,
+                finishes: 0.into(),
             }))
             .api_base("http://b2sim.invalid")
             .danger_accept_any_host(),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciles_matching_service_verified_digest() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("finish-reconcile");
+    let client = lost_finish_client(&sim, FirstFinish::VerifiedContentSha1).await;
     let result = client
         .files()
         .upload(
@@ -3266,6 +3337,262 @@ async fn multipart_finish_lost_response_reconciles_finalized_version() {
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_fresh_reconciles_with_start_digest_and_length() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("finish-reconcile-fresh");
+    let client = lost_finish_client(&sim, FirstFinish::LoseResponse).await;
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_fresh_wrong_length_preserves_timeout_without_cleanup() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("finish-reconcile-wrong-length");
+    let client = lost_finish_client(&sim, FirstFinish::WrongLength).await;
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
+    assert_eq!(error.orphaned_file_id(), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+async fn assert_finish_lookup_404_cleanup<B: b2_sdk::UploadBody>(body: B, resume: bool) {
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+
+    // The first finish never arrives, the retry fails, and the simulator
+    // returns 404 when looking up the still-unfinished file.
+    let sim = Simulator::new().with_failures(vec![
+        ScriptedFailure::new(
+            "b2_finish_large_file",
+            1,
+            400,
+            "bad_request",
+            "not finished",
+        ),
+        ScriptedFailure::new(
+            "b2_cancel_large_file",
+            1,
+            403,
+            "access_denied",
+            "cleanup denied",
+        ),
+    ]);
+    let bucket = sim.seed("finish-reconcile-missing");
+    let client = lost_finish_client(&sim, FirstFinish::LoseRequest).await;
+    let replayable = body.replayable();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "unfinished",
+            body,
+            UploadOptions::default().resume(resume),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&2));
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1)); // Only the retry arrived.
+    let timeout = if replayable {
+        &error
+    } else {
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::NonReplayableUpload);
+        std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<b2_sdk::Error>())
+            .expect("original finish error")
+    };
+    assert_eq!(timeout.kind(), b2_sdk::ErrorKind::Timeout, "{error:?}");
+    assert_eq!(timeout.status(), None);
+    assert_eq!(error.status(), None);
+
+    let response = client
+        .send_api(
+            "b2_list_unfinished_large_files",
+            Bytes::from(serde_json::json!({"bucketId": bucket}).to_string()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    let files = page["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["fileName"], "unfinished");
+    let id = files[0]["fileId"].as_str().expect("unfinished file ID");
+    assert_eq!(
+        error.orphaned_file_id().map(b2_sdk::types::FileId::as_str),
+        Some(id)
+    );
+    assert_eq!(
+        sim.calls().get("b2_cancel_large_file").copied(),
+        (!resume).then_some(1)
+    );
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciliation_404_preserves_timeout() {
+    assert_finish_lookup_404_cleanup(Bytes::from(vec![1; 5_000_001]), false).await;
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciliation_404_reports_resumable_id() {
+    assert_finish_lookup_404_cleanup(Bytes::from(vec![1; 5_000_001]), true).await;
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciliation_404_reports_unknown_length_upload_id() {
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(Bytes::from(vec![1; 5_000_000])),
+        Ok(Bytes::from_static(b"x")),
+    ]));
+    assert_finish_lookup_404_cleanup(stream, false).await;
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_reconciliation_propagates_lookup_error_without_cleanup() {
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_get_file_info",
+        1,
+        403,
+        "access_denied",
+        "lookup denied",
+    )]);
+    let bucket = sim.seed("finish-reconcile-denied");
+    let client = lost_finish_client(&sim, FirstFinish::LoseResponse).await;
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(403));
+    assert_eq!(error.b2_code(), Some("access_denied"));
+    assert_eq!(error.orphaned_file_id(), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_gateway_errors_preserve_status_without_cleanup() {
+    for status in [500, 502, 504] {
+        let sim = b2_sdk::transport::Simulator::new();
+        let bucket = sim.seed("finish-gateway-error");
+        let client = lost_finish_client(&sim, FirstFinish::GatewayError(status)).await;
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "finished",
+                Bytes::from(vec![1; 5_000_001]),
+                UploadOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), Some(status));
+        assert_eq!(error.orphaned_file_id(), None, "HTTP {status}");
+        assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+        assert_eq!(sim.calls().get("b2_get_file_info"), None);
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    }
+}
+
+#[cfg(feature = "simulator")]
+async fn resume_after_unknown_finish(
+    first: FirstFinish,
+    file_info: serde_json::Value,
+) -> Result<b2_sdk::UploadResult, b2_sdk::Error> {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("resume-finish-race");
+    let start = Request::post("/b2api/v4/b2_start_large_file")
+        .header("authorization", "simulator-token")
+        .body(Bytes::from(
+            serde_json::json!({"bucketId":bucket,"fileName":"shared","fileInfo":file_info})
+                .to_string(),
+        ))
+        .unwrap();
+    assert!(sim.execute(start).await.unwrap().status().is_success());
+    let client = lost_finish_client(&sim, first).await;
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "shared",
+            Bytes::from(vec![b'A'; 5_000_001]),
+            UploadOptions::default().resume(true),
+        )
+        .await;
+    assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_list_parts"), Some(&1));
+    result
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_resume_rejects_competing_writers_bytes() {
+    let error = resume_after_unknown_finish(FirstFinish::CompetingWriter, serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_resume_retry_accepts_matching_ordered_parts() {
+    let file = resume_after_unknown_finish(FirstFinish::LoseRequest, serde_json::json!({}))
+        .await
+        .unwrap();
+    assert_eq!(file.content_length, 5_000_001);
+    assert_eq!(file.file_name, "shared");
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_resume_rejects_competing_bytes_with_matching_start_metadata() {
+    let stored = "52e5fe9207d1563ca94fbcc6b241c81bd3ad595a"; // SHA-1 of writer A's bytes
+    let error = resume_after_unknown_finish(
+        FirstFinish::CompetingWriter,
+        serde_json::json!({"large_file_sha1": stored}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
 }
 
 #[cfg(feature = "simulator")]
