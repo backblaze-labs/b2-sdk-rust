@@ -35,6 +35,25 @@ fn client_options_debug_redacts_api_base_userinfo() {
     assert_api_base_debug_redacted(&format!("{options:?}"));
 }
 
+#[test]
+fn client_options_debug_redacts_api_base_query_credentials() {
+    let options = ClientOptions::new().api_base(
+        "https://api.backblazeb2.com?applicationKey=APPKEY_CANARY&%73igningSecret=SIGNING_CANARY&fileId=public-id",
+    );
+    let debug = format!("{options:?}");
+    assert!(
+        !debug.contains("APPKEY_CANARY"),
+        "Debug retained an application key"
+    );
+    assert!(
+        !debug.contains("SIGNING_CANARY"),
+        "Debug retained a signing secret"
+    );
+    assert!(
+        debug.contains("applicationKey=[REDACTED]&%73igningSecret=[REDACTED]&fileId=public-id")
+    );
+}
+
 #[tokio::test]
 async fn client_inner_debug_redacts_api_base_userinfo() {
     let options = ClientOptions::new().transport(Arc::new(Canned::new((200, MASTER), (200, "{}"))));
