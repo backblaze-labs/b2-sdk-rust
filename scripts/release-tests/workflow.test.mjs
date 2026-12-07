@@ -129,3 +129,12 @@ test('the main ruleset requires the release-tests status check to block merges',
   assert.ok(contexts.includes('release-tests'),
     'a passing release-tests job is worthless unless the ruleset requires it: failing release-process checks must block merging');
 });
+
+test('the main ruleset requires the msrv status check to block merges', () => {
+  const ruleset = JSON.parse(readFileSync(new URL('.github/rulesets/main.json', root), 'utf8'));
+  const statusRule = ruleset.rules.find(rule => rule.type === 'required_status_checks');
+  assert.ok(statusRule, 'the main ruleset must enforce required status checks');
+  const contexts = statusRule.parameters.required_status_checks.map(check => check.context);
+  assert.ok(contexts.includes('msrv'),
+    'the msrv job is worthless unless the ruleset requires it: a sub-MSRV regression must block merging');
+});

@@ -25,3 +25,17 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
       - run: make verify
+
+  msrv:
+    name: msrv
+    if: ${{ github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.88.0
+      - run: cargo check --locked --all-features --all-targets
