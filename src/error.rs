@@ -838,7 +838,13 @@ impl From<crate::types::CoreError> for Error {
 
 impl From<crate::transport::TransportError> for Error {
     fn from(e: crate::transport::TransportError) -> Self {
-        let (kind, fallback) = if e.is_outcome_unknown() {
+        let (kind, fallback) = if e.is_response_too_large() {
+            // A response outside the buffering limit is permanent, even after an upload.
+            (
+                ErrorKind::Serialization,
+                "HTTP response exceeded the buffering limit",
+            )
+        } else if e.is_outcome_unknown() {
             (ErrorKind::Timeout, "HTTP request outcome is unknown")
         } else {
             (ErrorKind::Transport, "HTTP transport failed")

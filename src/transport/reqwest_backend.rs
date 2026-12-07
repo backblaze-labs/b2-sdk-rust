@@ -33,7 +33,11 @@ use tower::Service;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default idle-pool timeout (Core SDKs §9).
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const JSON_RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
+// A B2 list page can contain 10,000 entries (maxFileCount), each with up to 7,000
+// bytes of name and file info. That is about 70 MB before the other fields and JSON
+// encoding. Keep headroom for both while bounding absent or excessive lengths.
+const API_RESPONSE_LIMIT: usize = 256 * 1024 * 1024;
+const FILE_NO_LENGTH_LIMIT: usize = 8 * 1024 * 1024;
 const FILE_RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
 const FILE_LENGTH_MARGIN: usize = 8 * 1024;
 
@@ -130,9 +134,10 @@ impl Service<http::Uri> for ForwardProxyConnector {
 
 /// The `reqwest` + `rustls` [`HttpTransport`], with raw-path name downloads.
 ///
-/// Buffered API responses are limited to 8 MiB. Buffered `/file/` responses use the
-/// advertised Content-Length plus 8 KiB, up to 64 MiB, or 8 MiB when no length is
-/// available. Use [`HttpTransport::execute_stream`] for large file bodies.
+/// Buffered API responses use the advertised body length, with a 256 MiB ceiling
+/// that also applies when the length is unknown. Buffered `/file/` responses use
+/// Content-Length plus 8 KiB, up to 64 MiB, or 8 MiB when no length is available.
+/// Use [`HttpTransport::execute_stream`] for large file bodies.
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
@@ -381,7 +386,7 @@ fn buffered_file_limit(headers: &http::HeaderMap) -> usize {
         .get(http::header::CONTENT_LENGTH)
         .and_then(|header| header.to_str().ok())
         .and_then(|length| length.parse::<u64>().ok())
-        .map_or(JSON_RESPONSE_LIMIT, |length| {
+        .map_or(FILE_NO_LENGTH_LIMIT, |length| {
             usize::try_from(length)
                 .unwrap_or(FILE_RESPONSE_LIMIT)
                 .saturating_add(FILE_LENGTH_MARGIN)
@@ -393,12 +398,19 @@ async fn buffer_api_response(
     response: reqwest::Response,
     read_error: impl Fn(reqwest::Error) -> TransportError,
 ) -> Result<Response<Bytes>, TransportError> {
+    let limit = match response.content_length() {
+        Some(length) if length > API_RESPONSE_LIMIT as u64 => {
+            return Err(TransportError::response_too_large());
+        }
+        Some(length) => length as usize,
+        None => API_RESPONSE_LIMIT,
+    };
     let status = response.status();
     let headers = response.headers().clone();
     let body = response
         .bytes_stream()
         .map(|chunk| chunk.map_err(&read_error));
-    let mut response = Response::new(buffer_response_body(body, JSON_RESPONSE_LIMIT).await?);
+    let mut response = Response::new(buffer_response_body(body, limit).await?);
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     Ok(response)
@@ -413,10 +425,7 @@ async fn buffer_response_body(
     while let Some(chunk) = body.next().await {
         let chunk = chunk?;
         if chunk.len() > limit - bytes.len() {
-            return Err(TransportError::with_sanitized_diagnostic(
-                "buffered response is too large".into(),
-                true,
-            ));
+            return Err(TransportError::response_too_large());
         }
         let needed = bytes.len() + chunk.len();
         if needed > bytes.capacity() {

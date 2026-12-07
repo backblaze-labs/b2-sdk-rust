@@ -213,7 +213,6 @@ impl KeysClient {
         Self { client }
     }
     /// Lazily list keys, following each cursor until the final batch is returned.
-    /// The stream errors if the listing would require more than 10,000 pages.
     pub fn list(
         &self,
         page_size: Option<u32>,
