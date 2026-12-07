@@ -1721,6 +1721,120 @@ mod start_cleanup_tests {
         );
     }
 
+    #[derive(Debug)]
+    struct RetryAfterCancel(Simulator);
+
+    impl HttpTransport for RetryAfterCancel {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let is_cancel = request.uri().path().ends_with("/b2_cancel_large_file");
+            Box::pin(async move {
+                let mut response = self.0.execute(request).await?;
+                if is_cancel && response.status() == 429 {
+                    response.headers_mut().insert(
+                        http::header::RETRY_AFTER,
+                        http::HeaderValue::from_static("60"),
+                    );
+                }
+                Ok(response)
+            })
+        }
+    }
+
+    async fn assert_background_cancel_retries(compose: bool) {
+        let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_cancel_large_file",
+            1,
+            429,
+            "too_many_requests",
+            "retry later",
+        )]);
+        let bucket = sim.seed("background-cancel-retry");
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .transport(Arc::new(RetryAfterCancel(sim.clone())))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let list_unfinished = || async {
+            let response = client
+                .send_api(
+                    "b2_list_unfinished_large_files",
+                    Bytes::from(json!({"bucketId": bucket}).to_string()),
+                )
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+            serde_json::from_slice::<Value>(response.body()).unwrap()
+        };
+
+        if compose {
+            let (_writer, reader) = tokio::io::duplex(1);
+            let files = client.files();
+            let compose = files.compose(
+                &bucket,
+                "background-cancel-retry",
+                vec![
+                    ComposePart::upload(Box::new(reader), 5_000_000),
+                    ComposePart::upload(Box::new(std::io::Cursor::new(vec![1])), 1),
+                ],
+                ComposeOptions::default(),
+            );
+            tokio::pin!(compose);
+            assert!(futures_util::poll!(&mut compose).is_pending());
+        } else {
+            let start = client
+                .files()
+                .start_large_file(
+                    &bucket,
+                    "background-cancel-retry",
+                    &UploadOptions::default(),
+                )
+                .await
+                .unwrap();
+            drop(super::CancelOnDrop {
+                client: client.clone(),
+                id: Some(start.file_id),
+                runtime: Some(tokio::runtime::Handle::current()),
+                tasks: None,
+                cleanup_tracker: None,
+            });
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(
+            list_unfinished().await["files"].as_array().unwrap().len(),
+            1
+        );
+
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        let remaining = list_unfinished().await;
+        assert_eq!(
+            (
+                sim.calls().get("b2_cancel_large_file").copied(),
+                &remaining["files"]
+            ),
+            (Some(2), &json!([])),
+            "background cleanup must honor Retry-After and cancel the unfinished upload",
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_upload_cancel_honors_retry_after() {
+        assert_background_cancel_retries(false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_compose_cancel_honors_retry_after() {
+        assert_background_cancel_retries(true).await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn cancelled_compose_returns_cancelled_after_successful_cleanup() {
         let (error, listing) = run_malformed_start(
