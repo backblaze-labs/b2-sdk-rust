@@ -1,0 +1,4 @@
+kind: Fixed
+body: >-
+  SHA-1 sync reuploads files when the remote checksum is explicitly unverified.
+  Directory sync keeps a bounded number of open handles while walking wide trees.

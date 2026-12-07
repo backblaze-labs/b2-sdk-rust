@@ -176,7 +176,7 @@ impl b2_sdk::transport::HttpTransport for UnverifiedListing {
 }
 
 #[tokio::test]
-async fn sync_handles_unverified_list_checksum_and_continues_other_files() {
+async fn sync_reuploads_with_unverified_list_checksum_and_continues_other_files() {
     use b2_sdk::sync::Comparator;
     let sim = Simulator::new();
     let bucket = sim.seed("sync-unverified");
@@ -186,7 +186,7 @@ async fn sync_handles_unverified_list_checksum_and_continues_other_files() {
         ClientOptions::new()
             .transport(Arc::new(UnverifiedListing {
                 sim: sim.clone(),
-                listed_digest: None,
+                listed_digest: Some("a9993e364706816aba3e25717850c26c9cd0d89d"),
             }))
             .api_base("http://b2sim.invalid")
             .danger_accept_any_host(),
@@ -198,7 +198,7 @@ async fn sync_handles_unverified_list_checksum_and_continues_other_files() {
         .upload(
             &bucket,
             "prefix/a",
-            bytes::Bytes::from_static(b"abc"),
+            bytes::Bytes::from_static(b"xyz"),
             b2_sdk::UploadOptions::default(),
         )
         .await
@@ -215,9 +215,9 @@ async fn sync_handles_unverified_list_checksum_and_continues_other_files() {
     )
     .await
     .unwrap();
-    assert_eq!(result.skipped(), &["a"]);
-    assert_eq!(result.uploaded(), &["b"]);
-    assert_eq!(result.bytes_uploaded(), 3);
+    assert!(result.skipped().is_empty());
+    assert_eq!(result.uploaded(), &["a", "b"]);
+    assert_eq!(result.bytes_uploaded(), 6);
 }
 
 #[tokio::test]

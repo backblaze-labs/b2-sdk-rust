@@ -53,7 +53,7 @@ Conflicting option values return `InvalidConfig`.
   existing identical).
 - **R2.** Compare modes MUST behave as follows: `ModTime` (default): upload unless local mtime and the destination
   `src_last_modified_millis` are equal in whole milliseconds (a missing value differs); `Size`: upload when the
-  lengths differ; `Sha1`: upload when the destination checksum is absent or `none` or differs from the local
+  lengths differ; `Sha1`: upload when the destination checksum is absent, `none`, unverified, or differs from the local
   SHA-1; `None`: skip any existing name. A destination with no object is always uploaded. An upload MUST write the
   local mtime as `src_last_modified_millis` (ms), and in `Sha1` mode the local SHA-1. — Verify:
   `compare_modes_table_test`, `modification_times_compare_at_millisecond_resolution`, and
