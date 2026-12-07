@@ -167,7 +167,10 @@ fn remote_matches(
                 return Ok(false);
             }
             let remote_digest = match remote.content_sha1 {
-                ContentSha1::Digest(value) | ContentSha1::Unverified(value) => Some(value),
+                ContentSha1::Digest(value) => Some(value),
+                // An explicit unverified digest cannot justify a skip, even with matching
+                // length or a caller-provided large_file_sha1.
+                ContentSha1::Unverified(_) => return Ok(false),
                 _ => match remote.file_info.get("large_file_sha1") {
                     None => None,
                     Some(value) if value == "none" => None,
@@ -182,42 +185,51 @@ fn remote_matches(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn safe_open_anchored(
+fn open_dir_anchored(
     root: &cap_std::fs::Dir,
     relative: &std::path::Path,
-) -> std::io::Result<std::fs::File> {
-    use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
-    use cap_std::fs::OpenOptions;
+) -> std::io::Result<cap_std::fs::Dir> {
+    use cap_fs_ext::DirExt;
     use std::path::Component;
 
     let mut dir = root.try_clone()?;
-    let mut components = relative.components().peekable();
-    while let Some(component) = components.next() {
+    for component in relative.components() {
         let Component::Normal(name) = component else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "invalid relative sync path",
             ));
         };
-        if components.peek().is_some() {
-            dir = dir.open_dir_nofollow(name)?;
-        } else {
-            let mut options = OpenOptions::new();
-            options.read(true).follow(FollowSymlinks::No).nonblock(true);
-            let file = dir.open_with(name, &options)?.into_std();
-            if !file.metadata()?.is_file() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "sync source is not a regular file",
-                ));
-            }
-            return Ok(file);
-        }
+        dir = dir.open_dir_nofollow(name)?;
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::InvalidInput,
-        "empty relative sync path",
-    ))
+    Ok(dir)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn safe_open_anchored(
+    root: &cap_std::fs::Dir,
+    relative: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
+    use cap_std::fs::OpenOptions;
+
+    let (Some(parent), Some(name)) = (relative.parent(), relative.file_name()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid relative sync path",
+        ));
+    };
+    let dir = open_dir_anchored(root, parent)?;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    let file = dir.open_with(name, &options)?.into_std();
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "sync source is not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -267,14 +279,15 @@ fn walk_files(
     root: &cap_std::fs::Dir,
     cancellation: &SyncCancellation,
 ) -> std::io::Result<Vec<WalkItem>> {
-    use cap_fs_ext::DirExt;
-    check_blocking_cancellation(cancellation)?;
-    let mut pending = vec![(root.try_clone()?, std::path::PathBuf::new())];
+    // Queue paths instead of handles so wide directories cannot exhaust the descriptor limit.
+    let mut pending = vec![std::path::PathBuf::new()];
     let mut found = Vec::new();
-    while let Some((dir, parent)) = pending.pop() {
+    while let Some(parent) = pending.pop() {
         check_blocking_cancellation(cancellation)?;
-        let entries = match dir.entries() {
-            Ok(entries) => entries,
+        let (dir, entries) = match open_dir_anchored(root, &parent)
+            .and_then(|dir| dir.entries().map(|entries| (dir, entries)))
+        {
+            Ok(opened) => opened,
             Err(error) if !parent.as_os_str().is_empty() => {
                 found.push(WalkItem {
                     relative: parent,
@@ -317,13 +330,7 @@ fn walk_files(
                 continue;
             }
             if kind.is_dir() {
-                match dir.open_dir_nofollow(&name) {
-                    Ok(child) => pending.push((child, relative)),
-                    Err(error) => found.push(WalkItem {
-                        relative,
-                        snapshot: Err(error),
-                    }),
-                }
+                pending.push(relative);
             } else if kind.is_file() {
                 let snapshot = safe_open_anchored(&dir, std::path::Path::new(&name))
                     .and_then(|file| snapshot_file(&file));
