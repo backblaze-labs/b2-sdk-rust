@@ -61,7 +61,8 @@ impl DownloadOptions {
     /// Select an offset and length; zero returns no bytes and a negative length means the remainder.
     /// Download operations reject a negative offset with `InvalidConfig`,
     /// including when the length is zero; this builder does not validate it.
-    /// A 416 response to the first request yields an empty stream with verification unavailable.
+    /// A 416 response to the first request yields an empty stream with verification unavailable
+    /// only if the request sent a `Range` header. For a whole-object request, 416 is an error.
     pub fn range(mut self, offset: i64, length: i64) -> Self {
         self.offset = offset;
         self.length = length;
@@ -518,7 +519,8 @@ impl FilesClient {
     /// Names are sent with their path segments intact, including `.` and `..`. Some external
     /// [URL parsers normalize dot segments](https://url.spec.whatwg.org/#path-state); use a
     /// raw-path-preserving client when sending native URLs separately.
-    /// A 416 response to the first request yields an empty stream with verification unavailable.
+    /// A 416 response to the first request yields an empty stream with verification unavailable
+    /// only if the request sent a `Range` header. For a whole-object request, 416 is an error.
     pub async fn download_content(
         &self,
         bucket: &BucketName,
@@ -723,7 +725,7 @@ impl FilesClient {
             )
             .await;
         let response = response?;
-        if response.status() == http::StatusCode::RANGE_NOT_SATISFIABLE {
+        if range.is_some() && response.status() == http::StatusCode::RANGE_NOT_SATISFIABLE {
             let file_id = response
                 .headers()
                 .get("x-bz-file-id")
@@ -878,5 +880,98 @@ impl FilesClient {
             reader.finish()?;
         }
         Ok(reader)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DownloadOptions, Verification};
+    use crate::transport::{BoxFuture, HttpTransport, ResponseBody, TransportError};
+    use crate::types::FileId;
+    use crate::{Client, ClientOptions, ErrorKind};
+    use bytes::Bytes;
+    use futures_util::StreamExt;
+    use http::{Method, Request, Response, StatusCode, header};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct RangeNotSatisfiable {
+        expected_range: Option<&'static str>,
+    }
+
+    impl HttpTransport for RangeNotSatisfiable {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            assert!(request.uri().path().ends_with("/b2_authorize_account"));
+            let body = Bytes::from_static(include_bytes!(
+                "../../tests/fixtures/v4/authorize_account_master.json"
+            ));
+            Box::pin(async move { Ok(Response::new(body)) })
+        }
+
+        fn execute_stream(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
+            assert_eq!(request.method(), Method::GET);
+            assert!(request.uri().path().ends_with("/b2_download_file_by_id"));
+            assert_eq!(
+                request
+                    .headers()
+                    .get(header::RANGE)
+                    .map(|v| v.to_str().unwrap()),
+                self.expected_range
+            );
+            let body: ResponseBody = Box::pin(futures_util::stream::empty());
+            let response = Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, "bytes */3")
+                .body(body)
+                .unwrap();
+            Box::pin(async move { Ok(response) })
+        }
+    }
+
+    async fn download_client(expected_range: Option<&'static str>) -> Client {
+        let transport = Arc::new(RangeNotSatisfiable { expected_range });
+        Client::new(
+            "test-key-id",
+            "test-key",
+            ClientOptions::new().transport(transport),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn whole_object_416_returns_http_error() {
+        let result = download_client(None)
+            .await
+            .files()
+            .download_by_id(&FileId::new("file-id").unwrap(), DownloadOptions::default())
+            .await;
+        let Err(error) = result else {
+            panic!("whole-object download unexpectedly accepted HTTP 416");
+        };
+        assert_eq!(error.kind(), ErrorKind::Api);
+        assert_eq!(error.status(), Some(416));
+    }
+
+    #[tokio::test]
+    async fn ranged_416_returns_empty_stream() {
+        let mut reader = download_client(Some("bytes=3-"))
+            .await
+            .files()
+            .download_by_id(
+                &FileId::new("file-id").unwrap(),
+                DownloadOptions::default().range(3, -1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reader.metadata().content_length, 0);
+        assert!(reader.next().await.is_none());
+        assert_eq!(reader.verification(), Verification::Unavailable);
     }
 }
