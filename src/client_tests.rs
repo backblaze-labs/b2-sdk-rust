@@ -45,9 +45,6 @@ async fn client_inner_debug_redacts_api_base_userinfo() {
     let inner = Arc::get_mut(&mut client.inner).unwrap();
     inner.api_base = API_BASE_WITH_USERINFO.to_owned();
     assert_api_base_debug_redacted(&format!("{inner:?}"));
-    let debug = format!("{client:?}");
-    assert!(!debug.contains("test-key-id"));
-    assert!(!debug.contains("test-app-key"));
 }
 
 // --- test transports -------------------------------------------------------

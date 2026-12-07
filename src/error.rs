@@ -245,7 +245,7 @@ impl Error {
             collect_credentials(body, false, &mut credentials);
         }
         for (name, value) in response.headers() {
-            if (value.is_sensitive() || credential_field(name.as_str()))
+            if (value.is_sensitive() || credential_field(name.as_str()).is_some())
                 && let Ok(value) = value.to_str()
             {
                 add_credential(value, &mut credentials);
@@ -654,15 +654,26 @@ impl Error {
     }
 }
 
+enum CredentialField {
+    Scalar,
+    Composite,
+}
+
 /// Matches credential field names across JSON, diagnostic text, and headers.
-fn credential_field(name: &str) -> bool {
+fn credential_field(name: &str) -> Option<CredentialField> {
     let name: String = name
         .bytes()
         .filter(|byte| !matches!(byte, b'-' | b'_'))
         .map(|byte| byte.to_ascii_lowercase() as char)
         .collect();
     let name = name.strip_prefix("xbz").unwrap_or(&name);
-    matches!(
+    if matches!(
+        name,
+        "cookie" | "setcookie" | "wwwauthenticate" | "proxyauthenticate"
+    ) {
+        return Some(CredentialField::Composite);
+    }
+    (matches!(
         name,
         "authorization"
             | "authorizationtoken"
@@ -678,16 +689,13 @@ fn credential_field(name: &str) -> bool {
             | "signingsecret"
             | "customerkey"
             | "customerkeymd5"
-            | "cookie"
-            | "setcookie"
-            | "wwwauthenticate"
             | "proxyauthorization"
-            | "proxyauthenticate"
             | "xamzsecuritytoken"
             | "xamzsignature"
             | "signature"
     ) || name.ends_with("serversideencryptioncustomerkey")
-        || name.ends_with("serversideencryptioncustomerkeymd5")
+        || name.ends_with("serversideencryptioncustomerkeymd5"))
+    .then_some(CredentialField::Scalar)
 }
 
 fn add_credential(secret: &str, credentials: &mut Vec<Zeroizing<String>>) {
@@ -702,7 +710,11 @@ fn collect_credentials(value: &Value, sensitive: bool, credentials: &mut Vec<Zer
     match value {
         Value::Object(fields) => {
             for (name, value) in fields {
-                collect_credentials(value, sensitive || credential_field(name), credentials);
+                collect_credentials(
+                    value,
+                    sensitive || credential_field(name).is_some(),
+                    credentials,
+                );
             }
         }
         Value::Array(items) => {
@@ -715,7 +727,7 @@ fn collect_credentials(value: &Value, sensitive: bool, credentials: &mut Vec<Zer
     }
 }
 
-fn credential_separators(text: &str) -> impl Iterator<Item = usize> + '_ {
+fn credential_separators(text: &str) -> impl Iterator<Item = (usize, CredentialField)> + '_ {
     text.match_indices([':', '=']).filter_map(|(index, _)| {
         // A message can quote nested JSON, leaving a backslash before its closing label quote.
         let prefix = text[..index].trim_end_matches(|ch: char| {
@@ -730,7 +742,10 @@ fn credential_separators(text: &str) -> impl Iterator<Item = usize> + '_ {
         let already_redacted = text[index + 1..]
             .strip_prefix("[REDACTED]")
             .is_some_and(|tail| tail.is_empty() || tail.starts_with(['&', '#']));
-        (credential_field(name) && !already_redacted).then_some(index)
+        if already_redacted {
+            return None;
+        }
+        credential_field(name).map(|field| (index, field))
     })
 }
 
@@ -768,6 +783,15 @@ fn credential_value(value: &str) -> std::ops::Range<usize> {
             .unwrap_or(value.len());
         return start..end;
     }
+    if value.starts_with(['{', '[']) && !value.starts_with("[REDACTED]") {
+        let mut json =
+            serde_json::Deserializer::from_str(value).into_iter::<serde::de::IgnoredAny>();
+        return 0..if matches!(json.next(), Some(Ok(_))) {
+            json.byte_offset()
+        } else {
+            value.len()
+        };
+    }
     let scheme = value.find(char::is_whitespace).unwrap_or(value.len());
     let after_scheme = if ["basic", "bearer"]
         .iter()
@@ -787,13 +811,21 @@ fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> Str
     let text = Zeroizing::new(text.replace(['\r', '\n'], ""));
     let mut ranges = Vec::new();
     let mut end = 0;
-    for separator in credential_separators(&text) {
+    for (separator, field) in credential_separators(&text) {
         if separator < end {
             continue;
         }
         let value = text[separator + 1..].trim_start();
         let offset = text.len() - value.len();
-        let range = credential_value(value);
+        // A bare composite header has no reliable terminator in a one-line diagnostic.
+        // A quoted label, as in JSON, lets the value parser use structural boundaries.
+        let range = if matches!(field, CredentialField::Composite)
+            && !text[..separator].trim_end().ends_with(['"', '\''])
+        {
+            0..value.len()
+        } else {
+            credential_value(value)
+        };
         end = offset + range.end;
         ranges.push(offset + range.start..end);
     }
