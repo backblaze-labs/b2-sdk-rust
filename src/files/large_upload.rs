@@ -1747,8 +1747,34 @@ mod start_cleanup_tests {
         );
     }
 
+    #[test]
+    fn background_cancel_timeout_is_silent_on_stderr() {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::dropping_malformed_start_bounds_background_cancel"),
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.is_empty(),
+            "background cancel wrote to stderr: {stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+    }
+
     #[derive(Debug)]
-    struct RetryAfterCancel(Simulator);
+    struct RetryAfterCancel {
+        simulator: Simulator,
+        attempts: AtomicUsize,
+    }
 
     impl HttpTransport for RetryAfterCancel {
         fn execute(
@@ -1757,11 +1783,16 @@ mod start_cleanup_tests {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let is_cancel = request.uri().path().ends_with("/b2_cancel_large_file");
             Box::pin(async move {
-                let mut response = self.0.execute(request).await?;
+                if is_cancel {
+                    let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(if attempt == 4 { 31 } else { 30 }))
+                        .await;
+                }
+                let mut response = self.simulator.execute(request).await?;
                 if is_cancel && response.status() == 429 {
                     response.headers_mut().insert(
                         http::header::RETRY_AFTER,
-                        http::HeaderValue::from_static("60"),
+                        http::HeaderValue::from_static("64"),
                     );
                 }
                 Ok(response)
@@ -1770,19 +1801,29 @@ mod start_cleanup_tests {
     }
 
     async fn assert_background_cancel_retries(compose: bool) {
-        let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
-            "b2_cancel_large_file",
-            1,
-            429,
-            "too_many_requests",
-            "retry later",
-        )]);
+        let sim = Simulator::new().with_failures(
+            (1..=4)
+                .map(|attempt| {
+                    ScriptedFailure::new(
+                        "b2_cancel_large_file",
+                        attempt,
+                        429,
+                        "too_many_requests",
+                        "retry later",
+                    )
+                })
+                .collect(),
+        );
         let bucket = sim.seed("background-cancel-retry");
+        let transport = Arc::new(RetryAfterCancel {
+            simulator: sim.clone(),
+            attempts: AtomicUsize::new(0),
+        });
         let client = Client::new(
             "id",
             "simulator-key",
             ClientOptions::new()
-                .transport(Arc::new(RetryAfterCancel(sim.clone())))
+                .transport(transport.clone())
                 .api_base("http://b2sim.invalid")
                 .danger_accept_any_host(),
         )
@@ -1833,20 +1874,25 @@ mod start_cleanup_tests {
             });
         }
         tokio::task::yield_now().await;
-        assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(transport.attempts.load(Ordering::SeqCst), 1);
         assert_eq!(
             list_unfinished().await["files"].as_array().unwrap().len(),
             1
         );
 
-        tokio::time::sleep(Duration::from_secs(61)).await;
+        tokio::time::sleep(Duration::from_secs(406)).await;
+        assert_eq!(
+            list_unfinished().await["files"].as_array().unwrap().len(),
+            1
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let remaining = list_unfinished().await;
         assert_eq!(
             (
                 sim.calls().get("b2_cancel_large_file").copied(),
                 &remaining["files"]
             ),
-            (Some(2), &json!([])),
+            (Some(5), &json!([])),
             "background cleanup must honor Retry-After and cancel the unfinished upload",
         );
     }
