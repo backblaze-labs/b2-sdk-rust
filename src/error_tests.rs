@@ -221,6 +221,24 @@ fn api_message_redacts_unquoted_bearer_credentials() {
 }
 
 #[test]
+fn api_message_redacts_composite_credential_fields() {
+    assert_api_message_redacted(
+        format!("bucket access denied: Cookie: sid=FIRSTMARKER; session={CANARY}"),
+        "bucket access denied: Cookie: [REDACTED]",
+    );
+}
+
+#[test]
+fn api_message_redacts_structured_credential_value_and_retains_reason() {
+    assert_api_message_redacted(
+        format!(
+            r#"bucket access denied: {{"applicationKey":[{{"value":"{CANARY}"}}],"reason":"scope mismatch"}}"#
+        ),
+        r#"bucket access denied: {"applicationKey":[REDACTED],"reason":"scope mismatch"}"#,
+    );
+}
+
+#[test]
 fn api_message_retains_benign_reason_and_b2_code() {
     let reason = r#"bucket access denied: {\"reason\":\"scope mismatch\"}"#;
     let body = serde_json::json!({"code": "access_denied", "message": reason});
