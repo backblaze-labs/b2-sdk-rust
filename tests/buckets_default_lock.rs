@@ -530,7 +530,9 @@ fn bucket_update_breaking_migration_is_documented() {
         include_str!("../.changes/unreleased/Changed-20261201-bucket-update-migration.yaml");
     assert!(entry.contains("**Breaking:**"));
     assert!(entry.contains("BucketUpdate"));
-    assert!(entry.contains("..Default::default()"));
+    assert!(entry.contains("BucketUpdate::default()"));
+    assert!(entry.contains("assign the fields you need"));
+    assert!(!entry.contains("..Default::default()"));
 }
 
 #[tokio::test(start_paused = true)]
