@@ -1366,6 +1366,158 @@ async fn read_slab_active(
     Ok((slab.freeze(), false))
 }
 
+#[cfg(all(test, feature = "simulator"))]
+mod start_cleanup_tests {
+    use crate::files::compose::{ComposeOptions, ComposePart};
+    use crate::transport::{BoxFuture, HttpTransport, ScriptedFailure, Simulator, TransportError};
+    use crate::{Client, ClientOptions, Error, ErrorKind, UploadOptions, UploadStream};
+    use bytes::Bytes;
+    use http::{Request, Response};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct MalformedStart(Simulator);
+
+    impl HttpTransport for MalformedStart {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let is_start = request.uri().path().ends_with("/b2_start_large_file");
+            let response = self.0.execute(request);
+            Box::pin(async move {
+                let mut response = response.await?;
+                if is_start && response.status().is_success() {
+                    // The simulator has already created the unfinished file.
+                    let mut body: Value = serde_json::from_slice(response.body()).unwrap();
+                    body["uploadTimestamp"] = json!("not a timestamp");
+                    *response.body_mut() = Bytes::from(body.to_string());
+                }
+                Ok(response)
+            })
+        }
+    }
+
+    enum StartPath {
+        KnownLength,
+        Stream,
+        Compose,
+    }
+
+    async fn run_malformed_start(
+        path: StartPath,
+        failures: Vec<ScriptedFailure>,
+    ) -> (Error, Value) {
+        let sim = Simulator::new().with_failures(failures);
+        let bucket = sim.seed("malformed-multipart-start");
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .transport(Arc::new(MalformedStart(sim.clone())))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let files = client.files();
+        let part_size = 5_000_000;
+        let options = UploadOptions::default().part_size(part_size);
+        let data = Bytes::from(vec![1; part_size as usize + 1]);
+        let name = "malformed-start";
+        let error = match path {
+            StartPath::KnownLength => files
+                .upload(&bucket, name, data, options)
+                .await
+                .unwrap_err(),
+            StartPath::Stream => {
+                let body = UploadStream::new(futures_util::stream::iter([Ok(data)]));
+                files
+                    .upload(&bucket, name, body, options)
+                    .await
+                    .unwrap_err()
+            }
+            StartPath::Compose => {
+                let parts = vec![
+                    ComposePart::upload(
+                        Box::new(std::io::Cursor::new(data.slice(..part_size as usize))),
+                        part_size,
+                    ),
+                    ComposePart::upload(
+                        Box::new(std::io::Cursor::new(data.slice(part_size as usize..))),
+                        1,
+                    ),
+                ];
+                files
+                    .compose(&bucket, name, parts, ComposeOptions::default())
+                    .await
+                    .unwrap_err()
+            }
+        };
+        assert_eq!(error.kind(), ErrorKind::Serialization);
+        assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+        assert_eq!(
+            sim.calls().get("b2_cancel_large_file"),
+            Some(&1),
+            "the malformed start must cancel the unfinished file"
+        );
+        assert_eq!(sim.calls().get("b2_get_upload_part_url"), None);
+        assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+
+        let response = client
+            .send_api(
+                "b2_list_unfinished_large_files",
+                Bytes::from(json!({"bucketId": bucket}).to_string()),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let listing: Value = serde_json::from_slice(response.body()).unwrap();
+        (error, listing)
+    }
+
+    #[tokio::test]
+    async fn known_length_malformed_start_cancels_unfinished_file() {
+        let (error, listing) = run_malformed_start(StartPath::KnownLength, vec![]).await;
+        assert_eq!(listing["files"], json!([]));
+        assert_eq!(error.orphaned_file_id(), None);
+    }
+
+    #[tokio::test]
+    async fn stream_malformed_start_cancels_unfinished_file() {
+        let (error, listing) = run_malformed_start(StartPath::Stream, vec![]).await;
+        assert_eq!(listing["files"], json!([]));
+        assert_eq!(error.orphaned_file_id(), None);
+    }
+
+    #[tokio::test]
+    async fn compose_malformed_start_cancels_unfinished_file() {
+        let (error, listing) = run_malformed_start(StartPath::Compose, vec![]).await;
+        assert_eq!(listing["files"], json!([]));
+        assert_eq!(error.orphaned_file_id(), None);
+    }
+
+    #[tokio::test]
+    async fn malformed_start_reports_orphan_id_when_cancel_fails() {
+        let (error, listing) = run_malformed_start(
+            StartPath::KnownLength,
+            vec![ScriptedFailure::new(
+                "b2_cancel_large_file",
+                1,
+                400,
+                "bad_request",
+                "cancel failed",
+            )],
+        )
+        .await;
+        let unfinished = listing["files"].as_array().unwrap();
+        assert_eq!(unfinished.len(), 1);
+        let id = error.orphaned_file_id().expect("report unfinished file ID");
+        assert_eq!(Some(id.as_str()), unfinished[0]["fileId"].as_str());
+    }
+}
+
 #[cfg(test)]
 mod size_tests {
     use super::{checked_part_size, validate_large_layout};
