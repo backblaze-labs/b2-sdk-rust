@@ -353,20 +353,16 @@ impl ReqwestTransport {
             .map_err(|e| {
                 let connection_failure = e.is_connect();
                 let details = format!("sending request: {:?}", redact_error_url(e));
-                if connection_failure {
-                    TransportError::new(details)
-                } else {
-                    TransportError::outcome_unknown(details)
-                }
+                TransportError::with_sanitized_diagnostic(details, !connection_failure)
             })?;
 
         let status = resp.status();
         let headers = resp.headers().clone();
         let body = resp.bytes().await.map_err(|e| {
-            TransportError::outcome_unknown(format!(
-                "reading response body: {:?}",
-                redact_error_url(e)
-            ))
+            TransportError::with_sanitized_diagnostic(
+                format!("reading response body: {:?}", redact_error_url(e)),
+                true,
+            )
         })?;
 
         let mut out = Response::new(body);

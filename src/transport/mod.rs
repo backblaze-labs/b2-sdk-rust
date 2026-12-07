@@ -49,19 +49,22 @@ pub struct TransportError {
 impl TransportError {
     /// Creates an error for a failure known to have occurred before transmission.
     pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            outcome_unknown: false,
-            upload_unsupported: false,
-        }
+        Self::with_sanitized_diagnostic(crate::error::sanitize_diagnostic(message.into()), false)
     }
     /// Creates an error when a request may have reached the service.
     pub fn outcome_unknown(message: impl Into<String>) -> Self {
+        Self::with_sanitized_diagnostic(crate::error::sanitize_diagnostic(message.into()), true)
+    }
+    // The built-in backend uses this after validating and redacting its own diagnostics.
+    fn with_sanitized_diagnostic(message: String, outcome_unknown: bool) -> Self {
         Self {
-            message: message.into(),
-            outcome_unknown: true,
+            message,
+            outcome_unknown,
             upload_unsupported: false,
         }
+    }
+    pub(crate) fn diagnostic(&self) -> &str {
+        &self.message
     }
     fn unsupported_upload() -> Self {
         Self {

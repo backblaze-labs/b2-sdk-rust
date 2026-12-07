@@ -159,6 +159,10 @@ fn api_ingress_redacts_header_values_and_named_credentials() {
         ),
         (format!("rejected applicationKey={CANARY}"), vec![]),
         (
+            format!("rejected applicationKey=[REDACTED]{CANARY}"),
+            vec![],
+        ),
+        (
             format!("rejected \"X-Bz-Server-Side-Encryption-Customer-Key\": \"{CANARY}\""),
             vec![],
         ),
@@ -230,8 +234,19 @@ fn r4_secret_canary_over_every_error_kind() {
             ErrorKind::Api => Some(upstream()),
             ErrorKind::Transport => Some(TransportError::new(diagnostic()).into()),
             ErrorKind::Timeout => Some(TransportError::outcome_unknown(diagnostic()).into()),
-            // Checksum errors describe an SDK-computed mismatch using literal messages.
-            ErrorKind::ChecksumMismatch => None,
+            #[cfg(feature = "unstable-data-plane")]
+            ErrorKind::ChecksumMismatch => Some(Error::from_upload_response(
+                &resp(
+                    400,
+                    r#"{"code":"bad_request","message":"SHA-1 did not match"}"#,
+                    &[("x-bz-request-id", CANARY)],
+                ),
+                &[CANARY],
+                None,
+                true,
+            )),
+            #[cfg(not(feature = "unstable-data-plane"))]
+            ErrorKind::ChecksumMismatch => None, // The upload response path is absent without Preview.
             ErrorKind::InvalidUrlHost => Some(Error::invalid_url_host(diagnostic())),
             ErrorKind::InvalidConfig => {
                 Some(crate::types::CoreError::InvalidConfig(diagnostic()).into())
@@ -323,6 +338,43 @@ fn session_store_invalid_detail_and_core_serialization_are_sanitized() {
     )));
     assert_redacted(&store, CANARY);
     assert_redacted(&core, CANARY);
+}
+
+#[tokio::test]
+async fn malformed_authorize_response_omits_the_rejected_value() {
+    use crate::transport::{BoxFuture, HttpTransport, TransportError};
+
+    #[derive(Debug)]
+    struct MalformedAuthorize;
+    impl HttpTransport for MalformedAuthorize {
+        fn execute(
+            &self,
+            request: http::Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            assert!(request.uri().path().ends_with("b2_authorize_account"));
+            let mut body: serde_json::Value = serde_json::from_str(include_str!(
+                "../tests/fixtures/v4/authorize_account_master.json"
+            ))
+            .unwrap();
+            body["apiInfo"]["storageApi"]["recommendedPartSize"] = serde_json::json!(CANARY);
+            Box::pin(async move { Ok(Response::new(Bytes::from(body.to_string()))) })
+        }
+    }
+
+    let error = crate::Client::new(
+        "test-id",
+        "test-key",
+        crate::ClientOptions::new().transport(std::sync::Arc::new(MalformedAuthorize)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Serialization);
+    assert!(
+        error
+            .message()
+            .contains("parsing authorize response at line")
+    );
+    assert_redacted(&error, CANARY);
 }
 
 #[cfg(feature = "unstable-data-plane")]

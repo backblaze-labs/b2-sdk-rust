@@ -929,8 +929,16 @@ async fn do_authorize(
             ),
         ));
     }
-    let parsed: AuthorizeAccountResponse = serde_json::from_slice(response.body())
-        .map_err(|e| Error::serialization(format!("parsing authorize response: {e}")))?;
+    let parsed: AuthorizeAccountResponse =
+        serde_json::from_slice(response.body()).map_err(|e| {
+            // Serde's prose can include the rejected value from the credential response.
+            Error::serialization(format!(
+                "parsing authorize response at line {}, column {} ({:?})",
+                e.line(),
+                e.column(),
+                e.classify(),
+            ))
+        })?;
     session_from_response(parsed, host_policy)
 }
 
