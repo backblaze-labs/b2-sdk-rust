@@ -1,0 +1,4 @@
+kind: Changed
+body: >-
+  Document that retrying a replayable whole-file upload after an unknown outcome may create
+  an extra stored version, and explain how to find and remove duplicates.
