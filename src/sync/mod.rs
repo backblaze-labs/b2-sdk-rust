@@ -171,13 +171,14 @@ fn remote_matches(
                 // An explicit unverified digest cannot justify a skip, even with matching
                 // length or a caller-provided large_file_sha1.
                 ContentSha1::Unverified(_) => return Ok(false),
-                _ => match remote.file_info.get("large_file_sha1") {
+                ContentSha1::None => match remote.file_info.get("large_file_sha1") {
                     None => None,
                     Some(value) if value == "none" => None,
                     Some(value) => Some(Sha1Digest::from_hex(value).map_err(|_| {
                         crate::Error::serialization("invalid remote large file checksum")
                     })?),
                 },
+                _ => return Ok(false),
             };
             Ok(remote_digest == Some(local))
         }
@@ -500,6 +501,7 @@ impl SyncFileFailure {
 #[non_exhaustive]
 pub struct SyncResult {
     uploaded: Vec<String>,
+    unverified: Vec<String>,
     skipped: Vec<String>,
     failed: Vec<SyncFileFailure>,
     bytes_uploaded: u64,
@@ -508,6 +510,14 @@ impl SyncResult {
     /// Files uploaded, or planned for upload in a dry run.
     pub fn uploaded(&self) -> &[String] {
         &self.uploaded
+    }
+    /// Uploaded files whose integrity could not be verified.
+    ///
+    /// Each path is also in [`Self::uploaded`], and its bytes are included in
+    /// [`Self::bytes_uploaded`]. Do not add these lists or subtract these bytes
+    /// when calculating the total uploaded files or bytes.
+    pub fn unverified(&self) -> &[String] {
+        &self.unverified
     }
     /// Files already matching the selected comparison.
     pub fn skipped(&self) -> &[String] {
@@ -523,6 +533,7 @@ impl SyncResult {
     }
     fn sort(&mut self) {
         self.uploaded.sort();
+        self.unverified.sort();
         self.skipped.sort();
         self.failed.sort_by(|a, b| a.path.cmp(&b.path));
     }
@@ -602,6 +613,10 @@ fn platform_guard() -> Result<(), crate::Error> {
 /// lost or cleanup fails, the cancellation error reports that the remote outcome may be unknown.
 /// Dropping this future cannot return partial results; cleanup of started multipart uploads is
 /// best effort and requires the runtime to remain alive. Windows execution requires a Windows host.
+///
+/// SHA-1 comparison trusts `fileInfo.large_file_sha1` when `contentSha1` is
+/// `none`, as the B2 CLI does. Uploads whose integrity could not be verified
+/// appear in [`SyncResult::unverified`].
 ///
 /// ```no_run
 /// # async fn example(client: &b2_sdk::Client, bucket: &b2_sdk::types::BucketId) -> Result<(), b2_sdk::SyncError> {
@@ -1109,7 +1124,17 @@ async fn sync_platform(
                 let mut outcome_unknown = false;
                 while let Some(joined) = tasks.join_next().await {
                     match joined {
-                        Ok((path, name, size, outcome)) => match outcome { Ok(_) => { result.uploaded.push(name); result.bytes_uploaded = result.bytes_uploaded.saturating_add(size); }, Err(error) if error.kind() == crate::ErrorKind::Cancelled => {}, Err(error) => result.failed.push(SyncFileFailure { path, error }) },
+                        Ok((path, name, size, outcome)) => match outcome {
+                            Ok(upload) => {
+                                if upload.whole_file_verification() == crate::files::upload::UploadVerification::Unavailable {
+                                    result.unverified.push(name.clone());
+                                }
+                                result.uploaded.push(name);
+                                result.bytes_uploaded = result.bytes_uploaded.saturating_add(size);
+                            }
+                            Err(error) if error.kind() == crate::ErrorKind::Cancelled => {},
+                            Err(error) => result.failed.push(SyncFileFailure { path, error }),
+                        },
                         Err(_) => outcome_unknown = true,
                     }
                 }
@@ -1125,7 +1150,12 @@ async fn sync_platform(
         };
         match joined {
             Some(Ok((path, name, size, outcome))) => match outcome {
-                Ok(_) => {
+                Ok(upload) => {
+                    if upload.whole_file_verification()
+                        == crate::files::upload::UploadVerification::Unavailable
+                    {
+                        result.unverified.push(name.clone());
+                    }
                     result.uploaded.push(name);
                     result.bytes_uploaded = result.bytes_uploaded.saturating_add(size);
                 }
@@ -1507,6 +1537,8 @@ mod tests {
             .file_info
             .insert("large_file_sha1".into(), sha.to_string());
         assert!(remote_matches(Comparator::Sha1, 3, millis, Some(sha), &remote).unwrap());
+        remote.content_sha1 = ContentSha1::HexDigitsAtEnd;
+        assert!(!remote_matches(Comparator::Sha1, 3, millis, Some(sha), &remote).unwrap());
         assert!(
             !remote_matches(
                 Comparator::Sha1,

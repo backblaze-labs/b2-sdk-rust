@@ -75,6 +75,7 @@ async fn sync_uploads_new_files_then_skips_identical_without_deleting_cloud_only
     .await
     .unwrap();
     assert_eq!(result.uploaded(), &["nested/two", "one"]);
+    assert!(result.unverified().is_empty());
     assert_eq!(result.bytes_uploaded(), 11);
     let calls = sim.calls();
     let result = sync(
@@ -146,8 +147,13 @@ impl b2_sdk::transport::HttpTransport for UnverifiedListing {
                         let digest = self
                             .listed_digest
                             .unwrap_or(file["contentSha1"].as_str().unwrap());
-                        file["contentSha1"] =
-                            serde_json::Value::String(format!("unverified:{digest}"));
+                        if digest == "hex_digits_at_end" {
+                            file["contentSha1"] = digest.into();
+                            file["fileInfo"]["large_file_sha1"] =
+                                "a9993e364706816aba3e25717850c26c9cd0d89d".into();
+                        } else {
+                            file["contentSha1"] = format!("unverified:{digest}").into();
+                        }
                     }
                 }
                 *response.body_mut() = bytes::Bytes::from(page.to_string());
@@ -218,6 +224,48 @@ async fn sync_reuploads_with_unverified_list_checksum_and_continues_other_files(
     assert!(result.skipped().is_empty());
     assert_eq!(result.uploaded(), &["a", "b"]);
     assert_eq!(result.bytes_uploaded(), 6);
+}
+
+#[tokio::test]
+async fn sync_reuploads_hex_digits_at_end_with_matching_metadata() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("sync-marker");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(UnverifiedListing {
+                sim: sim.clone(),
+                listed_digest: Some("hex_digits_at_end"),
+            }))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    client
+        .files()
+        .upload(
+            &bucket,
+            "prefix/a",
+            bytes::Bytes::from_static(b"xyz"),
+            b2_sdk::UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a"), b"abc").unwrap();
+    let result = sync(
+        &client,
+        &bucket,
+        "prefix",
+        root.path(),
+        SyncOptions::default().compare(b2_sdk::sync::Comparator::Sha1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.uploaded(), &["a"]);
+    assert!(result.skipped().is_empty());
 }
 
 #[tokio::test]

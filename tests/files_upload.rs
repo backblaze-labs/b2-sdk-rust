@@ -3396,6 +3396,160 @@ async fn multipart_finish_fresh_competing_writer_verification_unavailable() {
 
 #[cfg(feature = "simulator")]
 #[tokio::test(start_paused = true)]
+async fn sync_competing_upload_reports_unverified() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("sync-competing-finish");
+    let client = lost_finish_client(&sim, FirstFinish::CompetingWriter).await;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a"), vec![1; 5_000_001]).unwrap();
+    let result = b2_sdk::sync::sync(
+        &client,
+        &bucket,
+        "",
+        root.path(),
+        b2_sdk::sync::SyncOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.uploaded(), &["a"]);
+    assert_eq!(result.unverified(), &["a"]);
+    assert_eq!(result.bytes_uploaded(), 5_000_001);
+}
+
+#[cfg(feature = "simulator")]
+#[derive(Debug)]
+struct OrderedLostFinishes {
+    inner: SmallPartSimulator,
+    names: Mutex<std::collections::HashMap<String, String>>,
+    lost: Mutex<std::collections::HashSet<String>>,
+    second_ready: tokio::sync::Notify,
+}
+
+#[cfg(feature = "simulator")]
+impl HttpTransport for OrderedLostFinishes {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        Box::pin(async move {
+            let path = request.uri().path().to_owned();
+            if path.ends_with("b2_start_large_file") {
+                let name = serde_json::from_slice::<serde_json::Value>(request.body()).unwrap()["fileName"].as_str().unwrap().to_owned();
+                let response = self.inner.execute(request).await?;
+                let id =
+                    serde_json::from_slice::<serde_json::Value>(response.body()).unwrap()["fileId"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                self.names.lock().unwrap().insert(id, name);
+                return Ok(response);
+            }
+            if path.ends_with("b2_finish_large_file") {
+                let id =
+                    serde_json::from_slice::<serde_json::Value>(request.body()).unwrap()["fileId"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                let first = self.lost.lock().unwrap().insert(id);
+                let response = self.inner.execute(request).await?;
+                if first {
+                    return Err(TransportError::outcome_unknown("lost finish response"));
+                }
+                return Ok(response);
+            }
+            if path.ends_with("b2_get_file_info") {
+                let id =
+                    serde_json::from_slice::<serde_json::Value>(request.body()).unwrap()["fileId"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                let name = self.names.lock().unwrap().get(&id).cloned().unwrap();
+                if name == "a" {
+                    self.second_ready.notified().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                } else {
+                    self.second_ready.notify_one();
+                }
+            }
+            self.inner.execute(request).await
+        })
+    }
+    fn execute_upload(
+        &self,
+        request: Request<RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        self.inner.execute_upload(request)
+    }
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn sync_unverified_paths_are_sorted_after_out_of_order_completion() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("sync-unverified-sort");
+    let transport = Arc::new(OrderedLostFinishes {
+        inner: SmallPartSimulator(sim),
+        names: Mutex::default(),
+        lost: Mutex::default(),
+        second_ready: tokio::sync::Notify::new(),
+    });
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    for name in ["a", "z"] {
+        std::fs::write(root.path().join(name), vec![1; 5_000_001]).unwrap();
+    }
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        b2_sdk::sync::sync(
+            &client,
+            &bucket,
+            "",
+            root.path(),
+            b2_sdk::sync::SyncOptions::default().concurrency(2),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.unverified(), &["a", "z"]);
+    assert_eq!(result.uploaded(), &["a", "z"]);
+    assert_eq!(result.bytes_uploaded(), 10_000_002);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn sync_reports_only_unverified_among_mixed_uploads() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("sync-mixed-verification");
+    let client = lost_finish_client(&sim, FirstFinish::CompetingWriter).await;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a"), vec![1; 5_000_001]).unwrap();
+    std::fs::write(root.path().join("z"), b"abc").unwrap();
+    let result = b2_sdk::sync::sync(
+        &client,
+        &bucket,
+        "",
+        root.path(),
+        b2_sdk::sync::SyncOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.uploaded(), &["a", "z"]);
+    assert_eq!(result.unverified(), &["a"]);
+    assert_eq!(result.bytes_uploaded(), 5_000_004);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
 async fn multipart_finish_unknown_length_competing() {
     let sim = b2_sdk::transport::Simulator::new();
     let bucket = sim.seed("unknown-competing");
