@@ -41,11 +41,10 @@ jobs:
       - run: cargo check --locked --all-features --all-targets
 
   coverage:
-    name: coverage report (informational)
+    name: coverage
     if: ${{ github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,29 +55,33 @@ jobs:
           rustup default stable
           cargo install cargo-llvm-cov --version 0.9.4 --locked
       - name: Run instrumented tests
-        run: cargo llvm-cov --all-features --lib --no-report
+        run: |
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --locked --all-features --lib --no-report
       - name: Generate per-file report
         if: ${{ always() }}
         run: |
           mkdir -p coverage
-          if ! compgen -G 'target/llvm-cov-target/*.profraw' > /dev/null; then
-            {
-              echo 'No coverage profiles were produced; per-file coverage is unavailable.'
-              find src -name '*.rs' -type f | sort | sed 's/$/: unavailable/'
-            } | tee coverage/summary.txt
-            cat coverage/summary.txt >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          set -o pipefail
+          profile_dir=target/llvm-cov-target
+          if [[ ! -d "$profile_dir" || -z "$(find "$profile_dir" -type f -name '*.profraw' -size +0c -print -quit)" ]]; then
+            message='No nonempty coverage profiles were produced by the instrumented library tests.'
+            echo "::error::$message"
+            printf '%s\n' "$message" | tee coverage/summary.txt >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
           # A permissions test changes its subprocess umask, which can make its profile unreadable.
-          find target/llvm-cov-target -name '*.profraw' -exec chmod u+r {} +
-          cargo llvm-cov report --ignore-filename-regex '(^|/)(tests|examples)/' | tee coverage/summary.txt
-          cargo llvm-cov report --html --output-dir coverage/html
+          find "$profile_dir" -type f -name '*.profraw' -exec chmod u+r {} +
+          status=0
+          cargo llvm-cov report --fail-under-lines 100 --show-missing-lines 2>&1 | tee coverage/summary.txt || status=$?
           {
-            echo '## Library test coverage by source file (informational)'
+            echo '## Library test line coverage by source file'
             echo '```text'
             cat coverage/summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov report --html --output-dir coverage/html || status=$?
+          exit "$status"
       - name: Upload coverage report
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

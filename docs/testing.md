@@ -37,13 +37,27 @@ make verify   # the one gate: fmt check, clippy -D warnings, tests, docs, review
 `make verify` ends with `verify: OK` when it is healthy. It mirrors CI. Run it before you report a task
 complete and paste the output. If a test fails, fix the code, not the test.
 
-## Coverage reporting
+## Line-coverage gate
 
-CI publishes an informational per-source-file coverage summary and HTML artifact from
-`cargo-llvm-cov` for library tests with all features enabled. Integration and live tests are not included. Use it to find modules with little or no test
-execution. Coverage is a blind-spot finder, not a percentage target or proof of assertion
-quality. Mutation checks and undoing a fix remain the evidence that a regression test pins
-behavior. The coverage job does not gate the build or enforce a percentage threshold.
+The Linux CI coverage job runs all-feature library unit tests with `cargo-llvm-cov`. Any
+uncovered instrumented library line fails the job, as does a run without nonempty coverage
+profiles. Integration tests and live B2 tests are outside the gate's scope.
+
+Run the threshold locally with matching LLVM tools installed:
+
+```sh
+cargo llvm-cov --locked --all-features --lib --fail-under-lines 100 --show-missing-lines
+```
+
+The job log and summary list coverage by source file and identify missing lines. When profile
+data is available, the `coverage-report` artifact contains the text summary and annotated HTML,
+including for runs below the threshold.
+
+Cover reachable code with tests that assert meaningful behavior. A line may be excluded only
+when it cannot execute on the coverage target or is unreachable by construction. Use the
+narrowest applicable in-source `#[cfg(...)]` or coverage annotation, add a one-line reason
+beside it, and list each coverage-specific exclusion here. Existing target and feature gates
+still determine which code is compiled. There are currently no coverage-specific exclusions.
 
 ## The in-crate simulator
 
