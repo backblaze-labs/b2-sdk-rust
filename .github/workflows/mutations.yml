@@ -1,0 +1,148 @@
+name: Mutations
+
+on:
+  push:
+    branches: [main]
+    paths: ['.changes/v*.md']
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: '31 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: mutations-${{ github.event.pull_request.number || github.sha }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Select mutation shards
+    if: ${{ github.event_name != 'pull_request' || (github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          shards=64
+          if [[ -n "$BASE_SHA" ]]; then
+            # Scale changed Rust code across runners within the merge queue's one-hour window.
+            lines=$(git diff --numstat "$BASE_SHA" HEAD -- 'src/*.rs' | awk '{n += $1 + $2} END {print n+0}')
+            shards=$((1 + lines / 8))
+            if (( shards > 64 )); then shards=64; fi
+          fi
+          lanes=$(jq -cn --argjson n "$shards" '
+            [range($n) | {runner: "ubuntu-latest", shard: ., count: $n}]
+            + [{runner: "macos-latest", shard: 0, count: 1},
+               {runner: "windows-latest", shard: 0, count: 1}]')
+          echo "shards=$lanes" >> "$GITHUB_OUTPUT"
+
+  mutants:
+    name: Test mutants (${{ matrix.lane.runner }}, shard ${{ matrix.lane.shard }})
+    if: ${{ github.event_name != 'pull_request' || (github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]') }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        lane: ${{ fromJSON(needs.plan.outputs.shards) }}
+    runs-on: ${{ matrix.lane.runner }}
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install native mutation tools on macOS
+        if: runner.os == 'macOS'
+        run: |
+          cargo install --locked --version 27.1.0 cargo-mutants
+          cargo install --locked --version 0.9.152 cargo-nextest
+      - name: Install pinned mutation tools
+        if: runner.os != 'macOS'
+        working-directory: ${{ runner.temp }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            archive=x86_64-pc-windows-msvc.zip
+            mutants_sha=2a2f00e47d4b458262a41501b0820aa26015fd35779903d2c8b30b2993f36791
+            nextest_sha=cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6
+          else
+            archive=x86_64-unknown-linux-gnu.tar.gz
+            mutants_sha=dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e
+            nextest_sha=d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+          fi
+          mkdir mutation-tools
+          install_tool() {
+            local url="$1" digest="$2" binary="$3" file="${1##*/}"
+            curl --fail --silent --show-error --location --retry 3 --output "$file" "$url"
+            echo "$digest  $file" | sha256sum --check --status
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              unzip -q "$file" "$binary.exe" -d mutation-tools
+            else
+              tar -xzf "$file" -C mutation-tools "$binary"
+            fi
+          }
+          install_tool "https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-$archive" "$mutants_sha" cargo-mutants
+          install_tool "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-$archive" "$nextest_sha" cargo-nextest
+          echo "$RUNNER_TEMP/mutation-tools" >> "$GITHUB_PATH"
+      - run: cargo fetch --locked
+      - name: Test mutants offline
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          EVENT: ${{ github.event_name }}
+          SHARD: ${{ matrix.lane.shard }}
+          COUNT: ${{ matrix.lane.count }}
+          CARGO_NET_OFFLINE: 'true'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          PROPTEST_RNG_SEED: '168'
+          NEXTEST_PROFILE: mutations
+        run: |
+          case "$EVENT" in
+            pull_request|merge_group)
+              git diff --no-ext-diff "$BASE_SHA" HEAD -- '*.rs' > "$RUNNER_TEMP/changes.diff"
+              scope=(--in-diff "$RUNNER_TEMP/changes.diff" --shard "$SHARD/$COUNT")
+              ;;
+            schedule|workflow_dispatch|push)
+              scope=(--shard "$SHARD/$COUNT")
+              ;;
+            *) exit 1 ;;
+          esac
+          targets=(-C=--all-targets)
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Exercise the native Unix permission path. Linux tests its own O_PATH helper.
+            scope+=(-f src/auth/store.rs -F 'restore_parent_mode|private_dir|verify_restored_directory')
+            targets=(-C=--lib -C=--test=client_auth_persistence)
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            scope+=(-f src/auth/store.rs -F 'persist_file_windows|windows_sharing_violation')
+            targets=(-C=--lib -C=--test=client_auth_persistence)
+          fi
+          cargo mutants --test-tool nextest --all-features --jobs 2 --timeout 600 "${scope[@]}" -C=--locked "${targets[@]}"
+
+  diff_gate:
+    name: mutation-diff
+    needs: [plan, mutants]
+    if: >-
+      ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+          && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the diff run to complete successfully
+        env:
+          PLAN: ${{ needs.plan.result }}
+          MUTANTS: ${{ needs.mutants.result }}
+        run: test "$PLAN" = success && test "$MUTANTS" = success

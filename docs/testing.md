@@ -19,7 +19,7 @@ The rules every PR follows (TDD loop, five kinds, evidence) are in [testing-stan
 | Unit, `MockTransport` | `src/**` unit tests and `tests/*.rs`; responses replayed from `tests/fixtures/v4/` | `make test` | Logic above the `HttpTransport` seam: the method, path, headers and body the SDK builds, how it decodes a response, and the retry count | What `reqwest` puts on a socket, and that B2 answers that way |
 | Wire | `wiremock` servers driven through the real `reqwest` backend | `make test` | Real HTTP framing: headers, body bytes, redirects, timeouts and the host allowlist | That B2 answers that way |
 | Property | `proptest` in unit tests | `make test` | Invariants over many inputs: percent-encoding round trips, and the large-file part planner (parts cover the object exactly, with no gap or overlap, within the size limits) | Behavior for inputs the generator never produces |
-| Mutation | `cargo-mutants`, scoped to the diff | `cargo mutants --in-diff <diff-file>` | That the tests fail when auth, retry, checksum or URL logic is broken | Anything outside the mutated modules |
+| Mutation | `cargo-mutants` on the PR diff and the entire crate before release | See [Mutation checks](#mutation-checks) | Which generated changes cause an offline test to fail | Correctness for changes outside the generated set |
 | Live B2 | Ignored tests in `tests/live_b2.rs` using `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` | Weekly or manual **Live B2 integration tests** workflow on `main` | Real B2 behavior for that account on that day | Other accounts, regions or later B2 releases |
 | Standalone simulator | `tests/standalone_simulator.rs` over the SDK's reqwest transport | Set `B2SIM_URL` and run `bash scripts/test-standalone-simulator.sh` | SDK behavior over HTTP against an independent implementation | Live B2 behavior or scenarios outside this suite |
 
@@ -85,17 +85,67 @@ an empty `200`, must not satisfy an assertion meant for a specific failure.
 
 ## Mutation checks
 
-Run `cargo-mutants` on the diff, not on the whole crate. Scope it to the modules where a silent defect
-costs most: authorization, retry, checksum (SHA-1 and part hashes) and URL building. Run it offline.
+The release gate is zero unjustified survivors. The **Mutations** workflow checks each PR and
+merge group with `--in-diff`. Nightly runs, manual runs, and pushes of batched release notes to main run the
+crate-wide gate. The workflow result for the exact release commit is the authoritative
+zero-survivor check. Its OS matrix matches the Go SDK:
+
+| Runner | Coverage |
+| --- | --- |
+| `ubuntu-latest` | Shards the full all-features inventory across the offline unit, integration and wire suites, including the Linux permission-restoration path. |
+| `macos-latest` | Exercises directory permissions, the device and inode of the opened directory, and the native macOS permission-restoration path. |
+| `windows-latest` | Exercises native session file replacement and sharing-violation retry behavior. |
+
+**Justified platform skip.** The production call to the unsupported-platform sync fallback
+compiles only outside Linux, macOS and Windows, so no matrix runner can execute that branch.
+The portable unit test still checks the error returned by `unsupported_platform_sync`.
+
+CI fails on a missed mutant, timeout, or failed unmutated baseline.
+Cargo reports mutants that fail to compile as **unviable**. Report them separately from kills.
+
+To reproduce the CI run locally, start in a clean checkout without live B2 credentials:
 
 ```sh
-git diff origin/main...HEAD > "$TMPDIR/pr.diff"
-cargo mutants --in-diff "$TMPDIR/pr.diff" --file src/auth --file src/retry
+cargo install cargo-mutants --locked --version 27.1.0
+cargo install cargo-nextest --locked --version 0.9.152
+cargo fetch --locked
+export NEXTEST_PROFILE=mutations
+export CARGO_NET_OFFLINE=true PROPTEST_RNG_SEED=168 CARGO_PROFILE_TEST_DEBUG=0
+git diff origin/main...HEAD -- '*.rs' > "${TMPDIR:-/tmp}/sdk-mutations.diff"
+cargo mutants --test-tool nextest --all-features --jobs 2 --timeout 600 --in-diff "${TMPDIR:-/tmp}/sdk-mutations.diff" -C=--locked -C=--all-targets
+cargo mutants --test-tool nextest --all-features --jobs 2 --timeout 600 -C=--locked -C=--all-targets
 ```
 
-Each surviving mutant is a behavior no test pins. Add a test that kills it, or state why the mutant is
-equivalent. The score is information; it is not a PR check. Adjust the `--file` paths to the module
-layout in [ARCHITECTURE.md](../ARCHITECTURE.md).
+The mutation profile stops other tests at the first failure. Its decoder progress test has a
+five-second deadline to consume one-byte inputs. This catches a cursor stuck at offset zero.
+A timeout of the overall mutation run remains a gate failure.
+
+Start triage with auth, retry, URL construction and checksums (including multipart hashes).
+Use `mutants.out/missed.txt` and the generated diffs to write a behavioral test. Run it on the
+mutated line, record the failing assertion, then run it on clean source. A timeout, a
+platform-specific path that the runner did not compile, or a test that failed for an unrelated
+reason needs investigation. Before tagging, the release manager and tag workflow both check for
+a successful full run on the release commit. See [RELEASE.md](../RELEASE.md#steps).
+
+### Justified equivalents
+
+The reviewed skip annotations in [the mutation configuration](../.cargo/mutants.toml) match the
+individual operator substitution. A function-wide skip would also remove other mutations in its
+parser. A moved expression will be examined again until its exclusion is reviewed.
+Use `cargo mutants --no-config --list` to inspect the original inventory.
+
+| Function | Skipped substitution | Why the result is identical |
+| --- | --- | --- |
+| `Sha1Digest::from_hex` | `(high << 4) \| low` uses XOR instead of OR | Both nibbles are in 0–15, so the high and low operands have no set bit in common. |
+| URL percent-decoder `decode` | Join the high and low nibbles with XOR instead of OR | Each valid hex digit contributes four disjoint bits, as in the SHA-1 parser. |
+| Basic-auth `base64_encode`, first join | OR to XOR when joining the first two octets | Shifts place the bytes in bits 16–23 and 8–15. |
+| Basic-auth `base64_encode`, second join | OR to XOR when adding the last octet | Bits 0–7 of the combined high bytes are zero. |
+| Sync checksum comparison | Remove the explicit unverified-digest arm | The wildcard also returns `Ok(false)` for this variant. |
+| Session file open | OR to XOR when combining no-follow and nonblocking | The two flags have disjoint bits. |
+| Session directory open | OR to XOR when combining no-follow and directory-only | The two flags have disjoint bits. |
+| Linux session directory handle, first join | OR to XOR when adding directory-only to path-only | The flags have disjoint bits. |
+| Linux session directory handle, second join | OR to XOR when adding no-follow | Neither preceding flag sets the no-follow bit. |
+| Linux session directory handle, third join | OR to XOR when adding close-on-exec | None of the preceding flags sets the close-on-exec bit. |
 
 ## Live B2 tests
 

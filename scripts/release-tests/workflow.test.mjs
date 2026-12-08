@@ -138,3 +138,27 @@ test('the main ruleset requires the msrv status check to block merges', () => {
   assert.ok(contexts.includes('msrv'),
     'the msrv job is worthless unless the ruleset requires it: a sub-MSRV regression must block merging');
 });
+
+test('PR and merge queue require the diff mutation check', () => {
+  const rules = JSON.parse(readFileSync(new URL('.github/rulesets/main.json', root), 'utf8')).rules;
+  const checks = rules.find(rule => rule.type === 'required_status_checks').parameters.required_status_checks;
+  assert.ok(checks.some(check => check.context === 'mutation-diff'));
+  const mutations = parse(readFileSync(new URL('.github/workflows/mutations.yml', root), 'utf8'));
+  assert.ok('pull_request' in mutations.on && 'merge_group' in mutations.on);
+  assert.equal(mutations.jobs.diff_gate.name, 'mutation-diff');
+  assert.deepEqual(mutations.jobs.diff_gate.needs, ['plan', 'mutants']);
+});
+
+test('release verification requires a full mutation run for the verified commit', () => {
+  const step = jobs.verify_tag.steps.find(step => step.run?.includes('scripts/require-mutation-run.sh'));
+  assert.ok(step);
+  assert.equal(step.env.RELEASE_SHA, '${{ steps.verify.outputs.commit }}');
+  assert.equal(step.run, 'scripts/require-mutation-run.sh "$RELEASE_SHA"');
+  assert.equal(step.if, undefined);
+  assert.equal(step['continue-on-error'], undefined);
+});
+
+test('the release commit schedules its own full mutation run when it reaches main', () => {
+  const mutations = parse(readFileSync(new URL('.github/workflows/mutations.yml', root), 'utf8'));
+  assert.deepEqual(mutations.on.push, { branches: ['main'], paths: ['.changes/v*.md'] });
+});

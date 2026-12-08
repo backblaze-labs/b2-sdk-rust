@@ -280,24 +280,32 @@ fn walk_files(
     root: &cap_std::fs::Dir,
     cancellation: &SyncCancellation,
 ) -> std::io::Result<Vec<WalkItem>> {
+    walk_files_with_directory_open(root, cancellation, open_dir_anchored)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn walk_files_with_directory_open(
+    root: &cap_std::fs::Dir,
+    cancellation: &SyncCancellation,
+    open: impl Fn(&cap_std::fs::Dir, &std::path::Path) -> std::io::Result<cap_std::fs::Dir>,
+) -> std::io::Result<Vec<WalkItem>> {
     // Queue paths instead of handles so wide directories cannot exhaust the descriptor limit.
     let mut pending = vec![std::path::PathBuf::new()];
     let mut found = Vec::new();
     while let Some(parent) = pending.pop() {
         check_blocking_cancellation(cancellation)?;
-        let (dir, entries) = match open_dir_anchored(root, &parent)
-            .and_then(|dir| dir.entries().map(|entries| (dir, entries)))
-        {
-            Ok(opened) => opened,
-            Err(error) if !parent.as_os_str().is_empty() => {
-                found.push(WalkItem {
-                    relative: parent,
-                    snapshot: Err(error),
-                });
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
+        let (dir, entries) =
+            match open(root, &parent).and_then(|dir| dir.entries().map(|entries| (dir, entries))) {
+                Ok(opened) => opened,
+                Err(error) if !parent.as_os_str().is_empty() => {
+                    found.push(WalkItem {
+                        relative: parent,
+                        snapshot: Err(error),
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
         for entry in entries {
             check_blocking_cancellation(cancellation)?;
             let entry = entry?;
@@ -583,25 +591,6 @@ fn io_error(message: &'static str, error: std::io::Error) -> crate::Error {
     crate::Error::stream_io(message).with_source(Box::new(error))
 }
 
-fn platform_guard() -> Result<(), crate::Error> {
-    if cfg!(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "windows"
-    )) {
-        Ok(())
-    } else {
-        Err(crate::Error::new(
-            crate::ErrorKind::Unsupported,
-            format!(
-                "sync is unsupported on {}/{}",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ),
-        ))
-    }
-}
-
 /// Synchronize a local directory to a bucket prefix without deleting remote objects.
 ///
 /// A differing local file replaces the current remote version even if the remote version is newer.
@@ -639,29 +628,31 @@ pub async fn sync(
     let (comparator, concurrency) = options
         .validate()
         .map_err(|error| SyncError::new(error, SyncResult::default()))?;
-    platform_guard().map_err(|error| SyncError::new(error, SyncResult::default()))?;
-    sync_platform(
-        client,
-        bucket,
-        prefix,
-        root,
-        options,
-        comparator,
-        concurrency,
-    )
-    .await
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        sync_platform(
+            client,
+            bucket,
+            prefix,
+            root,
+            options,
+            comparator,
+            concurrency,
+        )
+        .await
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (client, bucket, prefix, root, comparator, concurrency);
+        unsupported_platform_sync()
+    }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-async fn sync_platform(
-    _client: &crate::Client,
-    _bucket: &crate::types::BucketId,
-    _prefix: &str,
-    _root: &std::path::Path,
-    _options: SyncOptions,
-    _comparator: Comparator,
-    _concurrency: usize,
-) -> Result<SyncResult, SyncError> {
+#[cfg(any(
+    test,
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows"))
+))]
+fn unsupported_platform_sync() -> Result<SyncResult, SyncError> {
     Err(SyncError::new(
         crate::Error::new(
             crate::ErrorKind::Unsupported,
@@ -1513,6 +1504,119 @@ mod tests {
     }
 
     #[test]
+    fn sync_error_preserves_the_cause_and_unverified_uploads() {
+        use std::error::Error as _;
+        let result = SyncResult {
+            uploaded: vec!["z".into(), "a".into(), "b".into()],
+            unverified: vec!["z".into(), "a".into()],
+            ..Default::default()
+        };
+        let error = SyncError::new(crate::Error::invalid_config("invalid prefix"), result);
+        assert_eq!(
+            error.source().unwrap().to_string(),
+            error.error().to_string()
+        );
+        let partial = error.into_result();
+        assert_eq!(partial.unverified(), ["a", "z"]);
+        assert_eq!(partial.uploaded(), ["a", "b", "z"]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn hashing_reads_regular_data_in_blocks() {
+        struct Counter {
+            data: std::io::Cursor<Vec<u8>>,
+            reads: usize,
+        }
+        impl std::io::Read for Counter {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                self.reads += 1;
+                self.data.read(output)
+            }
+        }
+        let mut input = Counter {
+            data: std::io::Cursor::new(vec![0; 100_000]),
+            reads: 0,
+        };
+        hash_reader(&mut input, 100_000, &SyncCancellation::new()).unwrap();
+        // The in-memory reader always fills the request. Two blocks plus EOF suffice.
+        assert!(input.reads <= 3, "{} reads for 100 KB", input.reads);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn replay_checks_the_digest_and_refuses_growth_before_yielding_extra_bytes() {
+        use crate::files::upload::UploadBody;
+        use futures_util::StreamExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("file");
+        std::fs::write(&path, b"abc").unwrap();
+        let root = std::sync::Arc::new(
+            cap_std::fs::Dir::open_ambient_dir(temp.path(), cap_std::ambient_authority()).unwrap(),
+        );
+        let relative = std::path::PathBuf::from("file");
+        let snapshot = snapshot_file(&safe_open_anchored(&root, &relative).unwrap()).unwrap();
+        let digest = crate::types::Sha1Digest([0; 20]);
+        let body = SyncBody {
+            root,
+            relative,
+            snapshot,
+            digest,
+        };
+        assert!(body.replayable());
+        assert_eq!(body.checksum(), Some(digest));
+        let mut first = body.open().await.unwrap();
+        assert_eq!(first.next().await.unwrap().unwrap().as_ref(), b"abc");
+        assert_eq!(
+            first.next().await.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        let mut replay = body.open().await.unwrap();
+        std::fs::write(&path, b"longer").unwrap();
+        assert_eq!(
+            replay.next().await.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn denied_child_is_retained_and_siblings_are_visited() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("unreadable")).unwrap();
+        std::fs::write(root.path().join("sibling"), b"ok").unwrap();
+        let dir =
+            cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
+        let entries =
+            walk_files_with_directory_open(&dir, &SyncCancellation::new(), |root, path| {
+                if path == std::path::Path::new("unreadable") {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "test denial",
+                    ))
+                } else {
+                    open_dir_anchored(root, path)
+                }
+            })
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].relative, std::path::Path::new("sibling"));
+        assert!(entries[0].snapshot.is_ok());
+        assert_eq!(entries[1].relative, std::path::Path::new("unreadable"));
+        assert_eq!(
+            entries[1].snapshot.as_ref().unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn walk_reports_root_errors() {
+        let file = tempfile::tempfile().unwrap();
+        let bad_root = cap_std::fs::Dir::from_std_file(file);
+        assert!(walk_files(&bad_root, &SyncCancellation::new()).is_err());
+    }
+
+    #[test]
     fn compare_modes_table_test() {
         use crate::types::{ContentSha1, Sha1Digest, file::FileVersion};
         let mut remote: FileVersion =
@@ -1532,6 +1636,11 @@ mod tests {
         assert!(!remote_matches(Comparator::ModTime, 3, millis, None, &remote).unwrap());
         assert!(remote_matches(Comparator::Sha1, 3, millis, Some(sha), &remote).unwrap());
         remote.content_sha1 = ContentSha1::None;
+        remote
+            .file_info
+            .insert("large_file_sha1".into(), "none".into());
+        assert!(!remote_matches(Comparator::Sha1, 3, millis, Some(sha), &remote).unwrap());
+        remote.file_info.remove("large_file_sha1");
         assert!(!remote_matches(Comparator::Sha1, 3, millis, Some(sha), &remote).unwrap());
         remote
             .file_info
@@ -1835,15 +1944,35 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    #[test]
-    fn supported_platform_guard_accepts_current_target() {
-        assert!(platform_guard().is_ok());
+    #[tokio::test]
+    async fn supported_platform_guard_accepts_current_target() {
+        let sim = crate::transport::Simulator::new();
+        let bucket = sim.seed("platform-check");
+        let client = crate::Client::new(
+            "id",
+            "simulator-key",
+            crate::ClientOptions::new()
+                .transport(std::sync::Arc::new(sim.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("file"), b"abc").unwrap();
+        let result = sync(&client, &bucket, "", root.path(), SyncOptions::default())
+            .await
+            .unwrap();
+        assert!(result.failed().is_empty());
+        assert_eq!(result.uploaded(), &["file"]);
+        assert_eq!(result.bytes_uploaded(), 3);
+        assert_eq!(sim.calls().get("b2_upload_file"), Some(&1));
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     #[test]
     fn unsupported_platform_guard_reports_target() {
-        let error = platform_guard().unwrap_err();
+        let error = unsupported_platform_sync().unwrap_err();
+        assert!(error.result().uploaded().is_empty());
         assert_eq!(error.kind(), crate::ErrorKind::Unsupported);
         assert!(error.to_string().contains(std::env::consts::OS));
         assert!(error.to_string().contains(std::env::consts::ARCH));

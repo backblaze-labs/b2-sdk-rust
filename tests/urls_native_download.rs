@@ -227,6 +227,8 @@ async fn download_token_and_authorized_url_canary_not_leaked() {
         .auth_url(&bound_bucket(&client), "name", Duration::from_secs(1), None)
         .await
         .unwrap();
+    assert_eq!(token.to_string(), "[REDACTED]");
+    assert_eq!(url.to_string(), "[REDACTED]");
     for rendered in [
         format!("{token:?}"),
         format!("{token}"),

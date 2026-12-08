@@ -274,17 +274,27 @@ async fn resume_mismatched_part_fails_checksum_mismatch() {
     )
     .await
     .unwrap();
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let source = CountedReplayable {
+        bytes: Bytes::from(vec![1; 5_000_001]),
+        opens: opens.clone(),
+    };
     let error = client
         .files()
         .upload(
             &bucket,
             "target",
-            Bytes::from(vec![1; 5_000_001]),
+            source,
             UploadOptions::default().part_size(5_000_000).resume(true),
         )
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+    assert_eq!(
+        opens.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "refuse the mismatched part during preflight, before reopening the upload source"
+    );
     let calls = transport.calls.lock().unwrap();
     assert!(calls.iter().any(|path| path.ends_with("b2_list_parts")));
     assert!(

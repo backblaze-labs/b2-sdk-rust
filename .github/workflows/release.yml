@@ -14,6 +14,9 @@ permissions:
 jobs:
   verify_tag:
     name: verify-release-tag
+    permissions:
+      contents: read
+      actions: read # Verify the full mutation run for this commit.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -31,6 +34,12 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           EXPECTED_RELEASE_REVISION: ${{ github.event.after }}
         run: python3 scripts/release_tag.py "$RELEASE_TAG" "$EXPECTED_RELEASE_REVISION" >> "$GITHUB_OUTPUT"
+
+      - name: Require successful full mutation run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.verify.outputs.commit }}
+        run: scripts/require-mutation-run.sh "$RELEASE_SHA"
 
   dry_run:
     name: test-and-publish-dry-run

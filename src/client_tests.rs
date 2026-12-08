@@ -30,6 +30,20 @@ fn assert_api_base_debug_redacted(debug: &str) {
 }
 
 #[test]
+fn basic_auth_encoder_matches_rfc4648_vectors_and_preserves_high_bits() {
+    for (input, expected) in [
+        (&b""[..], ""),
+        (b"f", "Zg=="),
+        (b"fo", "Zm8="),
+        (b"foo", "Zm9v"),
+        (b"foobar", "Zm9vYmFy"),
+        (&[0xfb, 0xff, 0xff], "+///"),
+    ] {
+        assert_eq!(base64_encode(input), expected);
+    }
+}
+
+#[test]
 fn client_options_debug_redacts_api_base_userinfo() {
     let options = ClientOptions::new().api_base(API_BASE_WITH_USERINFO);
     assert_api_base_debug_redacted(&format!("{options:?}"));
@@ -60,10 +74,60 @@ async fn client_inner_debug_redacts_api_base_userinfo() {
     let mut client = Client::new("test-id", "test-secret", options)
         .await
         .unwrap();
+    assert_eq!(format!("{client:?}"), "Client { .. }");
     // Public construction rejects userinfo. Set the private field to exercise its formatter.
     let inner = Arc::get_mut(&mut client.inner).unwrap();
     inner.api_base = API_BASE_WITH_USERINFO.to_owned();
     assert_api_base_debug_redacted(&format!("{inner:?}"));
+}
+
+#[tokio::test]
+async fn cloned_clients_assign_distinct_retry_seeds() {
+    let transport = Canned::new((200, MASTER), (200, "{}"));
+    let client = Client::new(
+        "test-id",
+        "test-secret",
+        ClientOptions::new().transport(Arc::new(transport)),
+    )
+    .await
+    .unwrap();
+    let clone = client.clone();
+    assert_ne!(client.inner.next_seed(), clone.inner.next_seed());
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[tokio::test]
+async fn full_upload_url_cache_accepts_replacements_but_no_new_buckets() {
+    use crate::types::{BucketId, upload::UploadUrlResponse};
+
+    let transport = Canned::new((200, MASTER), (200, "{}"));
+    let client = Client::new(
+        "test-id",
+        "test-secret",
+        ClientOptions::new().transport(Arc::new(transport)),
+    )
+    .await
+    .unwrap();
+    let mut endpoint: UploadUrlResponse =
+        serde_json::from_str(include_str!("../tests/fixtures/v4/upload_url.json")).unwrap();
+    for n in 0..=64 {
+        let bucket = BucketId::new(format!("bucket-{n}")).unwrap();
+        endpoint.bucket_id = bucket.clone();
+        client.return_upload_url(&bucket, endpoint.clone());
+    }
+    assert!(
+        client
+            .take_upload_url(&BucketId::new("bucket-64").unwrap())
+            .is_none()
+    );
+    let first = BucketId::new("bucket-0").unwrap();
+    endpoint.bucket_id = first.clone();
+    endpoint.upload_url = "https://example.invalid/replacement".into();
+    client.return_upload_url(&first, endpoint);
+    assert_eq!(
+        client.take_upload_url(&first).unwrap().upload_url,
+        "https://example.invalid/replacement"
+    );
 }
 
 // --- test transports -------------------------------------------------------

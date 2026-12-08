@@ -67,6 +67,36 @@ fn assert_backoff_window(policy: &RetryPolicy, failed_try: u32, slept: Duration)
 
 // --- R5: try counts (5 and 20) and the backoff window ----------------------
 
+#[test]
+fn r5_backoff_doubles_until_the_sixty_four_second_cap() {
+    let policy = RetryPolicy::default();
+    for (failed_try, seconds) in [
+        (1, 1),
+        (2, 2),
+        (3, 4),
+        (6, 32),
+        (7, 64),
+        (8, 64),
+        (u32::MAX, 64),
+    ] {
+        assert_eq!(
+            policy.backoff(failed_try),
+            Duration::from_secs(seconds),
+            "try {failed_try}"
+        );
+    }
+}
+
+#[test]
+fn r5_jitter_scales_the_delay_before_applying_the_cap() {
+    let policy = RetryPolicy::default();
+    let delay = Duration::from_secs(2);
+    for (unit, millis) in [(0.0, 1800), (0.5, 2000), (0.75, 2100)] {
+        assert_eq!(policy.jittered(delay, unit), Duration::from_millis(millis));
+    }
+    assert_eq!(policy.jittered(policy.cap, 0.75), Duration::from_secs(64));
+}
+
 async fn run_all_failing(class: CallClass) -> (u32, Vec<Duration>) {
     let policy = RetryPolicy::default();
     let sleeper = RecordingSleeper::default();
@@ -78,7 +108,12 @@ async fn run_all_failing(class: CallClass) -> (u32, Vec<Duration>) {
         Idempotency::Idempotent,
         /* seed */ 42,
         |_n| {
-            attempts.fetch_add(1, Ordering::SeqCst);
+            let previous = attempts.fetch_add(1, Ordering::SeqCst);
+            let limit = if class == CallClass::Api { 5 } else { 20 };
+            assert!(
+                previous < limit,
+                "started an attempt after the {limit}-try budget"
+            );
             // A transport failure is always retryable, so the loop runs the full budget.
             async { Err(Error::transport("connection reset")) }
         },
@@ -121,6 +156,16 @@ async fn r5_transfer_runs_twenty_tries_with_cap() {
 }
 
 // --- R6: Retry-After overrides backoff, clamped to 64s ----------------------
+
+#[test]
+fn r6_only_408_429_and_server_errors_honor_retry_after() {
+    for status in [408, 429, 500, 599] {
+        assert!(super::policy::honors_retry_after(status), "{status}");
+    }
+    for status in [200, 407, 409, 428, 430, 499, 600] {
+        assert!(!super::policy::honors_retry_after(status), "{status}");
+    }
+}
 
 /// Fails try 1 with `err`, succeeds on try 2, and returns the single recorded sleep.
 async fn one_retry_sleep(err_for_try1: Error) -> Duration {
@@ -225,8 +270,9 @@ async fn r7_upload_503_fetches_new_url_and_never_authorizes() {
             let n = fetches.fetch_add(1, Ordering::SeqCst) + 1;
             async move { Ok::<String, Error>(format!("https://pod-000/upload/{n}")) }
         },
-        |url: String, _try| {
+        |url: String, try_number| {
             let attempt = upload_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_eq!(try_number, attempt);
             async move {
                 if attempt == 1 {
                     Err(api_err(503, None)) // 5xx -> renew the URL
@@ -273,9 +319,10 @@ async fn r7_upload_429_sleeps_and_reuses_same_url() {
             let n = fetches.fetch_add(1, Ordering::SeqCst) + 1;
             async move { Ok::<String, Error>(format!("url-{n}")) }
         },
-        |url: String, _try| {
+        |url: String, try_number| {
             seen_urls.lock().unwrap().push(url.clone());
             let attempt = upload_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_eq!(try_number, attempt);
             async move {
                 if attempt == 1 {
                     Err(api_err(429, None)) // 429 -> sleep and reuse
@@ -299,6 +346,62 @@ async fn r7_upload_429_sleeps_and_reuses_same_url() {
         1,
         "429 sleeps once before reusing"
     );
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn upload_renewal_distinguishes_token_and_permanent_errors() {
+    for (status, message, renew) in [
+        (401, "", true),
+        (408, "", true),
+        (599, "", true),
+        (403, "", false),
+        (400, "more than one upload using auth token: busy", true),
+        (400, "invalid file name", false),
+    ] {
+        let response = Response::builder()
+            .status(status)
+            .body(Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "status": status, "code": "bad_request", "message": message
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let error = Error::from_upload_response(&response, &[], None, true);
+        assert_eq!(
+            super::renew_upload_url(&error),
+            renew,
+            "status {status} with {message:?}"
+        );
+    }
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[tokio::test]
+async fn upload_renewal_stops_after_last_fetched_url() {
+    let policy = RetryPolicy {
+        upload_url_attempts: 2,
+        ..RetryPolicy::default()
+    };
+    let mut fetches = 0;
+    let result: Result<(), Error> = run_upload(
+        &policy,
+        &RecordingSleeper::default(),
+        1,
+        || {
+            fetches += 1;
+            assert!(fetches <= 2, "fetched a third upload URL");
+            std::future::ready(Ok(fetches))
+        },
+        |url, attempt| async move {
+            assert_eq!(url, attempt);
+            Err(api_err(503, None))
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap_err().status(), Some(503));
+    assert_eq!(fetches, 2);
 }
 
 // --- R8: replayability and non-idempotent narrowing ------------------------
@@ -439,6 +542,67 @@ async fn r9_finish_timeout_then_400_no_file_returns_original_error() {
         ErrorKind::Timeout,
         "with no finalized file the original timeout error is returned"
     );
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[tokio::test]
+async fn finish_classifies_first_failure_before_any_reconciliation() {
+    use super::FinishFailure;
+    for (status, ambiguous) in [(403, false), (500, true), (502, true), (504, true)] {
+        let result = super::run_finish_with_outcome(
+            &RetryPolicy::default(),
+            &RecordingSleeper::default(),
+            1,
+            |attempt| async move {
+                assert_eq!(attempt, 1);
+                Err::<(), _>(api_err(status, None))
+            },
+            || async { panic!("lookup after a first HTTP {status}") },
+        )
+        .await;
+        let err = match result {
+            Err(FinishFailure::OutcomeUnknown(err)) if ambiguous => err,
+            Err(FinishFailure::BeforeReconciliation(err)) if !ambiguous => err,
+            _ => panic!("incorrect outcome for HTTP {status}"),
+        };
+        assert_eq!(err.status(), Some(status));
+    }
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[tokio::test]
+async fn finish_preserves_reconciliation_stage_and_error() {
+    use super::FinishFailure;
+    for (second, lookup) in [(503, None), (400, Some(404)), (400, Some(403))] {
+        let result = super::run_finish_with_outcome(
+            &RetryPolicy::default(),
+            &RecordingSleeper::default(),
+            1,
+            |attempt| async move {
+                if attempt == 1 {
+                    Err::<(), _>(Error::timeout("finish timed out"))
+                } else {
+                    Err(api_err(second, None))
+                }
+            },
+            || async {
+                Err(api_err(
+                    lookup.expect("unexpected get_info after finish"),
+                    None,
+                ))
+            },
+        )
+        .await;
+        match (lookup, result) {
+            (Some(404), Err(FinishFailure::LookupNotFound(original))) => {
+                assert_eq!(original.kind(), ErrorKind::Timeout)
+            }
+            (None | Some(403), Err(FinishFailure::OutcomeUnknown(err))) => {
+                assert_eq!(err.status(), Some(lookup.unwrap_or(second)))
+            }
+            _ => panic!("incorrect outcome for finish {second}, lookup {lookup:?}"),
+        }
+    }
 }
 
 // --- R10: concurrency — no shared backoff or try budget --------------------

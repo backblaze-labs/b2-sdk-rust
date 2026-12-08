@@ -1,0 +1,23 @@
+# Reviewed equivalent substitutions only. Keep competing operators at the same site testable.
+exclude_re = [
+    # The wildcard returns the same Ok(false) for an unverified digest.
+    '^src/sync/mod\.rs:173:17: delete match arm ContentSha1::Unverified\(_\) in remote_matches$',
+    # Validated four-bit nibbles occupy disjoint bits, so OR and XOR produce identical bytes.
+    '^src/types/ids\.rs:98:46: replace \| with \^ in Sha1Digest::from_hex$',
+    # Percent escapes also join disjoint high and low hex nibbles.
+    '^src/codec\.rs:45:58: replace \| with \^ in decode$',
+    # The first two base64 input octets occupy bits 16–23 and 8–15 respectively.
+    '^src/client\.rs:1086:37: replace \| with \^ in base64_encode$',
+    # The third octet occupies bits 0–7, disjoint from both shifted octets.
+    '^src/client\.rs:1086:58: replace \| with \^ in base64_encode$',
+    # O_NOFOLLOW and O_NONBLOCK are disjoint open flags.
+    '^src/auth/store\.rs:213:48: replace \| with \^ in FileStore::read_locked$',
+    # O_NOFOLLOW and O_DIRECTORY are disjoint open flags.
+    '^src/auth/store\.rs:395:44: replace \| with \^ in restore_parent_mode$',
+    # O_PATH and O_DIRECTORY are disjoint Linux open flags.
+    '^src/auth/store\.rs:427:22: replace \| with \^ in restore_unreadable_parent_mode$',
+    # O_NOFOLLOW shares no bit with O_PATH or O_DIRECTORY.
+    '^src/auth/store\.rs:427:42: replace \| with \^ in restore_unreadable_parent_mode$',
+    # O_CLOEXEC shares no bit with the preceding Linux open flags.
+    '^src/auth/store\.rs:427:61: replace \| with \^ in restore_unreadable_parent_mode$',
+]
