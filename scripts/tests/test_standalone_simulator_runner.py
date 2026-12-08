@@ -32,12 +32,16 @@ class StandaloneSimulatorRunnerTests(unittest.TestCase):
         )
 
     def test_rejects_non_loopback_origin_before_cargo(self):
-        for origin in ["http://0.0.0.0:18080", "http://127.0.0.1.attacker.invalid:18080", "http://127.0.0.1:0", "http://localhost", "http://localhost:000"]:
+        for origin in ["http://0.0.0.0:18080", "http://127.0.0.1.attacker.invalid:18080", "http://127.0.0.1:0", "http://localhost", "http://localhost:000", "http://127.0.0.1:65536", "http://127.0.0.1:99999"]:
             with self.subTest(origin=origin):
                 self.env["B2SIM_URL"] = origin
                 result = self.run_runner()
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("loopback", result.stderr)
+
+    def test_maximum_port_reaches_cargo(self):
+        self.env["B2SIM_URL"] = "http://127.0.0.1:65535"
+        self.assertEqual(self.run_runner().returncode, 42)
 
     def test_failed_suite_reaps_simulator_and_removes_log(self):
         checkout = self.root / "simulator"
