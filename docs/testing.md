@@ -41,10 +41,9 @@ complete and paste the output. If a test fails, fix the code, not the test.
 
 The Linux CI coverage job runs the all-feature unit, integration and loopback wire suites.
 It requires 94% line coverage and fails if there are no nonempty coverage profiles.
-Live B2 tests require credentials and are outside the gate. The report excludes integration
-test files and unit test files named `*_tests.rs` or `tests.rs`. Inline tests in
-`src/auth/store.rs`, `src/retry/policy.rs`, and `src/sync/mod.rs` currently contribute
-to the reported totals.
+Live B2 tests require credentials and are outside the gate. Keep unit test bodies in files
+named `*_tests.rs` or `tests.rs` so the report can exclude them without dropping library lines.
+The report also excludes integration test files under `tests/`.
 
 Run the threshold locally with matching LLVM tools installed:
 
