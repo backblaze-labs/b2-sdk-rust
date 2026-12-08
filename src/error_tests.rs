@@ -674,3 +674,11 @@ fn repeated_overlapping_credential_output_is_preserved() {
         "[REDACTED]![REDACTED]"
     );
 }
+
+#[test]
+fn empty_credential_value_preserves_existing_output() {
+    assert_eq!(
+        super::redact_response_message("token=", &[]),
+        "token=[REDACTED]"
+    );
+}

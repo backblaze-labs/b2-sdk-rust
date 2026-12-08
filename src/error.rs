@@ -860,6 +860,7 @@ fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> Str
     // while an overlapping match marks their shared boundary as interior.
     let mut covered = vec![false; text.len()];
     let mut interior = vec![false; text.len()];
+    let mut empty = vec![false; text.len() + 1];
     for range in ranges.into_iter().chain(
         credentials
             .iter()
@@ -872,12 +873,19 @@ fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> Str
         if range.start < range.end {
             covered[range.clone()].fill(true);
             interior[range.start + 1..range.end].fill(true);
+        } else {
+            empty[range.start] = true;
         }
     }
     let mut output = String::new();
     let mut start = 0;
     let mut index = 0;
     while index < text.len() {
+        if empty[index] && !interior[index] {
+            output.push_str(&text[start..index]);
+            output.push_str("[REDACTED]");
+            start = index;
+        }
         if covered[index] {
             output.push_str(&text[start..index]);
             output.push_str("[REDACTED]");
@@ -891,6 +899,9 @@ fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> Str
         }
     }
     output.push_str(&text[start..]);
+    if empty[text.len()] {
+        output.push_str("[REDACTED]");
+    }
     output
 }
 
