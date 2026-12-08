@@ -332,9 +332,80 @@ mod simulator_checks {
         let error = sweep_fixtures(&client)
             .await
             .expect_err("sweep must report a remaining fixture");
-        assert!(error.to_string().contains(name), "{error}");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("remaining buckets: [\"{name}\"]")),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "errors: [\"{name}: B2 error Api, HTTP Some(403)\"]"
+            )),
+            "{message}"
+        );
         assert_eq!(simulator.calls().get("b2_delete_bucket"), Some(&1));
         assert_eq!(simulator.buckets(), [name]);
+    }
+
+    #[derive(Debug)]
+    struct RemovedAfterFailure(Simulator);
+
+    impl b2_sdk::transport::HttpTransport for RemovedAfterFailure {
+        fn execute(
+            &self,
+            req: http::Request<Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            let final_list = req.uri().path().ends_with("/b2_list_buckets")
+                && self.0.calls().get("b2_list_buckets") == Some(&2);
+            Box::pin(async move {
+                let response = self.0.execute(req).await?;
+                if final_list {
+                    Ok(http::Response::builder()
+                        .status(200)
+                        .body(Bytes::from_static(br#"{"buckets":[]}"#))
+                        .unwrap())
+                } else {
+                    Ok(response)
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn sweep_reports_failure_even_if_bucket_disappears() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_delete_bucket",
+            1,
+            403,
+            "access_denied",
+            "scripted delete failure",
+        )]);
+        let name = "rust-sdk-ci-abcdefghijklmnop";
+        simulator.seed(name);
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host()
+                .transport(Arc::new(RemovedAfterFailure(simulator))),
+        )
+        .await
+        .unwrap();
+        let message = sweep_fixtures(&client)
+            .await
+            .expect_err("failure must be reported")
+            .to_string();
+        assert!(message.contains("remaining buckets: []"), "{message}");
+        assert!(
+            message.contains(&format!(
+                "errors: [\"{name}: B2 error Api, HTTP Some(403)\"]"
+            )),
+            "{message}"
+        );
     }
 
     #[tokio::test]

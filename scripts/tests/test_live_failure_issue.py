@@ -121,7 +121,7 @@ echo "test result: ok. $PASSED passed; 0 failed; 0 ignored;"
         build_minutes = int(build_timeout[1])
         overhead_minutes = 7
         self.assertGreaterEqual(
-            job_minutes, 2 * sweep_minutes + live_minutes + build_minutes + overhead_minutes
+            job_minutes, 2 * sweep_minutes + live_minutes + build_minutes + overhead_minutes + 5
         )
 
 
