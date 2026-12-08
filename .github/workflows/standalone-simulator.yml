@@ -1,0 +1,52 @@
+name: Standalone simulator
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  standalone-simulator:
+    name: standalone-simulator
+    if: >-
+      ${{ github.actor != 'dependabot[bot]' &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          (github.event_name != 'pull_request' ||
+           github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check simulator checkout access
+        env:
+          SIMULATOR_FETCH_TOKEN: ${{ secrets.SIMULATOR_FETCH_TOKEN }}
+        run: |
+          if [[ -z "$SIMULATOR_FETCH_TOKEN" ]]; then
+            echo '::error::NOT RUN: SIMULATOR_FETCH_TOKEN must grant Contents: read on backblaze-labs/b2-simulator.'
+            exit 1
+          fi
+      - name: Check out the simulator pinned by sdkharness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: backblaze-labs/b2-simulator
+          ref: 1078f044b2c58d49bbd23f48153cceda1ff055b4
+          path: .standalone-simulator
+          token: ${{ secrets.SIMULATOR_FETCH_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Run the standalone simulator integration suite
+        run: bash scripts/test-standalone-simulator.sh .standalone-simulator
