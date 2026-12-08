@@ -1,8 +1,9 @@
+#![cfg(feature = "unstable-data-plane")]
 //! Multi-bucket key scope contracts over a scripted transport.
-use crate::keys::CreateKeyOptions;
-use crate::transport::{BoxFuture, HttpTransport, TransportError};
-use crate::types::{BucketId, Capability};
-use crate::{Client, ClientOptions, ErrorKind};
+use b2_sdk::keys::CreateKeyOptions;
+use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
+use b2_sdk::types::{BucketId, Capability};
+use b2_sdk::{Client, ClientOptions, ErrorKind};
 use bytes::Bytes;
 use http::{Request, Response};
 use std::sync::{Arc, Mutex};
@@ -16,7 +17,7 @@ impl HttpTransport for Mock {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         let path = request.uri().path().to_owned();
         let body = if path.ends_with("b2_authorize_account") {
-            include_str!("../tests/fixtures/v4/authorize_account_master.json")
+            include_str!("fixtures/v4/authorize_account_master.json")
         } else {
             self.0
                 .lock()
@@ -120,7 +121,7 @@ fn scope_parses_both_wire_shapes() {
         body.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        let key: crate::keys::Key = serde_json::from_value(body).unwrap();
+        let key: b2_sdk::keys::Key = serde_json::from_value(body).unwrap();
         assert_eq!(key.bucket_ids, expected);
         assert_eq!(key.bucket_id, expected_single);
     }

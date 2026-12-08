@@ -1,4 +1,4 @@
-use super::{HostPolicy, validate};
+use b2_sdk::transport::host::{HostPolicy, validate};
 
 #[test]
 fn accepts_backblaze_https() {

@@ -1,4 +1,5 @@
-use crate::notifications::{WebhookError, WebhookSecret, verify_signature};
+#![cfg(feature = "unstable-data-plane")]
+use b2_sdk::notifications::{WebhookError, WebhookSecret, verify_signature};
 
 #[test]
 fn verify_known_answer() {
@@ -33,7 +34,7 @@ fn verify_accepts_uppercase_hex() {
     assert_eq!(verify_signature(b"Hi There", header, &secret), Ok(()));
 }
 
-use crate::notifications::{EventType, MAX_WEBHOOK_BODY_SIZE, parse_events, verify_and_parse};
+use b2_sdk::notifications::{EventType, MAX_WEBHOOK_BODY_SIZE, parse_events, verify_and_parse};
 #[test]
 fn verify_rejects_mismatch_and_wrong_secret() {
     let secret = WebhookSecret::new(vec![0x0b; 20]);
@@ -140,10 +141,7 @@ fn parse_rejects_missing_or_null_events_and_bad_types() {
 #[test]
 fn parse_verbatim_fixture() {
     // Same payload as the B2 Java SDK's B2EventNotificationTest fixture.
-    let events = parse_events(include_bytes!(
-        "../tests/fixtures/v4/event_notification.json"
-    ))
-    .unwrap();
+    let events = parse_events(include_bytes!("fixtures/v4/event_notification.json")).unwrap();
     let event = &events[0];
     assert_eq!(
         (&*event.account_id, &*event.bucket_id, &*event.bucket_name),
@@ -181,7 +179,7 @@ fn webhook_types_send_sync() {
     fn both<T: Send + Sync>() {}
     both::<WebhookSecret>();
     both::<WebhookError>();
-    both::<crate::notifications::Event>();
+    both::<b2_sdk::notifications::Event>();
 }
 
 #[test]
@@ -210,7 +208,7 @@ fn verify_and_parse_returns_authenticated_events() {
 
 #[test]
 fn verify_uses_constant_time_compare() {
-    let source = include_str!("notifications.rs");
+    let source = include_str!("../src/notifications.rs");
     let start = source.find("pub fn verify_signature(").unwrap();
     let end = source[start..].find("pub fn parse_events(").unwrap() + start;
     let verification = &source[start..end];
@@ -268,7 +266,7 @@ fn event_types_round_trip_known_and_future_wire_names() {
         "b2:future",
     ] {
         let input = serde_json::json!({"events":[{"eventType":name,"eventId":"message-id"}]});
-        let events = crate::notifications::parse_events(input.to_string().as_bytes()).unwrap();
+        let events = b2_sdk::notifications::parse_events(input.to_string().as_bytes()).unwrap();
         let event = &events[0];
         assert_eq!(event.event_id, "message-id");
         assert_eq!(event.event_type.as_str(), name);

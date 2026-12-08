@@ -466,11 +466,3 @@ mod listing_entry_tests;
 #[cfg(test)]
 #[path = "files_simulator_client_tests.rs"]
 mod simulator_client_tests;
-
-#[cfg(test)]
-#[path = "files_list_tests.rs"]
-mod files_list_tests;
-
-#[cfg(test)]
-#[path = "files_metadata_tests.rs"]
-mod files_metadata_tests;

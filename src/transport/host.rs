@@ -92,7 +92,3 @@ pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
     }
     Ok(uri)
 }
-
-#[cfg(test)]
-#[path = "host_tests.rs"]
-mod tests;

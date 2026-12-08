@@ -1,8 +1,9 @@
+#![cfg(feature = "unstable-data-plane")]
 //! Download contracts through the public client and scripted transport.
-use crate::files::download::DownloadOptions;
-use crate::transport::{BoxFuture, HttpTransport, TransportError};
-use crate::types::BucketName;
-use crate::{Client, ClientOptions};
+use b2_sdk::files::download::DownloadOptions;
+use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
+use b2_sdk::types::BucketName;
+use b2_sdk::{Client, ClientOptions};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{Request, Response};
@@ -20,7 +21,7 @@ impl HttpTransport for Mock {
         let path = request.uri().path().to_owned();
         let response = if path.ends_with("b2_authorize_account") {
             Response::new(Bytes::copy_from_slice(include_bytes!(
-                "../../tests/fixtures/v4/authorize_account_master.json"
+                "fixtures/v4/authorize_account_master.json"
             )))
         } else {
             self.requests.lock().unwrap().push((
@@ -56,11 +57,11 @@ impl HttpTransport for Mock {
     fn execute_stream(
         &self,
         request: Request<Bytes>,
-    ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>> {
+    ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>> {
         let future = self.execute(request);
         Box::pin(async move {
             let (parts, body) = future.await?.into_parts();
-            let stream: crate::transport::ResponseBody =
+            let stream: b2_sdk::transport::ResponseBody =
                 Box::pin(futures_util::stream::once(async move { Ok(body) }));
             Ok(Response::from_parts(parts, stream))
         })
@@ -122,7 +123,7 @@ async fn range_header_forms_and_invalid_offsets() {
             let path = request.uri().path();
             let response = if path.ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 )))
             } else {
                 let range = request
@@ -144,12 +145,12 @@ async fn range_header_forms_and_invalid_offsets() {
         fn execute_stream(
             &self,
             request: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let future = self.execute(request);
             Box::pin(async move {
                 let (parts, body) = future.await?.into_parts();
-                let stream: crate::transport::ResponseBody =
+                let stream: b2_sdk::transport::ResponseBody =
                     Box::pin(futures_util::stream::once(async move { Ok(body) }));
                 Ok(Response::from_parts(parts, stream))
             })
@@ -194,7 +195,7 @@ async fn range_header_forms_and_invalid_offsets() {
         Err(error) => error,
         Ok(_) => panic!("negative offset accepted for zero length"),
     };
-    assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
     assert_eq!(
         mock.calls.lock().unwrap().as_slice(),
         &[
@@ -208,7 +209,7 @@ async fn range_header_forms_and_invalid_offsets() {
 
 #[tokio::test]
 async fn range_validation_rejects_bad_replies() {
-    use crate::files::download::InvalidRangeResponse;
+    use b2_sdk::files::download::InvalidRangeResponse;
     use std::error::Error as _;
     #[derive(Debug)]
     struct Reply {
@@ -224,7 +225,7 @@ async fn range_validation_rejects_bad_replies() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if req.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 )))
             } else {
                 *self.calls.lock().unwrap() += 1;
@@ -242,12 +243,12 @@ async fn range_validation_rejects_bad_replies() {
         fn execute_stream(
             &self,
             req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let future = self.execute(req);
             Box::pin(async move {
                 let (parts, body) = future.await?.into_parts();
-                let stream: crate::transport::ResponseBody =
+                let stream: b2_sdk::transport::ResponseBody =
                     Box::pin(futures_util::stream::once(async move { Ok(body) }));
                 Ok(Response::from_parts(parts, stream))
             })
@@ -294,7 +295,7 @@ async fn range_validation_rejects_bad_replies() {
             Ok(_) => panic!("accepted bad reply {status} {content_range:?} {content_length:?}"),
             Err(e) => e,
         };
-        assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
         assert_eq!(*mock.calls.lock().unwrap(), 1);
         if content_range == Some("bytes 2-4/1") {
             assert!(error.to_string().contains("invalid Content-Range bounds"));
@@ -311,7 +312,7 @@ async fn range_validation_rejects_bad_replies() {
 
 #[tokio::test]
 async fn checksum_verification_full_partial_and_large() {
-    use crate::files::download::Verification;
+    use b2_sdk::files::download::Verification;
     #[derive(Debug)]
     struct DigestReply {
         range: bool,
@@ -325,7 +326,7 @@ async fn checksum_verification_full_partial_and_large() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if request.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 )))
             } else {
                 let mut builder = Response::builder()
@@ -345,12 +346,12 @@ async fn checksum_verification_full_partial_and_large() {
         fn execute_stream(
             &self,
             request: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let future = self.execute(request);
             Box::pin(async move {
                 let (parts, body) = future.await?.into_parts();
-                let stream: crate::transport::ResponseBody =
+                let stream: b2_sdk::transport::ResponseBody =
                     Box::pin(futures_util::stream::iter([
                         Ok(body.slice(..1)),
                         Ok(body.slice(1..)),
@@ -443,7 +444,7 @@ async fn checksum_verification_full_partial_and_large() {
         if mismatch {
             assert_eq!(
                 final_chunk.unwrap_err().kind(),
-                crate::ErrorKind::ChecksumMismatch
+                b2_sdk::ErrorKind::ChecksumMismatch
             );
             assert_eq!(reader.verification(), Verification::Failed);
         } else {
@@ -463,7 +464,7 @@ async fn checksum_verification_full_partial_and_large() {
 
 #[tokio::test]
 async fn partial_range_not_verified() {
-    use crate::files::download::Verification;
+    use b2_sdk::files::download::Verification;
     #[derive(Debug)]
     struct Partial;
     impl HttpTransport for Partial {
@@ -473,7 +474,7 @@ async fn partial_range_not_verified() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if req.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 )))
             } else {
                 let at_zero = req.headers().get("range").is_some_and(|v| v == "bytes=0-1");
@@ -500,12 +501,12 @@ async fn partial_range_not_verified() {
         fn execute_stream(
             &self,
             req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let future = self.execute(req);
             Box::pin(async move {
                 let (parts, body) = future.await?.into_parts();
-                let stream: crate::transport::ResponseBody =
+                let stream: b2_sdk::transport::ResponseBody =
                     Box::pin(futures_util::stream::once(async move { Ok(body) }));
                 Ok(Response::from_parts(parts, stream))
             })
@@ -552,7 +553,7 @@ async fn partial_range_not_verified() {
 
 #[tokio::test]
 async fn range_past_end_yields_empty_stream() {
-    use crate::files::download::Verification;
+    use b2_sdk::files::download::Verification;
     #[derive(Debug)]
     struct PastEnd;
     impl HttpTransport for PastEnd {
@@ -562,7 +563,7 @@ async fn range_past_end_yields_empty_stream() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if req.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 )))
             } else {
                 Response::builder().status(416).body(Bytes::new()).unwrap()
@@ -572,12 +573,12 @@ async fn range_past_end_yields_empty_stream() {
         fn execute_stream(
             &self,
             req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let future = self.execute(req);
             Box::pin(async move {
                 let (parts, body) = future.await?.into_parts();
-                let stream: crate::transport::ResponseBody =
+                let stream: b2_sdk::transport::ResponseBody =
                     Box::pin(futures_util::stream::once(async move { Ok(body) }));
                 Ok(Response::from_parts(parts, stream))
             })
@@ -616,14 +617,14 @@ async fn midstream_failure_resumes_at_offset_by_id() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             request: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let path = request.uri().path_and_query().unwrap().as_str().to_owned();
             let range = request
@@ -635,7 +636,7 @@ async fn midstream_failure_resumes_at_offset_by_id() {
             calls.push((path, range));
             let first = calls.len() == 1;
             drop(calls);
-            let stream: crate::transport::ResponseBody = if first {
+            let stream: b2_sdk::transport::ResponseBody = if first {
                 Box::pin(futures_util::stream::iter(vec![
                     Ok(Bytes::from_static(b"ab")),
                     Err(TransportError::new("connection dropped")),
@@ -696,7 +697,7 @@ async fn midstream_failure_resumes_at_offset_by_id() {
     assert!(reader.next().await.is_none());
     assert_eq!(
         reader.verification(),
-        crate::files::download::Verification::Verified
+        b2_sdk::files::download::Verification::Verified
     );
     assert_eq!(
         mock.calls.lock().unwrap().as_slice(),
@@ -712,7 +713,7 @@ async fn midstream_failure_resumes_at_offset_by_id() {
 
 #[tokio::test]
 async fn async_read_delivers_all_bytes_and_verifies() {
-    use crate::files::download::Verification;
+    use b2_sdk::files::download::Verification;
     use tokio::io::AsyncReadExt;
     let mock = Arc::new(Mock::default());
     let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
@@ -746,17 +747,17 @@ async fn resume_without_file_id_surfaces_error_once() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             _req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             *self.0.lock().unwrap() += 1;
-            let body: crate::transport::ResponseBody = Box::pin(futures_util::stream::iter(vec![
+            let body: b2_sdk::transport::ResponseBody = Box::pin(futures_util::stream::iter(vec![
                 Ok(Bytes::from_static(b"ab")),
                 Err(TransportError::new("dropped")),
             ]));
@@ -788,12 +789,12 @@ async fn resume_without_file_id_surfaces_error_once() {
     );
     assert_eq!(
         reader.next().await.unwrap().unwrap_err().kind(),
-        crate::ErrorKind::Transport
+        b2_sdk::ErrorKind::Transport
     );
     assert!(reader.next().await.is_none());
     assert_eq!(
         reader.verification(),
-        crate::files::download::Verification::Unavailable
+        b2_sdk::files::download::Verification::Unavailable
     );
     assert_eq!(*mock.0.lock().unwrap(), 1);
 }
@@ -826,16 +827,16 @@ async fn download_drop_cancels_response_body() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             _req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
-            let stream: crate::transport::ResponseBody = Box::pin(Pending(self.0.clone()));
+            let stream: b2_sdk::transport::ResponseBody = Box::pin(Pending(self.0.clone()));
             Box::pin(async move {
                 Ok(Response::builder()
                     .header("content-length", "1")
@@ -884,14 +885,14 @@ async fn download_refreshes_once_and_classifies_404() {
             self.auth.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             assert!(req.headers().get("authorization").unwrap().is_sensitive());
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
@@ -908,7 +909,7 @@ async fn download_refreshes_once_and_classifies_404() {
                     Bytes::from_static(br#"{"status":404,"code":"not_found","message":"missing"}"#),
                 ),
             };
-            let body: crate::transport::ResponseBody =
+            let body: b2_sdk::transport::ResponseBody =
                 Box::pin(futures_util::stream::once(async move { Ok(bytes) }));
             let mut response = Response::builder().status(status);
             if status == 200 {
@@ -953,16 +954,16 @@ async fn missing_content_length_rejected_before_body() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             _: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
-            let body: crate::transport::ResponseBody = Box::pin(futures_util::stream::pending());
+            let body: b2_sdk::transport::ResponseBody = Box::pin(futures_util::stream::pending());
             Box::pin(async move { Ok(Response::new(body)) })
         }
     }
@@ -985,7 +986,7 @@ async fn missing_content_length_rejected_before_body() {
         Ok(_) => panic!("missing length accepted"),
         Err(e) => e,
     };
-    assert_eq!(err.kind(), crate::ErrorKind::StreamIo);
+    assert_eq!(err.kind(), b2_sdk::ErrorKind::StreamIo);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1004,17 +1005,17 @@ async fn initial_transient_download_retries_without_reauthorizing() {
             self.auth.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             _: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let n = self.attempts.fetch_add(1, Ordering::SeqCst);
-            let body: crate::transport::ResponseBody =
+            let body: b2_sdk::transport::ResponseBody =
                 Box::pin(futures_util::stream::once(async move {
                     Ok(Bytes::from_static(b"abc"))
                 }));
@@ -1071,14 +1072,14 @@ async fn retry_budget_is_shared_across_initial_and_resume_requests() {
             self.auth.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             request: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let path = request.uri().path_and_query().unwrap().as_str().to_owned();
             let n = {
@@ -1086,7 +1087,7 @@ async fn retry_budget_is_shared_across_initial_and_resume_requests() {
                 calls.push(path);
                 calls.len()
             };
-            let body: crate::transport::ResponseBody = if n == 3 {
+            let body: b2_sdk::transport::ResponseBody = if n == 3 {
                 Box::pin(futures_util::stream::iter(vec![Err(TransportError::new(
                     "connection dropped",
                 ))]))
@@ -1150,16 +1151,16 @@ async fn download_metadata_decodes_info_headers() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             _: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
-            let body: crate::transport::ResponseBody =
+            let body: b2_sdk::transport::ResponseBody =
                 Box::pin(futures_util::stream::once(async {
                     Ok(Bytes::from_static(b"abc"))
                 }));
@@ -1224,7 +1225,7 @@ async fn range_overflow_is_invalid_before_any_request() {
         Ok(_) => panic!("overflowing range accepted"),
         Err(e) => e,
     };
-    assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
     assert!(mock.requests.lock().unwrap().is_empty());
 }
 
@@ -1239,16 +1240,16 @@ async fn download_rejects_non_200_206_success_status() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             _: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
-            let body: crate::transport::ResponseBody =
+            let body: b2_sdk::transport::ResponseBody =
                 Box::pin(futures_util::stream::once(async {
                     Ok(Bytes::from_static(b"abc"))
                 }));
@@ -1280,7 +1281,7 @@ async fn download_rejects_non_200_206_success_status() {
         Ok(_) => panic!("unexpected success status accepted"),
         Err(e) => e,
     };
-    assert_eq!(error.kind(), crate::ErrorKind::Api);
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
     assert_eq!(error.status(), Some(201));
 }
 
@@ -1295,19 +1296,19 @@ async fn resume_rejects_changed_total_before_yielding_bytes() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             _: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let mut calls = self.0.lock().unwrap();
             *calls += 1;
             let first = *calls == 1;
-            let body: crate::transport::ResponseBody = if first {
+            let body: b2_sdk::transport::ResponseBody = if first {
                 Box::pin(futures_util::stream::iter(vec![
                     Ok(Bytes::from_static(b"ab")),
                     Err(TransportError::new("dropped")),
@@ -1353,11 +1354,11 @@ async fn resume_rejects_changed_total_before_yielding_bytes() {
         Bytes::from_static(b"ab")
     );
     let err = reader.next().await.unwrap().unwrap_err();
-    assert_eq!(err.kind(), crate::ErrorKind::StreamIo);
+    assert_eq!(err.kind(), b2_sdk::ErrorKind::StreamIo);
     assert!(
         std::error::Error::source(&err)
             .unwrap()
-            .is::<crate::files::download::InvalidRangeResponse>()
+            .is::<b2_sdk::files::download::InvalidRangeResponse>()
     );
     assert!(reader.next().await.is_none());
     assert_eq!(*mock.0.lock().unwrap(), 2);
@@ -1377,14 +1378,14 @@ async fn resume_before_first_byte_accepts_whole_object_but_rejects_changed_total
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let mut calls = self.calls.lock().unwrap();
             calls.push((
@@ -1394,7 +1395,7 @@ async fn resume_before_first_byte_accepts_whole_object_but_rejects_changed_total
                     .map(|h| h.to_str().unwrap().into()),
             ));
             let first = calls.len() == 1;
-            let body: crate::transport::ResponseBody = if first {
+            let body: b2_sdk::transport::ResponseBody = if first {
                 Box::pin(futures_util::stream::iter(vec![Err(TransportError::new(
                     "dropped",
                 ))]))
@@ -1436,11 +1437,11 @@ async fn resume_before_first_byte_accepts_whole_object_but_rejects_changed_total
             .unwrap();
         if changed_total {
             let err = reader.next().await.unwrap().unwrap_err();
-            assert_eq!(err.kind(), crate::ErrorKind::StreamIo);
+            assert_eq!(err.kind(), b2_sdk::ErrorKind::StreamIo);
             assert!(
                 std::error::Error::source(&err)
                     .unwrap()
-                    .is::<crate::files::download::InvalidRangeResponse>()
+                    .is::<b2_sdk::files::download::InvalidRangeResponse>()
             );
         } else {
             assert_eq!(
@@ -1470,14 +1471,14 @@ async fn bounded_range_resumes_from_next_unread_byte() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let mut calls = self.0.lock().unwrap();
             calls.push((
@@ -1485,7 +1486,7 @@ async fn bounded_range_resumes_from_next_unread_byte() {
                 req.headers()["range"].to_str().unwrap().into(),
             ));
             let first = calls.len() == 1;
-            let body: crate::transport::ResponseBody = if first {
+            let body: b2_sdk::transport::ResponseBody = if first {
                 Box::pin(futures_util::stream::iter(vec![
                     Ok(Bytes::from_static(b"c")),
                     Err(TransportError::new("dropped")),
@@ -1530,7 +1531,7 @@ async fn bounded_range_resumes_from_next_unread_byte() {
     assert_eq!(bytes, b"cde");
     assert_eq!(
         reader.verification(),
-        crate::files::download::Verification::Unavailable
+        b2_sdk::files::download::Verification::Unavailable
     );
     assert_eq!(
         mock.0.lock().unwrap().as_slice(),
@@ -1555,14 +1556,14 @@ async fn short_body_eof_resumes_by_id() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             let mut calls = self.0.lock().unwrap();
             calls.push((
@@ -1572,7 +1573,7 @@ async fn short_body_eof_resumes_by_id() {
                     .map(|v| v.to_str().unwrap().into()),
             ));
             let first = calls.len() == 1;
-            let body: crate::transport::ResponseBody = if first {
+            let body: b2_sdk::transport::ResponseBody = if first {
                 Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from_static(
                     b"ab",
                 ))]))
@@ -1628,7 +1629,7 @@ async fn short_body_eof_resumes_by_id() {
 
 #[test]
 fn range_docs_describe_past_end_behavior() {
-    let source = include_str!("download.rs");
+    let source = include_str!("../src/files/download.rs");
     let range_docs = source
         .split("pub fn range(")
         .next()
@@ -1658,7 +1659,7 @@ fn range_docs_describe_past_end_behavior() {
 
 #[test]
 fn range_options_docs_describe_negative_zero_offset() {
-    let source = include_str!("download.rs");
+    let source = include_str!("../src/files/download.rs");
     let docs = source
         .split("pub fn range(")
         .next()
@@ -1681,17 +1682,17 @@ async fn range_longer_than_remaining_is_clamped() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
         fn execute_stream(
             &self,
             req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
             assert_eq!(req.headers()["range"], "bytes=3-12");
-            let body: crate::transport::ResponseBody =
+            let body: b2_sdk::transport::ResponseBody =
                 Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from_static(
                     b"de",
                 ))]));
@@ -1728,7 +1729,7 @@ async fn range_longer_than_remaining_is_clamped() {
     assert!(reader.next().await.is_none());
     assert_eq!(
         reader.verification(),
-        crate::files::download::Verification::Unavailable
+        b2_sdk::files::download::Verification::Unavailable
     );
 }
 
@@ -1773,4 +1774,306 @@ impl HttpTransport for DownloadDenial {
         let response = if auth {
             *self.auth.lock().unwrap() += 1;
             Response::new(Bytes::copy_from_slice(include_bytes!(
-            let stream: crate::transport::ResponseBody =
+                "fixtures/v4/authorize_account_master.json"
+            )))
+        } else {
+            *self.calls.lock().unwrap() += 1;
+            Response::builder()
+                .status(self.status)
+                .body(self.body.clone())
+                .unwrap()
+        };
+        Box::pin(async move { Ok(response) })
+    }
+    fn execute_stream(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>> {
+        let future = self.execute(request);
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            let (parts, body) = future.await?.into_parts();
+            let stream: b2_sdk::transport::ResponseBody =
+                Box::pin(futures_util::stream::once(async move { Ok(body) }));
+            Ok(Response::from_parts(parts, stream))
+        })
+    }
+}
+
+#[tokio::test]
+async fn download_401_refresh_is_bounded_and_selective() {
+    for (code, expected_auth, expected_calls) in
+        [("expired_auth_token", 2, 2), ("unauthorized", 1, 1)]
+    {
+        let mock = Arc::new(DownloadDenial {
+            status: 401,
+            body: Bytes::from(format!(
+                r#"{{"status":401,"code":"{code}","message":"denied"}}"#
+            )),
+            auth: Mutex::new(0),
+            calls: Mutex::new(0),
+        });
+        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            client.files().download_content(
+                &BucketName::new("bucket").unwrap(),
+                "name",
+                DownloadOptions::default(),
+            ),
+        )
+        .await
+        .unwrap();
+        let error = match result {
+            Ok(_) => panic!("unauthorized succeeded"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
+        assert_eq!(error.status(), Some(401));
+        assert_eq!(*mock.auth.lock().unwrap(), expected_auth);
+        assert_eq!(*mock.calls.lock().unwrap(), expected_calls);
+    }
+}
+
+#[tokio::test]
+async fn download_error_body_limit_includes_exactly_64_kib() {
+    for status in [401, 403] {
+        for (length, expected_code) in [(65_536, Some("access_denied")), (65_537, None)] {
+            let mut body = br#"{"code":"access_denied","message":"denied"}"#.to_vec();
+            body.resize(length, b' ');
+            let mock = Arc::new(DownloadDenial {
+                status,
+                body: body.into(),
+                auth: Mutex::new(0),
+                calls: Mutex::new(0),
+            });
+            let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+                .await
+                .unwrap();
+            let error = client
+                .files()
+                .download_content(
+                    &BucketName::new("bucket").unwrap(),
+                    "name",
+                    DownloadOptions::default(),
+                )
+                .await
+                .err()
+                .expect("the service denied the download");
+            assert_eq!(error.status(), Some(status));
+            assert_eq!(
+                error.b2_code(),
+                expected_code,
+                "{status} with {length} bytes"
+            );
+        }
+    }
+}
+
+#[test]
+fn download_checksum_metadata_docs_describe_normalization() {
+    let docs = include_str!("../src/files/download.rs");
+    assert!(
+        docs.contains("The `unverified:` prefix is removed and hexadecimal digits are lowercased")
+    );
+}
+
+#[tokio::test]
+async fn download_name_preserves_dot_segments_empty_segments_and_unicode() {
+    let mock = Arc::new(Mock::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let bucket = BucketName::new("public-assets").unwrap();
+    for (name, encoded) in [
+        ("a/../b", "a/../b"),
+        ("./x", "./x"),
+        ("a//b", "a//b"),
+        ("a b/é", "a%20b/%C3%A9"),
+    ] {
+        let reader = client
+            .files()
+            .download_content(&bucket, name, DownloadOptions::default())
+            .await
+            .unwrap();
+        drop(reader);
+        assert_eq!(
+            mock.requests.lock().unwrap().last().unwrap().0,
+            format!("/file/public-assets/{encoded}")
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_download_error_body_returns_transport_error_without_refreshing() {
+    #[derive(Debug)]
+    struct BrokenDenial {
+        status: u16,
+        authorizations: std::sync::atomic::AtomicUsize,
+    }
+    impl HttpTransport for BrokenDenial {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            assert!(request.uri().path().ends_with("b2_authorize_account"));
+            self.authorizations
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Ok(Response::new(Bytes::from_static(include_bytes!(
+                    "fixtures/v4/authorize_account_master.json"
+                ))))
+            })
+        }
+
+        fn execute_stream(
+            &self,
+            _: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        {
+            let status = self.status;
+            Box::pin(async move {
+                let stream: b2_sdk::transport::ResponseBody = Box::pin(futures_util::stream::iter(
+                    [Err(TransportError::new("synthetic body failure"))],
+                ));
+                Ok(Response::builder().status(status).body(stream).unwrap())
+            })
+        }
+    }
+    for (status, diagnostic) in [
+        (401, "download authorization response failed"),
+        (403, "download error response failed"),
+    ] {
+        let transport = Arc::new(BrokenDenial {
+            status,
+            authorizations: Default::default(),
+        });
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().transport(transport.clone()),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .download_content(
+                &BucketName::new("bucket").unwrap(),
+                "file",
+                DownloadOptions::default(),
+            )
+            .await
+            .err()
+            .expect("broken error body must fail");
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Transport);
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(
+            transport
+                .authorizations
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn downloads_reject_invalid_returned_ids_and_file_information() {
+    #[derive(Debug)]
+    struct Headers {
+        mock: Mock,
+        replacement: Option<(&'static str, http::HeaderValue)>,
+    }
+    impl HttpTransport for Headers {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            self.mock.execute(request)
+        }
+        fn execute_stream(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        {
+            let result = self.mock.execute_stream(request);
+            let replacement = self.replacement.clone();
+            Box::pin(async move {
+                let mut response = result.await?;
+                if let Some((name, value)) = replacement {
+                    response.headers_mut().insert(name, value);
+                } else {
+                    response.headers_mut().remove("x-bz-file-id");
+                }
+                Ok(response)
+            })
+        }
+    }
+    let bucket = BucketName::new("bucket").unwrap();
+    for (header, diagnostic) in [
+        (
+            ("x-bz-file-id", http::HeaderValue::from_static("")),
+            "invalid file ID",
+        ),
+        (
+            ("x-bz-info-%zz", http::HeaderValue::from_static("value")),
+            "invalid file-info header name",
+        ),
+        (
+            ("x-bz-info-valid", http::HeaderValue::from_static("%zz")),
+            "invalid file-info header value",
+        ),
+        (
+            (
+                "x-bz-info-valid",
+                http::HeaderValue::from_bytes(&[0xff]).unwrap(),
+            ),
+            "invalid file-info header value",
+        ),
+    ] {
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().transport(Arc::new(Headers {
+                mock: Default::default(),
+                replacement: Some(header),
+            })),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .download_content(&bucket, "name", DownloadOptions::default())
+            .await
+            .err()
+            .expect("invalid provider metadata must fail");
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+    for (replacement, diagnostic) in [
+        (None, "download metadata has no file ID"),
+        (
+            Some(("x-bz-file-id", http::HeaderValue::from_static(""))),
+            "invalid download metadata file ID",
+        ),
+    ] {
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().transport(Arc::new(Headers {
+                mock: Default::default(),
+                replacement,
+            })),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .head_by_name(&bucket, "name", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+}

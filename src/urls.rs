@@ -213,7 +213,3 @@ fn validate_ttl(ttl: Duration) -> Result<u64, Error> {
 fn form(value: &str) -> String {
     crate::codec::encode_info(value).replace("%20", "+")
 }
-
-#[cfg(test)]
-#[path = "urls_native_download_tests.rs"]
-mod urls_native_download_tests;

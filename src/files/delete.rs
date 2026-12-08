@@ -72,11 +72,3 @@ impl FilesClient {
         Ok(deleted)
     }
 }
-
-#[cfg(test)]
-#[path = "files_delete_version_tests.rs"]
-mod files_delete_version_tests;
-
-#[cfg(test)]
-#[path = "bypass_governance_tests.rs"]
-mod bypass_governance_tests;

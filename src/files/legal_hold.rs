@@ -97,7 +97,3 @@ impl FilesClient {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "object_lock_legal_hold_tests.rs"]
-mod object_lock_legal_hold_tests;

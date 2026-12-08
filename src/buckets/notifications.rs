@@ -483,7 +483,3 @@ impl crate::buckets::BucketsClient {
 #[cfg(test)]
 #[path = "notifications_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "notifications_rules_tests.rs"]
-mod notifications_rules_tests;

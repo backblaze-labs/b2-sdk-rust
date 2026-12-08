@@ -1,4 +1,5 @@
-use crate::buckets::notifications::{
+#![cfg(feature = "unstable-data-plane")]
+use b2_sdk::buckets::notifications::{
     CustomHeader, NotificationEvent, NotificationRule, NotificationTarget, WebhookTarget,
 };
 use serde_json::json;
@@ -37,9 +38,9 @@ fn notifications_r4_serialization_shape() {
     assert!(encoded.get("maxEventsPerBatch").is_none());
 }
 
-use crate::transport::{BoxFuture, HttpTransport, TransportError};
-use crate::types::BucketId;
-use crate::{Client, ClientOptions};
+use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
+use b2_sdk::types::BucketId;
+use b2_sdk::{Client, ClientOptions};
 use bytes::Bytes;
 use http::{Request, Response};
 use serde_json::Value;
@@ -61,7 +62,7 @@ impl HttpTransport for Mock {
             *self.auth_count.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             });
         }
@@ -214,7 +215,7 @@ async fn notifications_r5_invalid_names_rejected_no_calls() {
             .set_notification_rules(&BucketId::new("bucket").unwrap(), rules)
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
     }
     assert!(mock.calls.lock().unwrap().is_empty());
 }
@@ -301,7 +302,7 @@ impl HttpTransport for RaceMock {
         if req.uri().path().ends_with("b2_authorize_account") {
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             });
         }
@@ -461,7 +462,7 @@ async fn notifications_callback_error_aborts_before_write() {
         .await;
     assert!(matches!(
         result,
-        Err(crate::buckets::notifications::NotificationUpdateError::Callback("refuse update"))
+        Err(b2_sdk::buckets::notifications::NotificationUpdateError::Callback("refuse update"))
     ));
     assert!(mock.rules.lock().unwrap().is_empty());
 }
@@ -537,7 +538,7 @@ fn webhook_unknown_fields_survive_and_are_not_debugged() {
 
 #[tokio::test]
 async fn notification_read_preserves_error_status_and_rejects_malformed_success() {
-    use crate::buckets::notifications::NotificationUpdateError;
+    use b2_sdk::buckets::notifications::NotificationUpdateError;
     use std::error::Error as _;
     let (client, mock) = setup().await;
     let bucket = BucketId::new("bucket").unwrap();
@@ -561,7 +562,7 @@ async fn notification_read_preserves_error_status_and_rejects_malformed_success(
     let cause = error
         .source()
         .unwrap()
-        .downcast_ref::<crate::Error>()
+        .downcast_ref::<b2_sdk::Error>()
         .unwrap();
     assert_eq!(cause.status(), Some(403));
 
@@ -570,13 +571,13 @@ async fn notification_read_preserves_error_status_and_rejects_malformed_success(
         .notification_rules(&bucket)
         .await
         .unwrap_err();
-    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
     assert_eq!(mock.calls.lock().unwrap().len(), 2);
 }
 
 #[test]
 fn notification_targets_preserve_future_values_and_typed_settings() {
-    use crate::buckets::notifications::UnknownTarget;
+    use b2_sdk::buckets::notifications::UnknownTarget;
     let future = UnknownTarget::new("future-target");
     assert_eq!(future.raw()["targetType"], "future-target");
     let future: NotificationTarget = serde_json::from_value(json!({
@@ -624,7 +625,7 @@ async fn notification_update_rejects_malformed_success_result() {
         .set_notification_rules(&BucketId::new("bucket").unwrap(), vec![rule("alerts")])
         .await
         .unwrap_err();
-    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
     let calls = mock.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].2["eventNotificationRules"][0]["name"], "alerts");

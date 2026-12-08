@@ -1,6 +1,7 @@
-use crate::transport::{BoxFuture, HttpTransport, TransportError};
-use crate::types::{BucketId, FileAction};
-use crate::{Client, ClientOptions};
+#![cfg(feature = "unstable-data-plane")]
+use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
+use b2_sdk::types::{BucketId, FileAction};
+use b2_sdk::{Client, ClientOptions};
 use bytes::Bytes;
 use http::{Request, Response};
 use serde_json::{Value, json};
@@ -23,7 +24,7 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "fixtures/v4/authorize_account_master.json"
                 ))))
             });
         }
@@ -77,7 +78,7 @@ async fn malformed_hide_marker_is_a_serialization_error() {
     )])
     .await;
     let error = client.files().hide(&bucket, "name").await.unwrap_err();
-    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
     assert!(error.to_string().contains("parsing hide response"));
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
 }
@@ -85,8 +86,8 @@ async fn malformed_hide_marker_is_a_serialization_error() {
 #[tokio::test]
 async fn reveal_stops_after_a_listing_error_or_malformed_page() {
     for (status, page, kind) in [
-        (403, json!({"code":"unauthorized"}), crate::ErrorKind::Api),
-        (200, json!({"files":null}), crate::ErrorKind::Serialization),
+        (403, json!({"code":"unauthorized"}), b2_sdk::ErrorKind::Api),
+        (200, json!({"files":null}), b2_sdk::ErrorKind::Serialization),
     ] {
         let (client, mock, bucket) = setup(vec![(status, page)]).await;
         let error = client.files().reveal(&bucket, "name").await.unwrap_err();
@@ -114,7 +115,7 @@ async fn hide_uses_request_name_when_response_omits_it() {
     );
 }
 
-use crate::files::hide::Revealed;
+use b2_sdk::files::hide::Revealed;
 fn marker(name: &str, id: &str) -> Value {
     json!({"fileName":name,"fileId":id,"action":"hide","uploadTimestamp":123})
 }
@@ -146,7 +147,7 @@ async fn reveal_deletes_newest_marker_only() {
 #[tokio::test]
 async fn reveal_noop_when_newest_is_upload() {
     let mut upload: Value =
-        serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
     upload["fileName"] = json!("name");
     let (client, mock, bucket) = setup(vec![(200, page(vec![upload]))]).await;
     assert_eq!(
@@ -286,7 +287,7 @@ async fn hide_rejects_non_marker_response() {
             .await
             .unwrap_err()
             .kind(),
-        crate::ErrorKind::Serialization
+        b2_sdk::ErrorKind::Serialization
     );
 }
 
@@ -306,7 +307,7 @@ async fn reveal_unknown_newest_action_never_deletes() {
             .await
             .unwrap_err()
             .kind(),
-        crate::ErrorKind::Serialization
+        b2_sdk::ErrorKind::Serialization
     );
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
 }

@@ -892,11 +892,3 @@ impl FilesClient {
 #[cfg(test)]
 #[path = "download_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "files_download_by_id_tests.rs"]
-mod files_download_by_id_tests;
-
-#[cfg(test)]
-#[path = "files_download_content_tests.rs"]
-mod files_download_content_tests;

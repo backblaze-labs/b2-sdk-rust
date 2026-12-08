@@ -1,7 +1,8 @@
+#![cfg(feature = "unstable-data-plane")]
 //! Native download URL and authorization contracts through the public client.
-use crate::transport::{BoxFuture, HttpTransport, TransportError};
-use crate::types::{BucketId, BucketName};
-use crate::{Client, ClientOptions, ErrorKind};
+use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
+use b2_sdk::types::{BucketId, BucketName};
+use b2_sdk::{Client, ClientOptions, ErrorKind};
 use bytes::Bytes;
 use http::{Request, Response};
 use std::collections::VecDeque;
@@ -25,7 +26,7 @@ impl HttpTransport for Mock {
         let response = if path.ends_with("b2_authorize_account") {
             let mut count = self.auth_count.lock().unwrap();
             *count += 1;
-            let fixture = include_str!("../tests/fixtures/v4/authorize_account_master.json");
+            let fixture = include_str!("fixtures/v4/authorize_account_master.json");
             let fixture = if *count > 1 {
                 fixture.replace("f000.backblazeb2.com", "f001.backblazeb2.com")
             } else {
@@ -65,7 +66,7 @@ async fn setup() -> (Client, Arc<Mock>) {
 fn bucket() -> BucketName {
     BucketName::new("test-bucket").unwrap()
 }
-fn bound_bucket(client: &Client) -> crate::types::bucket::BucketRef {
+fn bound_bucket(client: &Client) -> b2_sdk::types::bucket::BucketRef {
     client.allowed_bucket_ref(&bucket_id()).unwrap()
 }
 fn bucket_id() -> BucketId {
@@ -270,7 +271,7 @@ async fn download_token_and_authorized_url_canary_not_leaked() {
 }
 #[test]
 fn rustdoc_mentions_prefix_scope_and_bearer() {
-    let docs = include_str!("urls.rs").to_ascii_lowercase();
+    let docs = include_str!("../src/urls.rs").to_ascii_lowercase();
     assert!(docs.contains("prefix-scoped"));
     assert!(docs.contains("bearer credential"));
 }

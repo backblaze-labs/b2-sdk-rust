@@ -39,12 +39,12 @@ complete and paste the output. If a test fails, fix the code, not the test.
 
 ## Line-coverage gate
 
-The Linux CI coverage job measures SDK library code, test modules excluded. The all-feature
-unit, integration and loopback wire suites exercise the library. Their test bodies do not
-count toward its line coverage. The Linux run measured 94.31% (11,352 of 12,037 lines).
-The gate rounds that down to 94% and also fails if there are no nonempty coverage profiles.
-Live B2 tests require credentials and are outside the gate. Keep unit test bodies in files
-named `*_tests.rs` or `tests.rs` so the report can exclude them without dropping library lines.
+The Linux CI coverage job runs the all-feature unit, integration and loopback wire suites.
+It requires 94% line coverage and fails if there are no nonempty coverage profiles.
+Live B2 tests require credentials and are outside the gate. The report excludes integration
+test files and unit test files named `*_tests.rs` or `tests.rs`. Inline tests in
+`src/auth/store.rs`, `src/retry/policy.rs`, and `src/sync/mod.rs` currently contribute
+to the reported totals.
 
 Run the threshold locally with matching LLVM tools installed:
 
@@ -67,11 +67,12 @@ still determine which code is compiled.
 
 | Excluded path | Reason |
 | --- | --- |
-| Unsupported-target `platform_guard` in `src/sync/mod.rs` | The diagnostic only runs when the target is neither Linux, macOS nor Windows. A target-specific `cfg` keeps it out of the Linux build. |
+| Unsupported-target sync entry point in `src/sync/mod.rs` | A target-specific `cfg` keeps this entry point out of the Linux build. The portable `unsupported_platform_sync` test still exercises the diagnostic. |
 
 Line coverage shows which library lines ran. Mutation testing checks whether the
-assertions detect changes to those lines. A separate crate-wide mutation gate is proposed
-in [#168](https://github.com/backblaze-labs/b2-sdk-rust/issues/168).
+assertions detect changes to those lines. The [mutation gate](#mutation-checks) from
+[#168](https://github.com/backblaze-labs/b2-sdk-rust/issues/168) checks PR diffs and
+requires a crate-wide run before release.
 
 ## The in-crate simulator
 

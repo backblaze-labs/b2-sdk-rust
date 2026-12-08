@@ -318,11 +318,3 @@ struct ListPage {
     keys: Vec<Key>,
     next_application_key_id: Option<String>,
 }
-
-#[cfg(test)]
-#[path = "keys_tests.rs"]
-mod keys_tests;
-
-#[cfg(test)]
-#[path = "keys_multi_bucket_tests.rs"]
-mod keys_multi_bucket_tests;

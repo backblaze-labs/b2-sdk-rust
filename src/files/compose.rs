@@ -544,7 +544,3 @@ async fn send_upload(
 #[cfg(test)]
 #[path = "compose_layout_tests.rs"]
 mod layout_tests;
-
-#[cfg(test)]
-#[path = "large_compose_wire_tests.rs"]
-mod large_compose_wire_tests;
