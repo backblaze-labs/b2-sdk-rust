@@ -726,6 +726,12 @@ impl FilesClient {
             .await;
         let response = response?;
         if range.is_some() && response.status() == http::StatusCode::RANGE_NOT_SATISFIABLE {
+            let object_total = response
+                .headers()
+                .get(http::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("bytes */"))
+                .and_then(|value| value.parse::<u64>().ok());
             let file_id = response
                 .headers()
                 .get("x-bz-file-id")
@@ -752,7 +758,7 @@ impl FilesClient {
                 resume_id: None,
                 sse_headers: None,
                 start_offset: 0,
-                object_total: None,
+                object_total,
                 transferred: 0,
                 bounded: false,
                 attempts: 0,
