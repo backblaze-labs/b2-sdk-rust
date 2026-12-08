@@ -314,7 +314,13 @@ async fn fetch_pinned_chunk(
         let expected = checksum(reader.metadata());
         reader.defer_verification();
         match collect_chunk(&mut reader).await {
-            Ok(bytes) => return Ok((bytes, expected)),
+            Ok(bytes) if bytes.len() as u64 == end - start + 1 => return Ok((bytes, expected)),
+            Ok(_) => {
+                return Err(crate::files::download::range_error(
+                    start,
+                    "chunk length mismatch",
+                ));
+            }
             Err(error)
                 if matches!(
                     error.kind(),
@@ -439,7 +445,30 @@ impl FilesClient {
                 }
                 let mut reader = self.download_content(&bucket, &name, opts).await?;
                 let mut metadata = reader.metadata().clone();
-                let total = reader.object_total().unwrap_or(0);
+                // A ranged GET reports the object size through Content-Range: a 206, or a
+                // 416 carrying `bytes */total`. A 416 without any total is only legitimate
+                // for an empty object, since an offset-0 range is unsatisfiable only at
+                // length 0. Confirm that with a HEAD rather than inferring emptiness from
+                // the bare 416: a non-empty or hostile response must never be delivered as
+                // an empty success. When the object is empty, attribute the result to what
+                // the HEAD actually resolved, so the returned metadata cannot describe a
+                // different (concurrently replaced) version than the one reported empty.
+                let total = match reader.object_total() {
+                    Some(total) => total,
+                    None => {
+                        let head = self
+                            .head_by_name(&bucket, &name, options.sse_customer_key.clone())
+                            .await?;
+                        if head.content_length != 0 {
+                            return Err(crate::files::download::range_error(
+                                0,
+                                "416 response without a total for a non-empty object",
+                            ));
+                        }
+                        metadata = head;
+                        0
+                    }
+                };
                 if total > 0 && reader.metadata().content_length == 0 {
                     return Err(crate::files::download::range_error(
                         0,
@@ -480,6 +509,12 @@ impl FilesClient {
                     }
                     Err(error) => return Err(error),
                 };
+                if first.len() as u64 != total.min(options.chunk_size) {
+                    return Err(crate::files::download::range_error(
+                        0,
+                        "chunk length mismatch",
+                    ));
+                }
                 first_checksum = retry_checksum;
                 metadata.content_length = total;
                 if total > 0 {
