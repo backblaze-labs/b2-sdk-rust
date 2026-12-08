@@ -54,7 +54,7 @@ class LiveSweepTest(unittest.TestCase):
         self.assertIsNotNone(script, run_line)
         return ["bash", "-eo", "pipefail", "-c", textwrap.dedent(script[1])]
 
-    def run_sweep(self, succeed_at, run_line):
+    def run_sweep(self, succeed_at, run_line, *, passed=1):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake = root / "fake"
@@ -63,7 +63,7 @@ read -r count < "$COUNT"
 count=$((count+1))
 echo "$count" > "$COUNT"
 if [[ "$count" -lt "$SUCCEED_AT" ]]; then exit 1; fi
-echo "test result: ok. 1 passed; 0 failed; 0 ignored;"
+echo "test result: ok. $PASSED passed; 0 failed; 0 ignored;"
 """)
             fake.chmod(0o755)
             (root / "count").write_text("0")
@@ -76,6 +76,7 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored;"
                 "COUNT": str(root / "count"),
                 "DEADLINES": str(root / "deadlines"),
                 "SUCCEED_AT": str(succeed_at),
+                "PASSED": str(passed),
                 "LIVE_TEST_BIN": str(fake),
                 "RUNNER_TEMP": str(root),
             }
@@ -97,6 +98,11 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored;"
 
     def test_post_sweep_fails_after_three_attempts(self):
         result, attempts, _ = self.run_sweep(4, self.post_sweep())
+        self.assertNotEqual(result, 0)
+        self.assertEqual(attempts, 3)
+
+    def test_post_sweep_rejects_a_run_that_selected_no_tests(self):
+        result, attempts, _ = self.run_sweep(1, self.post_sweep(), passed=0)
         self.assertNotEqual(result, 0)
         self.assertEqual(attempts, 3)
 
