@@ -27,6 +27,14 @@ fn r5_decode_maps_plus_to_space_and_accepts_either_case() {
 }
 
 #[test]
+fn decoder_finishes_each_kind_of_input_byte() {
+    // Each branch must consume input, including at offset zero.
+    for (wire, decoded) in [("+", " "), ("a", "a"), ("%61", "a")] {
+        assert_eq!(decode_info(wire).unwrap(), decoded);
+    }
+}
+
+#[test]
 fn r6_length_boundary() {
     assert!(encode_file_name(&"a".repeat(1024)).is_ok());
     assert!(matches!(

@@ -86,25 +86,39 @@ an empty `200`, must not satisfy an assertion meant for a specific failure.
 ## Mutation checks
 
 The release gate is zero unjustified survivors. The **Mutations** workflow checks each PR and
-merge group with `--in-diff`. Nightly runs, manual runs, and pushes of batched release notes to main shard the entire crate with
-all features enabled, including Preview and the simulator. Ubuntu runs the complete inventory
-against the offline unit, integration and wire tests. A Windows runner also tests the session
-store's replacement on its native filesystem. Its library tests inject sharing violations
-to exercise retry decisions, and its persistence suite checks file operations. The non-Unix permission branches have no platform-specific operation.
-The portable suites exercise the other-Unix permission restoration and the unsupported-platform
-sync result directly. Neither requires an exclusion or a macOS runner. CI fails on a missed mutant, timeout, or failed unmutated baseline.
+merge group with `--in-diff`. Nightly runs, manual runs, and pushes of batched release notes to main run the
+crate-wide gate. The workflow result for the exact release commit is the authoritative
+zero-survivor check. Its OS matrix matches the Go SDK:
+
+| Runner | Coverage |
+| --- | --- |
+| `ubuntu-latest` | Shards the full all-features inventory across the offline unit, integration and wire suites, including the Linux permission-restoration path. |
+| `macos-latest` | Exercises directory permissions, the device and inode of the opened directory, and the native macOS permission-restoration path. |
+| `windows-latest` | Exercises native session file replacement and sharing-violation retry behavior. |
+
+**Justified platform skip.** The production call to the unsupported-platform sync fallback
+compiles only outside Linux, macOS and Windows, so no matrix runner can execute that branch.
+The portable unit test still checks the error returned by `unsupported_platform_sync`.
+
+CI fails on a missed mutant, timeout, or failed unmutated baseline.
 Cargo reports mutants that fail to compile as **unviable**. Report them separately from kills.
 
 To reproduce the CI run locally, start in a clean checkout without live B2 credentials:
 
 ```sh
 cargo install cargo-mutants --locked --version 27.1.0
+cargo install cargo-nextest --locked --version 0.9.152
 cargo fetch --locked
+export NEXTEST_PROFILE=mutations
 export CARGO_NET_OFFLINE=true PROPTEST_RNG_SEED=168 CARGO_PROFILE_TEST_DEBUG=0
 git diff origin/main...HEAD -- '*.rs' > "${TMPDIR:-/tmp}/sdk-mutations.diff"
-cargo mutants --all-features --jobs 2 --timeout 600 --in-diff "${TMPDIR:-/tmp}/sdk-mutations.diff" -C=--locked -C=--all-targets
-cargo mutants --all-features --jobs 2 --timeout 600 -C=--locked -C=--all-targets
+cargo mutants --test-tool nextest --all-features --jobs 2 --timeout 600 --in-diff "${TMPDIR:-/tmp}/sdk-mutations.diff" -C=--locked -C=--all-targets
+cargo mutants --test-tool nextest --all-features --jobs 2 --timeout 600 -C=--locked -C=--all-targets
 ```
+
+The mutation profile stops other tests at the first failure. Its decoder progress test has a
+five-second deadline to consume one-byte inputs. This catches a cursor stuck at offset zero.
+A timeout of the overall mutation run remains a gate failure.
 
 Start triage with auth, retry, URL construction and checksums (including multipart hashes).
 Use `mutants.out/missed.txt` and the generated diffs to write a behavioral test. Run it on the
@@ -124,6 +138,13 @@ Use `cargo mutants --no-config --list` to inspect the original inventory.
 | --- | --- | --- |
 | `Sha1Digest::from_hex` | `(high << 4) \| low` uses XOR instead of OR | Both nibbles are in 0–15, so the high and low operands have no set bit in common. |
 | URL percent-decoder `decode` | Join the high and low nibbles with XOR instead of OR | Each valid hex digit contributes four disjoint bits, as in the SHA-1 parser. |
+| Basic-auth `base64_encode`, first join | OR to XOR when joining the first two octets | Shifts place the bytes in bits 16–23 and 8–15. |
+| Basic-auth `base64_encode`, second join | OR to XOR when adding the last octet | Bits 0–7 of the combined high bytes are zero. |
+| Session file open | OR to XOR when combining no-follow and nonblocking | The two flags have disjoint bits. |
+| Session directory open | OR to XOR when combining no-follow and directory-only | The two flags have disjoint bits. |
+| Linux session directory handle, first join | OR to XOR when adding directory-only to path-only | The flags have disjoint bits. |
+| Linux session directory handle, second join | OR to XOR when adding no-follow | Neither preceding flag sets the no-follow bit. |
+| Linux session directory handle, third join | OR to XOR when adding close-on-exec | None of the preceding flags sets the close-on-exec bit. |
 
 ## Live B2 tests
 

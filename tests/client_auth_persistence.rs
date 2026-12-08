@@ -1,5 +1,5 @@
 #![cfg(feature = "simulator")]
-use b2_sdk::auth::{FileStore, SessionStore, SessionStoreError, StoredSession};
+use b2_sdk::auth::{FileStore, InMemoryStore, SessionStore, SessionStoreError, StoredSession};
 use b2_sdk::transport::Simulator;
 use b2_sdk::{Client, ClientOptions};
 use std::sync::Arc;
@@ -21,6 +21,39 @@ fn session() -> StoredSession {
         "absoluteMinimumPartSize":5000000, "allowed":{"buckets":[{"id":"bucket-id","name":"synthetic-bucket"}],"capabilities":["listBuckets"],"namePrefix":"prefix/"}
     })).unwrap()
 }
+#[test]
+fn in_memory_store_round_trips_and_clears_only_the_requested_key() {
+    let store = InMemoryStore::new();
+    let first = session();
+    let mut second = first.clone();
+    second.application_key_id = "second".into();
+    second.authorization_token = "second-token".into();
+    store.save(&first).unwrap();
+    store.save(&second).unwrap();
+    assert_eq!(
+        store
+            .load(&first.application_key_id)
+            .unwrap()
+            .unwrap()
+            .authorization_token,
+        first.authorization_token
+    );
+    store.clear(&first.application_key_id).unwrap();
+    assert!(store.load(&first.application_key_id).unwrap().is_none());
+    assert_eq!(
+        store.load("second").unwrap().unwrap().authorization_token,
+        second.authorization_token
+    );
+}
+
+#[test]
+fn store_errors_distinguish_invalid_cache_from_io() {
+    let invalid = SessionStoreError::Invalid("private diagnostic".into());
+    assert_eq!(invalid.to_string(), "invalid stored session");
+    let io = SessionStoreError::from(std::io::Error::other("permission denied"));
+    assert_eq!(io.to_string(), "session store I/O: permission denied");
+}
+
 #[test]
 fn save_and_load_complete_session_without_application_key() {
     let dir = private_tempdir();
@@ -61,6 +94,30 @@ fn file_store_loads_a_valid_document_at_the_one_mib_limit() {
     std::fs::write(&path, bytes).unwrap();
     let restored = store.load("synthetic-id").unwrap().unwrap();
     assert_eq!(restored.allowed.name_prefix.as_deref(), Some("prefix/"));
+}
+
+#[test]
+fn file_store_saves_a_document_at_the_one_mib_limit() {
+    let dir = private_tempdir();
+    let path = dir.path().join("session.json");
+    let store = FileStore::new(&path);
+    let mut saved = session();
+    store.save(&saved).unwrap();
+    let remaining = (1 << 20) - std::fs::metadata(&path).unwrap().len() as usize;
+    saved
+        .authorization_token
+        .extend(std::iter::repeat_n('x', remaining));
+    store.save(&saved).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 1 << 20);
+    assert_eq!(
+        store
+            .load("synthetic-id")
+            .unwrap()
+            .unwrap()
+            .authorization_token
+            .len(),
+        saved.authorization_token.len()
+    );
 }
 
 #[test]

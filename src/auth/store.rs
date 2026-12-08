@@ -229,11 +229,7 @@ impl FileStore {
         if meta.len() > MAX_BYTES {
             return Err(SessionStoreError::Invalid("oversized document".into()));
         }
-        let mut bytes = Zeroizing::new(Vec::new());
-        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(SessionStoreError::Invalid("oversized document".into()));
-        }
+        let bytes = read_document_bytes(file)?;
         let mut value: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|_| SessionStoreError::Invalid("invalid JSON".into()))?;
         if value.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
@@ -304,6 +300,16 @@ impl FileStore {
         Ok(())
     }
 }
+// A file can grow after metadata() has checked its size.
+fn read_document_bytes(reader: impl Read) -> Result<Zeroizing<Vec<u8>>, SessionStoreError> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    reader.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(SessionStoreError::Invalid("oversized document".into()));
+    }
+    Ok(bytes)
+}
+
 impl SessionStore for FileStore {
     fn load(&self, id: &str) -> Result<Option<StoredSession>, SessionStoreError> {
         let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -395,12 +401,11 @@ fn restore_parent_mode(path: &Path) -> std::io::Result<()> {
             Err(error) => return Err(error),
         };
         let current = std::fs::symlink_metadata(path)?;
-        if !current.is_dir() || opened.dev() != current.dev() || opened.ino() != current.ino() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "session directory changed while restoring permissions",
-            ));
-        }
+        verify_restored_directory(
+            current.is_dir(),
+            (opened.dev(), opened.ino()),
+            (current.dev(), current.ino()),
+        )?;
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -445,6 +450,21 @@ fn restore_parent_mode_at_path(path: &Path) -> std::io::Result<std::fs::Metadata
     // symlink if the final path component changes between inspection and chmod.
     chmodat(CWD, path, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)?;
     Ok(directory)
+}
+
+#[cfg(unix)]
+fn verify_restored_directory(
+    is_directory: bool,
+    (opened_device, opened_inode): (u64, u64),
+    (current_device, current_inode): (u64, u64),
+) -> std::io::Result<()> {
+    if !is_directory || opened_device != current_device || opened_inode != current_inode {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "session directory changed while restoring permissions",
+        ));
+    }
+    Ok(())
 }
 
 fn private_dir(path: &Path, create: bool) -> Result<bool, SessionStoreError> {
@@ -618,7 +638,9 @@ mod persistence_tests {
         let err = super::restore_parent_mode_at_path(&file).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        super::restore_parent_mode_at_path(dir.path()).unwrap();
+        // Exercise the chmod operation that this OS actually uses. Linux uses a
+        // procfs descriptor because rustix rejects chmodat(SYMLINK_NOFOLLOW) there.
+        super::restore_unreadable_parent_mode(dir.path()).unwrap();
         assert_eq!(
             dir.path().metadata().unwrap().permissions().mode() & 0o777,
             0o700
@@ -714,6 +736,19 @@ mod persistence_tests {
     }
 
     #[test]
+    fn keyed_clear_succeeds_if_another_writer_removed_the_checked_file() {
+        use super::SessionStore;
+        let dir = super::tests::private_temp_dir();
+        let path = dir.path().join("session.json");
+        let store = super::FileStore::new(&path);
+        store.save(&synthetic_session("key-a", "token-a")).unwrap();
+        store
+            .clear_locked("key-a", || std::fs::remove_file(&path).unwrap())
+            .unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn keyed_clear_reports_remove_failure() {
         use super::SessionStore;
         let dir = tempfile::tempdir().unwrap();
@@ -760,7 +795,7 @@ mod tests {
         }
     }
 
-    fn private_temp_dir() -> tempfile::TempDir {
+    pub(super) fn private_temp_dir() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]
         {
@@ -787,6 +822,91 @@ mod tests {
             },
             application_key_expiration_timestamp: None,
         }
+    }
+
+    #[test]
+    fn missing_private_directory_is_only_created_on_request() {
+        let root = private_temp_dir();
+        let parent = root.path().join("missing");
+        assert!(!super::private_dir(&parent, false).unwrap());
+        assert!(!parent.exists());
+        assert!(super::private_dir(&parent, true).unwrap());
+        assert!(parent.is_dir());
+        assert!(super::private_dir(&parent, false).unwrap());
+    }
+
+    #[test]
+    fn session_read_detects_growth_past_the_checked_length() {
+        // Simulate a regular file growing between metadata() and the read.
+        let mut bytes = std::io::Cursor::new(vec![b'a'; (super::MAX_BYTES + 2) as usize]);
+        assert!(matches!(
+            super::read_document_bytes(&mut bytes),
+            Err(super::SessionStoreError::Invalid(reason)) if reason == "oversized document"
+        ));
+        assert_eq!(bytes.position(), super::MAX_BYTES + 1);
+    }
+
+    #[test]
+    fn saving_to_a_directory_reports_invalid_input() {
+        let dir = private_temp_dir();
+        let target = dir.path().join("session");
+        std::fs::create_dir(&target).unwrap();
+        let error = FileStore::new(&target).save(&session()).unwrap_err();
+        assert!(matches!(error, super::SessionStoreError::Io(e)
+            if e.kind() == std::io::ErrorKind::InvalidInput));
+        assert!(target.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_session_path_returns_before_creating_a_temporary_file() {
+        let dir = private_temp_dir();
+        let parent = std::fs::File::open(dir.path()).unwrap();
+        parent
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(86400))
+            .unwrap();
+        let before = parent.metadata().unwrap().modified().unwrap();
+        let store = FileStore::new(dir.path().join("invalid\0name"));
+        assert_eq!(
+            io_kind(store.save(&session()).unwrap_err()),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            parent.metadata().unwrap().modified().unwrap(),
+            before,
+            "validating an invalid path created a temporary file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restored_directory_must_still_have_its_original_device_and_inode() {
+        let identity = (1, 2);
+        assert!(super::verify_restored_directory(true, identity, identity).is_ok());
+        for (is_dir, current) in [(true, (1, 3)), (true, (4, 2)), (false, identity)] {
+            let error = super::verify_restored_directory(is_dir, identity, current).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_metadata_errors_propagate_to_the_caller() {
+        use std::os::unix::fs::symlink;
+        let dir = private_temp_dir();
+        let path = dir.path().join("loop");
+        symlink("loop", &path).unwrap();
+        let expected = std::fs::metadata(&path).unwrap_err().kind();
+        assert_eq!(
+            super::create_private_parent_if_missing(&path)
+                .unwrap_err()
+                .kind(),
+            expected
+        );
+        assert_eq!(
+            io_kind(super::private_dir(&path, false).unwrap_err()),
+            expected
+        );
     }
 
     #[test]
