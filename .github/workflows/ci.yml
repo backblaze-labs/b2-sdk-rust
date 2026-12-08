@@ -58,7 +58,12 @@ jobs:
       - name: Run instrumented tests
         run: cargo llvm-cov --all-features --lib --no-report
       - name: Generate per-file report
+        if: ${{ always() }}
         run: |
+          if ! compgen -G 'target/llvm-cov-target/*.profraw' > /dev/null; then
+            echo 'No coverage profiles were produced.'
+            exit 0
+          fi
           # A permissions test changes its subprocess umask, which can make its profile unreadable.
           find target/llvm-cov-target -name '*.profraw' -exec chmod u+r {} +
           mkdir -p coverage
