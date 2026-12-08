@@ -3332,6 +3332,10 @@ async fn multipart_finish_reconciles_matching_service_verified_digest() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::files::upload::UploadVerification::Verified
+    );
     assert_eq!(result.file_name, "finished");
     assert_eq!(result.content_length, 5_000_001);
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
@@ -3355,9 +3359,130 @@ async fn multipart_finish_fresh_reconciles_with_start_digest_and_length() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::files::upload::UploadVerification::Unavailable
+    );
     assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
     assert_eq!(result.content_length, 5_000_001);
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_fresh_competing_writer_verification_unavailable() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("finish-reconcile-competing-fresh");
+    let client = lost_finish_client(&sim, FirstFinish::CompetingWriter).await;
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::files::upload::UploadVerification::Unavailable
+    );
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_unknown_length_competing() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("unknown-competing");
+    let client = lost_finish_client(&sim, FirstFinish::CompetingWriter).await;
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(Bytes::from(vec![1; 5_000_000])),
+        Ok(Bytes::from_static(&[1])),
+    ]));
+    let digest =
+        b2_sdk::types::Sha1Digest::from_hex("226499fa5550aa7c8bdc9bf23d3019cf42d80ed6").unwrap();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            stream,
+            UploadOptions::default().whole_file_sha1(digest),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::files::upload::UploadVerification::Unavailable
+    );
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_unknown_length_lost_response() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("unknown-lost_response");
+    let client = lost_finish_client(&sim, FirstFinish::LoseResponse).await;
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(Bytes::from(vec![1; 5_000_000])),
+        Ok(Bytes::from_static(&[1])),
+    ]));
+    let digest =
+        b2_sdk::types::Sha1Digest::from_hex("226499fa5550aa7c8bdc9bf23d3019cf42d80ed6").unwrap();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            stream,
+            UploadOptions::default().whole_file_sha1(digest),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::files::upload::UploadVerification::Unavailable
+    );
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_unknown_length_service_digest() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("unknown-service_digest");
+    let client = lost_finish_client(&sim, FirstFinish::VerifiedContentSha1).await;
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(Bytes::from(vec![1; 5_000_000])),
+        Ok(Bytes::from_static(&[1])),
+    ]));
+    let digest =
+        b2_sdk::types::Sha1Digest::from_hex("226499fa5550aa7c8bdc9bf23d3019cf42d80ed6").unwrap();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            stream,
+            UploadOptions::default().whole_file_sha1(digest),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::files::upload::UploadVerification::Verified
+    );
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
