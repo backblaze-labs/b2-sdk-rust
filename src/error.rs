@@ -16,8 +16,10 @@ use bytes::Bytes;
 use http::Response;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::error::Error as StdError;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -244,7 +246,7 @@ impl Error {
     pub(crate) fn from_api_response(response: &Response<Bytes>) -> Self {
         let status = response.status().as_u16();
         let body = serde_json::from_slice::<Value>(response.body()).ok();
-        let mut credentials = Vec::new();
+        let mut credentials = HashSet::new();
         if let Some(body) = &body {
             collect_credentials(body, false, &mut credentials);
         }
@@ -261,6 +263,10 @@ impl Error {
                 }
             }
         }
+        let credentials: Vec<_> = credentials
+            .into_iter()
+            .map(|value: Credential| value.0)
+            .collect();
         let sanitize = |text: &str| sanitize_response_text(text, &credentials);
         let parsed = body
             .as_ref()
@@ -662,15 +668,35 @@ impl Error {
     }
 }
 
-fn add_credential(secret: &str, credentials: &mut Vec<Zeroizing<String>>) {
-    let secret = secret.trim();
-    if !secret.is_empty() {
-        credentials.push(Zeroizing::new(secret.replace(['\r', '\n'], "")));
-        credentials.push(Zeroizing::new(crate::codec::encode_info(secret)));
+struct Credential(Zeroizing<String>);
+
+impl PartialEq for Credential {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+impl Eq for Credential {}
+impl Hash for Credential {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_str().hash(state);
     }
 }
 
-fn collect_credentials(value: &Value, sensitive: bool, credentials: &mut Vec<Zeroizing<String>>) {
+fn add_credential(secret: &str, credentials: &mut HashSet<Credential>) {
+    let secret = secret.trim();
+    if !secret.is_empty() {
+        for value in [
+            secret.replace(['\r', '\n'], ""),
+            crate::codec::encode_info(secret),
+        ] {
+            if !value.is_empty() {
+                credentials.insert(Credential(Zeroizing::new(value)));
+            }
+        }
+    }
+}
+
+fn collect_credentials(value: &Value, sensitive: bool, credentials: &mut HashSet<Credential>) {
     match value {
         Value::Object(fields) => {
             for (name, value) in fields {
@@ -823,6 +849,28 @@ fn credential_value(value: &str, field: CredentialField) -> std::ops::Range<usiz
     0..end
 }
 
+struct RedactionBits {
+    words: Vec<u64>,
+}
+
+impl RedactionBits {
+    fn new(len: usize) -> Self {
+        Self {
+            words: vec![0; len.div_ceil(64)],
+        }
+    }
+
+    fn get(&self, index: usize) -> bool {
+        self.words[index / 64] & (1_u64 << (index % 64)) != 0
+    }
+
+    fn set_range(&mut self, range: std::ops::Range<usize>) {
+        for index in range {
+            self.words[index / 64] |= 1_u64 << (index % 64);
+        }
+    }
+}
+
 fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> String {
     let text = Zeroizing::new(text.replace(['\r', '\n'], ""));
     let mut ranges = Vec::new();
@@ -846,25 +894,52 @@ fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> Str
         end = offset + range.end;
         ranges.push(offset + range.start..end);
     }
-    for secret in credentials.iter().filter(|secret| !secret.is_empty()) {
-        ranges.extend(
-            text.match_indices(secret.as_str())
-                .map(|(start, matched)| start..start + matched.len()),
-        );
-    }
-
-    // Merge overlapping matches before copying any text, including credentials echoed elsewhere.
-    ranges.sort_unstable_by_key(|range| range.start);
-    let mut output = String::new();
-    let mut end = 0;
-    for range in ranges {
-        if range.start >= end {
-            output.push_str(&text[end..range.start]);
-            output.push_str("[REDACTED]");
+    // Mark covered bytes and interior boundaries. Adjacent matches stay separate,
+    // while an overlapping match marks their shared boundary as interior.
+    let mut covered = RedactionBits::new(text.len());
+    let mut interior = RedactionBits::new(text.len());
+    let mut empty = RedactionBits::new(text.len() + 1);
+    for range in ranges.into_iter().chain(
+        credentials
+            .iter()
+            .filter(|secret| !secret.is_empty())
+            .flat_map(|secret| {
+                text.match_indices(secret.as_str())
+                    .map(|(start, matched)| start..start + matched.len())
+            }),
+    ) {
+        if range.start < range.end {
+            covered.set_range(range.clone());
+            interior.set_range(range.start + 1..range.end);
+        } else {
+            empty.set_range(range.start..range.start + 1);
         }
-        end = end.max(range.end);
     }
-    output.push_str(&text[end..]);
+    let mut output = String::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < text.len() {
+        if empty.get(index) && !interior.get(index) {
+            output.push_str(&text[start..index]);
+            output.push_str("[REDACTED]");
+            start = index;
+        }
+        if covered.get(index) {
+            output.push_str(&text[start..index]);
+            output.push_str("[REDACTED]");
+            index += 1;
+            while index < text.len() && covered.get(index) && interior.get(index) {
+                index += 1;
+            }
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    output.push_str(&text[start..]);
+    if empty.get(text.len()) {
+        output.push_str("[REDACTED]");
+    }
     output
 }
 
