@@ -24,6 +24,8 @@ struct Mock {
     fail_first: Mutex<bool>,
     empty_200: Mutex<bool>,
     contradictory_416: Mutex<bool>,
+    middle_416: Mutex<bool>,
+    missing_total_416: Mutex<bool>,
 }
 impl HttpTransport for Mock {
     fn execute(&self, _: Request<Bytes>) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
@@ -88,7 +90,13 @@ impl HttpTransport for Mock {
             builder = builder.header("x-bz-info-large_file_sha1", value);
         }
         let is_empty = *self.empty.lock().unwrap();
-        let bytes = if *self.contradictory_416.lock().unwrap() {
+        let bytes = if *self.middle_416.lock().unwrap() && range.as_deref() == Some("bytes=2-3") {
+            builder = builder.status(416).header("content-range", "bytes */5");
+            Bytes::new()
+        } else if *self.missing_total_416.lock().unwrap() {
+            builder = builder.status(416);
+            Bytes::new()
+        } else if *self.contradictory_416.lock().unwrap() {
             builder = builder.status(416).header("content-range", "bytes */5");
             Bytes::new()
         } else if is_empty {
@@ -1006,4 +1014,47 @@ async fn simulator_parallel_download_verifies_at_advertised_length() {
     }
     assert_eq!(bytes, b"abc");
     assert_eq!(stream.verification(), Verification::Verified);
+}
+
+#[tokio::test]
+async fn middle_range_416_must_not_return_short_success() {
+    let (client, mock) = setup().await;
+    *mock.middle_416.lock().unwrap() = true;
+    *mock.checksum.lock().unwrap() = Some("none");
+    let mut reader = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Name {
+                bucket: BucketName::new("bucket").unwrap(),
+                name: "name".into(),
+            },
+            ParallelDownloadOptions::default().chunk_size(2),
+        )
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reader.next().await {
+        match chunk {
+            Ok(chunk) => bytes.extend_from_slice(&chunk),
+            Err(_) => return,
+        }
+    }
+    panic!("download ended successfully with short bytes: {bytes:?}");
+}
+
+#[tokio::test]
+async fn initial_416_without_total_must_fail() {
+    let (client, mock) = setup().await;
+    *mock.missing_total_416.lock().unwrap() = true;
+    let result = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Name {
+                bucket: BucketName::new("bucket").unwrap(),
+                name: "name".into(),
+            },
+            ParallelDownloadOptions::default(),
+        )
+        .await;
+    assert!(result.is_err(), "416 without a total must fail");
 }
