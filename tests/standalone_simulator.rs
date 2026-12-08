@@ -420,11 +420,13 @@ async fn customer_encryption_and_legal_hold() {
                     )
                     .await
                     .unwrap();
+                let expected =
+                    b2_sdk::types::Encryption::SseC(b2_sdk::types::EncryptionAlgorithm::Aes256);
+                assert_eq!(file.server_side_encryption.as_deref(), Some(&expected));
+                let stored = files.info_by_id(&file.file_id).await.unwrap();
                 assert_eq!(
-                    file.server_side_encryption.as_deref(),
-                    Some(&b2_sdk::types::Encryption::SseC(
-                        b2_sdk::types::EncryptionAlgorithm::Aes256
-                    ))
+                    stored.version.server_side_encryption.as_deref(),
+                    Some(&expected)
                 );
                 let keyless = files
                     .download_by_id(&file.file_id, DownloadOptions::default())
@@ -434,6 +436,7 @@ async fn customer_encryption_and_legal_hold() {
                     Err(error) => error,
                 };
                 assert_eq!(error.status(), Some(400), "{error}");
+                assert_eq!(error.b2_code(), Some("bad_request"), "{error}");
                 let reader = files
                     .download_by_id(
                         &file.file_id,

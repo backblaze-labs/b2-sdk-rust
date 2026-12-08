@@ -8,13 +8,22 @@ if [ "$#" -eq 1 ]; then
     # shellcheck disable=SC1091
     source "$1/bin/lib/simulator.sh"
     log=$(mktemp)
-    trap 'sim_stop; rm -f "$log"' EXIT
-    if ! sim_start "$log"; then
+    # A killed child can return nonzero from wait. Still remove the log and
+    # let the runner report the original test or startup failure.
+    trap 'sim_stop || true; rm -f "$log"' EXIT
+    "$SIM_ROOT/bin/simulator/serve.mjs" --host 127.0.0.1 >"$log" 2>&1 </dev/null &
+    SIM_PID=$!
+    if ! sim_wait "$log"; then
         cat "$log" >&2
         exit 1
     fi
 elif [ "$#" -ne 0 ] || [ -z "${B2SIM_URL:-}" ]; then
     echo 'Usage: bash scripts/test-standalone-simulator.sh <simulator-checkout> or set B2SIM_URL' >&2
+    exit 2
+fi
+
+if ! [[ "$B2SIM_URL" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?/?$ ]]; then
+    echo 'B2SIM_URL must be a loopback HTTP origin (127.0.0.1 or localhost).' >&2
     exit 2
 fi
 

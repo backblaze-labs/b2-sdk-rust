@@ -63,7 +63,8 @@ bash scripts/test-standalone-simulator.sh ../b2-simulator
 B2SIM_URL=http://127.0.0.1:18080 bash scripts/test-standalone-simulator.sh
 ```
 
-The suite uses the simulator's fixed test credential and accepts the configured simulator origin.
+The suite uses the simulator's fixed test credential. The runner binds a new simulator to
+`127.0.0.1` and accepts a loopback HTTP origin (`127.0.0.1` or `localhost`) when reusing one.
 The direct Cargo tests are ignored in the default suite and explicitly selected by this runner.
 Missing configuration, failed authorization, and unexpected API errors fail the standalone run.
 
