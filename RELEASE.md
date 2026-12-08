@@ -135,14 +135,17 @@ holding, and the code owner approving the release PR confirms the fix is in it.
    for the release PR's merge commit, then tag that exact commit:
 
    ```bash
-   git switch main && git pull --ff-only
-   sha=$(gh pr view <release-pr-number> --json mergeCommit --jq .mergeCommit.oid)
-   git log -1 --oneline "$sha"   # must be the reviewed release commit
-   git fetch origin main --tags
-   scripts/require-mutation-run.sh "$sha"
-   git tag -a vX.Y.Z -m "vX.Y.Z" "$sha"
-   make release-tag-check TAG=vX.Y.Z
-   git push origin refs/tags/vX.Y.Z
+   (
+     set -euo pipefail
+     git switch main && git pull --ff-only
+     sha=$(gh pr view <release-pr-number> --json mergeCommit --jq .mergeCommit.oid)
+     git log -1 --oneline "$sha"   # must be the reviewed release commit
+     git fetch origin main --tags
+     scripts/require-mutation-run.sh "$sha"
+     git tag -a vX.Y.Z -m "vX.Y.Z" "$sha"
+     make release-tag-check TAG=vX.Y.Z
+     git push origin refs/tags/vX.Y.Z
+   )
    ```
 
    `make release-tag-check` must run from the trusted `main` checkout with current `origin/main`.
