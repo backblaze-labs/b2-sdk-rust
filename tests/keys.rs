@@ -584,3 +584,55 @@ async fn key_listing_error_is_yielded_once_and_never_restarts() {
     assert!(stream.next().await.is_none());
     assert_eq!(*mock.0.lock().unwrap(), 1);
 }
+
+#[tokio::test]
+async fn key_listing_rejects_cycle_through_empty_pages() {
+    use futures_util::StreamExt;
+    use std::collections::VecDeque;
+    #[derive(Debug)]
+    struct Pages {
+        pages: Mutex<VecDeque<&'static str>>,
+    }
+    impl HttpTransport for Pages {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let response = if request.uri().path().ends_with("b2_authorize_account") {
+                include_str!("fixtures/v4/authorize_account_master.json")
+            } else {
+                self.pages
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected listing request")
+            };
+            Box::pin(async move { Ok(Response::new(Bytes::copy_from_slice(response.as_bytes()))) })
+        }
+    }
+    let mock = Arc::new(Pages {
+        pages: Mutex::new(VecDeque::from([
+            r#"{"keys":[],"nextApplicationKeyId":"A"}"#,
+            r#"{"keys":[],"nextApplicationKeyId":"B"}"#,
+            r#"{"keys":[],"nextApplicationKeyId":"C"}"#,
+            r#"{"keys":[],"nextApplicationKeyId":"A"}"#,
+        ])),
+    });
+    let client = Client::new(
+        "key-id",
+        "secret",
+        ClientOptions::new().transport(mock.clone()),
+    )
+    .await
+    .unwrap();
+    let stream = client.keys().list(None).unwrap();
+    futures_util::pin_mut!(stream);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .unwrap();
+    let error = result.unwrap().unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(format!("{error}").contains("did not advance"));
+    assert!(stream.next().await.is_none());
+    assert!(mock.pages.lock().unwrap().is_empty());
+}

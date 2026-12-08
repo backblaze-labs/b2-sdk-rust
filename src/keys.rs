@@ -225,6 +225,7 @@ impl KeysClient {
             client: self.client.clone(),
             size: size.min(10_000),
             cursor: None,
+            seen: Default::default(),
         };
         Ok(crate::listing::paginate(state, |mut state| async move {
             let mut body = serde_json::json!({"accountId": state.client.account_id(), "maxKeyCount": state.size});
@@ -245,12 +246,11 @@ impl KeysClient {
             let next_cursor = page
                 .next_application_key_id
                 .filter(|cursor| !cursor.is_empty());
-            if crate::listing::cursor_did_not_advance(
-                state.cursor.as_deref(),
-                next_cursor.as_deref(),
-            ) {
-                return Err(Error::serialization("key listing cursor did not advance"));
-            }
+            crate::listing::check_cursor(
+                &mut state.seen,
+                next_cursor.clone(),
+                "key listing cursor did not advance",
+            )?;
             state.cursor = next_cursor;
             let done = state.cursor.is_none();
             Ok((state, page.keys.into(), done))
@@ -310,6 +310,7 @@ struct ListState {
     client: Client,
     size: u32,
     cursor: Option<String>,
+    seen: std::collections::HashSet<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

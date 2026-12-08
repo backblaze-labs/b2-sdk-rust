@@ -1,11 +1,19 @@
 //! Shared lazy page buffering; endpoint adapters own cursor and request semantics.
 use crate::error::Error;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
+use std::hash::Hash;
 
-/// A returned continuation cursor must differ from the cursor used for this page.
-pub(crate) fn cursor_did_not_advance(requested: Option<&str>, next: Option<&str>) -> bool {
-    next.is_some() && requested == next
+/// Reject any continuation already seen, retaining one cursor per page.
+pub(crate) fn check_cursor<C: Eq + Hash>(
+    seen: &mut HashSet<C>,
+    next: Option<C>,
+    message: &'static str,
+) -> Result<(), Error> {
+    if next.is_some_and(|cursor| !seen.insert(cursor)) {
+        return Err(Error::serialization(message));
+    }
+    Ok(())
 }
 
 pub(crate) fn paginate<S, T, F, Fut>(
@@ -47,8 +55,11 @@ mod tests {
     #[tokio::test]
     async fn response_bounds_listing_yields_more_than_ten_thousand_pages() {
         const PAGES: usize = 10_001;
-        let stream = paginate(1, |page| {
-            std::future::ready(Ok((page + 1, VecDeque::from([page]), page == PAGES)))
+        let stream = paginate((1, HashSet::new()), |(page, mut seen)| {
+            let next = (page < PAGES).then(|| page.to_string());
+            let result = check_cursor(&mut seen, next, "cursor did not advance")
+                .map(|()| ((page + 1, seen), VecDeque::from([page]), page == PAGES));
+            std::future::ready(result)
         });
         pin_mut!(stream);
         for page in 1..=PAGES {

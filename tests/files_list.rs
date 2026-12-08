@@ -513,3 +513,32 @@ async fn cycle_through_empty_file_pages_returns_error() {
     assert!(stream.next().await.is_none());
     assert_eq!(mock.calls.lock().unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn version_listing_distinguishes_same_name_with_different_ids() {
+    let (client, mock, bucket) = scripted(vec![
+        (
+            200,
+            page(vec![row("one", "1", "upload")], Some("same"), Some("id1")),
+        ),
+        (
+            200,
+            page(vec![row("two", "2", "upload")], Some("same"), Some("id2")),
+        ),
+        (
+            200,
+            page(vec![row("three", "3", "upload")], Some("same"), Some("id1")),
+        ),
+    ])
+    .await;
+    let stream = client
+        .files()
+        .list_versions(&bucket, ListOptions::default())
+        .unwrap();
+    futures_util::pin_mut!(stream);
+    assert!(stream.next().await.unwrap().is_ok());
+    assert!(stream.next().await.unwrap().is_ok());
+    let error = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(mock.calls.lock().unwrap().len(), 3);
+}
