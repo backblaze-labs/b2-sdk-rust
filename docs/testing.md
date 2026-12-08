@@ -140,6 +140,7 @@ Use `cargo mutants --no-config --list` to inspect the original inventory.
 | URL percent-decoder `decode` | Join the high and low nibbles with XOR instead of OR | Each valid hex digit contributes four disjoint bits, as in the SHA-1 parser. |
 | Basic-auth `base64_encode`, first join | OR to XOR when joining the first two octets | Shifts place the bytes in bits 16–23 and 8–15. |
 | Basic-auth `base64_encode`, second join | OR to XOR when adding the last octet | Bits 0–7 of the combined high bytes are zero. |
+| Sync checksum comparison | Remove the explicit unverified-digest arm | The wildcard also returns `Ok(false)` for this variant. |
 | Session file open | OR to XOR when combining no-follow and nonblocking | The two flags have disjoint bits. |
 | Session directory open | OR to XOR when combining no-follow and directory-only | The two flags have disjoint bits. |
 | Linux session directory handle, first join | OR to XOR when adding directory-only to path-only | The flags have disjoint bits. |

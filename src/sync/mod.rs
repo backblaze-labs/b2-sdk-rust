@@ -1496,6 +1496,109 @@ mod tests {
     }
 
     #[test]
+    fn sync_error_preserves_the_cause_and_unverified_uploads() {
+        use std::error::Error as _;
+        let result = SyncResult {
+            uploaded: vec!["z".into(), "a".into(), "b".into()],
+            unverified: vec!["z".into(), "a".into()],
+            ..Default::default()
+        };
+        let error = SyncError::new(crate::Error::invalid_config("invalid prefix"), result);
+        assert_eq!(
+            error.source().unwrap().to_string(),
+            error.error().to_string()
+        );
+        let partial = error.into_result();
+        assert_eq!(partial.unverified(), ["a", "z"]);
+        assert_eq!(partial.uploaded(), ["a", "b", "z"]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn hashing_reads_regular_data_in_blocks() {
+        struct Counter {
+            data: std::io::Cursor<Vec<u8>>,
+            reads: usize,
+        }
+        impl std::io::Read for Counter {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                self.reads += 1;
+                self.data.read(output)
+            }
+        }
+        let mut input = Counter {
+            data: std::io::Cursor::new(vec![0; 100_000]),
+            reads: 0,
+        };
+        hash_reader(&mut input, 100_000, &SyncCancellation::new()).unwrap();
+        // The in-memory reader always fills the request. Two blocks plus EOF suffice.
+        assert!(input.reads <= 3, "{} reads for 100 KB", input.reads);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn replay_checks_the_digest_and_refuses_growth_before_yielding_extra_bytes() {
+        use crate::files::upload::UploadBody;
+        use futures_util::StreamExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("file");
+        std::fs::write(&path, b"abc").unwrap();
+        let root = std::sync::Arc::new(
+            cap_std::fs::Dir::open_ambient_dir(temp.path(), cap_std::ambient_authority()).unwrap(),
+        );
+        let relative = std::path::PathBuf::from("file");
+        let snapshot = snapshot_file(&safe_open_anchored(&root, &relative).unwrap()).unwrap();
+        let digest = crate::types::Sha1Digest([0; 20]);
+        let body = SyncBody {
+            root,
+            relative,
+            snapshot,
+            digest,
+        };
+        assert!(body.replayable());
+        assert_eq!(body.checksum(), Some(digest));
+        let mut first = body.open().await.unwrap();
+        assert_eq!(first.next().await.unwrap().unwrap().as_ref(), b"abc");
+        assert_eq!(
+            first.next().await.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        let mut replay = body.open().await.unwrap();
+        std::fs::write(&path, b"longer").unwrap();
+        assert_eq!(
+            replay.next().await.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_reports_root_errors_and_keeps_unreadable_children_as_failures() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let file = tempfile::tempfile().unwrap();
+        let bad_root = cap_std::fs::Dir::from_std_file(file);
+        assert!(walk_files(&bad_root, &SyncCancellation::new()).is_err());
+
+        let child = root.path().join("unreadable");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Privileged users can still read mode-000 directories.
+        if std::fs::read_dir(&child).is_err() {
+            let dir = cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())
+                .unwrap();
+            let entries = walk_files(&dir, &SyncCancellation::new()).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].relative, std::path::Path::new("unreadable"));
+            assert_eq!(
+                entries[0].snapshot.as_ref().err().unwrap().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
+        std::fs::set_permissions(child, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
     fn compare_modes_table_test() {
         use crate::types::{ContentSha1, Sha1Digest, file::FileVersion};
         let mut remote: FileVersion =
@@ -1515,6 +1618,11 @@ mod tests {
         assert!(!remote_matches(Comparator::ModTime, 3, millis, None, &remote).unwrap());
         assert!(remote_matches(Comparator::Sha1, 3, millis, Some(sha), &remote).unwrap());
         remote.content_sha1 = ContentSha1::None;
+        remote
+            .file_info
+            .insert("large_file_sha1".into(), "none".into());
+        assert!(!remote_matches(Comparator::Sha1, 3, millis, Some(sha), &remote).unwrap());
+        remote.file_info.remove("large_file_sha1");
         assert!(!remote_matches(Comparator::Sha1, 3, millis, Some(sha), &remote).unwrap());
         remote
             .file_info

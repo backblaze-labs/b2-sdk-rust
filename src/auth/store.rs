@@ -362,21 +362,25 @@ fn create_private_parent(parent: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    match builder.create(parent) {
+    create_with_parent_retry(parent, || builder.create(parent))
+}
+
+fn create_with_parent_retry(
+    parent: &Path,
+    mut mkdir: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut result = mkdir();
+    if matches!(&result, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        let ancestor = parent
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        create_private_parent_if_missing(ancestor)?;
+        result = mkdir();
+    }
+    match result {
         Ok(()) => restore_parent_mode(parent),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let ancestor = parent
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            create_private_parent_if_missing(ancestor)?;
-            match builder.create(parent) {
-                Ok(()) => restore_parent_mode(parent),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-                Err(error) => Err(error),
-            }
-        }
         Err(error) => Err(error),
     }
 }
@@ -822,6 +826,37 @@ mod tests {
             },
             application_key_expiration_timestamp: None,
         }
+    }
+
+    #[test]
+    fn directory_creation_retries_only_a_missing_parent() {
+        use std::io::ErrorKind::{AlreadyExists, NotFound, PermissionDenied};
+        let root = private_temp_dir();
+        for (first, second, expected) in [
+            (PermissionDenied, None, Some(PermissionDenied)),
+            (NotFound, Some(AlreadyExists), None),
+            (NotFound, Some(PermissionDenied), Some(PermissionDenied)),
+        ] {
+            let parent = root.path().join("nested").join("private");
+            let mut errors = [Some(first), second].into_iter().flatten();
+            let result = super::create_with_parent_retry(&parent, || {
+                Err(errors.next().expect("unexpected mkdir retry").into())
+            });
+            assert_eq!(result.err().map(|error| error.kind()), expected);
+            assert!(errors.next().is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restoring_a_regular_file_reports_the_directory_open_error() {
+        let root = private_temp_dir();
+        let file = root.path().join("regular");
+        std::fs::write(&file, []).unwrap();
+        assert_eq!(
+            super::restore_parent_mode(&file).unwrap_err().kind(),
+            std::io::ErrorKind::NotADirectory
+        );
     }
 
     #[test]
