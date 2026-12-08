@@ -93,7 +93,7 @@ impl HttpTransport for Mock {
         let bytes = if *self.middle_416.lock().unwrap() && range.as_deref() == Some("bytes=2-3") {
             builder = builder.status(416).header("content-range", "bytes */5");
             Bytes::new()
-        } else if *self.missing_total_416.lock().unwrap() {
+        } else if *self.missing_total_416.lock().unwrap() && method != Method::HEAD {
             builder = builder.status(416);
             Bytes::new()
         } else if *self.contradictory_416.lock().unwrap() {
@@ -1036,7 +1036,14 @@ async fn middle_range_416_must_not_return_short_success() {
     while let Some(chunk) = reader.next().await {
         match chunk {
             Ok(chunk) => bytes.extend_from_slice(&chunk),
-            Err(_) => return,
+            Err(error) => {
+                assert_eq!(
+                    error.kind(),
+                    b2_sdk::ErrorKind::StreamIo,
+                    "a short chunk must fail with a range StreamIo error, got: {error}"
+                );
+                return;
+            }
         }
     }
     panic!("download ended successfully with short bytes: {bytes:?}");
@@ -1056,5 +1063,13 @@ async fn initial_416_without_total_must_fail() {
             ParallelDownloadOptions::default(),
         )
         .await;
-    assert!(result.is_err(), "416 without a total must fail");
+    let error = match result {
+        Ok(_) => panic!("416 without a total must fail"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        error.kind(),
+        b2_sdk::ErrorKind::StreamIo,
+        "a no-total 416 must fail with a range StreamIo error, got: {error}"
+    );
 }

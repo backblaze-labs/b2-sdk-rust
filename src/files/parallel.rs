@@ -445,13 +445,28 @@ impl FilesClient {
                 }
                 let mut reader = self.download_content(&bucket, &name, opts).await?;
                 let mut metadata = reader.metadata().clone();
+                // A ranged GET reports the object size through Content-Range: a 206, or a
+                // 416 carrying `bytes */total`. A 416 without any total is only legitimate
+                // for an empty object, since an offset-0 range is unsatisfiable only at
+                // length 0. Confirm that with a HEAD rather than inferring emptiness from
+                // the bare 416: a non-empty or hostile response must never be delivered as
+                // an empty success. When the object is empty, attribute the result to what
+                // the HEAD actually resolved, so the returned metadata cannot describe a
+                // different (concurrently replaced) version than the one reported empty.
                 let total = match reader.object_total() {
                     Some(total) => total,
                     None => {
                         let head = self
                             .head_by_name(&bucket, &name, options.sse_customer_key.clone())
                             .await?;
-                        head.content_length
+                        if head.content_length != 0 {
+                            return Err(crate::files::download::range_error(
+                                0,
+                                "416 response without a total for a non-empty object",
+                            ));
+                        }
+                        metadata = head;
+                        0
                     }
                 };
                 if total > 0 && reader.metadata().content_length == 0 {
