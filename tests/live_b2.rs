@@ -317,6 +317,27 @@ mod simulator_checks {
     }
 
     #[tokio::test]
+    async fn sweep_reports_failed_deletion_and_names_remaining_bucket() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_delete_bucket",
+            1,
+            403,
+            "access_denied",
+            "scripted delete failure",
+        )]);
+        let name = "rust-sdk-ci-abcdefghijklmnop";
+        simulator.seed(name);
+        let client = simulate(&simulator).await;
+
+        let error = sweep_fixtures(&client)
+            .await
+            .expect_err("sweep must report a remaining fixture");
+        assert!(error.to_string().contains(name), "{error}");
+        assert_eq!(simulator.calls().get("b2_delete_bucket"), Some(&1));
+        assert_eq!(simulator.buckets(), [name]);
+    }
+
+    #[tokio::test]
     async fn sweep_removes_stale_fixtures_only() {
         let simulator = Simulator::new();
         let bucket = simulator.seed("rust-sdk-ci-abcdefghijklmnop");
