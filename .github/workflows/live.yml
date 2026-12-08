@@ -17,6 +17,7 @@ defaults:
 
 jobs:
   test-live:
+    name: Live B2 tests
     if: ${{ github.repository == 'backblaze-labs/b2-sdk-rust' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -51,10 +52,7 @@ jobs:
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
-        run: |
-          timeout 5m "$LIVE_TEST_BIN" --ignored --exact live_fixture_sweep --nocapture |
-            tee "$RUNNER_TEMP/b2-live-sweep.log"
-          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/b2-live-sweep.log"
+        run: bash scripts/live-sweep.sh
       - name: Run live integration tests
         id: live
         env:
@@ -62,9 +60,9 @@ jobs:
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
         run: |
-          timeout 8m "$LIVE_TEST_BIN" --ignored --exact live_sse_c_rekey_roundtrip --nocapture |
+          timeout 8m "$LIVE_TEST_BIN" --ignored --skip live_fixture_sweep --nocapture |
             tee "$RUNNER_TEMP/b2-live-test.log"
-          if ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/b2-live-test.log"; then
+          if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/b2-live-test.log"; then
             echo '::error::The required live SSE-C test did not pass.'
             exit 1
           fi
@@ -75,10 +73,7 @@ jobs:
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
-        run: |
-          timeout 5m "$LIVE_TEST_BIN" --ignored --exact live_fixture_sweep --nocapture |
-            tee "$RUNNER_TEMP/b2-live-sweep.log"
-          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/b2-live-sweep.log"
+        run: bash scripts/live-sweep.sh
       - name: Report live test results
         if: ${{ always() }}
         env:
@@ -101,13 +96,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   report-failure:
+    name: Report live-test failures
     needs: test-live
     if: ${{ !cancelled() && github.repository == 'backblaze-labs/b2-sdk-rust' && github.ref == 'refs/heads/main' && (needs.test-live.result == 'success' || needs.test-live.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      issues: write
+      issues: write # Maintain the live-test failure issue.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

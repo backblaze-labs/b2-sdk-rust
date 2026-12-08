@@ -18,7 +18,8 @@ use tokio::time::timeout;
 
 type FixtureResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(90);
-const FIXTURE_PREFIX: &str = "b2-rust-ci-";
+// B2 reserves bucket names beginning with `b2-`. The SDK and simulator do not enforce it.
+const FIXTURE_PREFIX: &str = "rust-sdk-ci-";
 const FIXTURE_SUFFIX_LEN: usize = 16;
 const PAYLOAD: &[u8] = b"B2 Rust SDK live re-key fixture";
 
@@ -246,10 +247,15 @@ mod simulator_checks {
         .unwrap()
     }
 
+    #[test]
+    fn fixture_prefix_is_not_reserved() {
+        assert!(!FIXTURE_PREFIX.starts_with("b2-"));
+    }
+
     #[tokio::test]
     async fn fixture_cleans_up_after_rekey() {
         let simulator = Simulator::new();
-        run_fixture(&simulate(&simulator).await, "b2-rust-ci-success")
+        run_fixture(&simulate(&simulator).await, "rust-sdk-ci-success")
             .await
             .unwrap();
         assert_eq!(simulator.calls().get("b2_copy_file"), Some(&1));
@@ -266,7 +272,7 @@ mod simulator_checks {
             "access_denied",
             "simulated copy failure",
         )]);
-        let error = run_fixture(&simulate(&simulator).await, "b2-rust-ci-failure")
+        let error = run_fixture(&simulate(&simulator).await, "rust-sdk-ci-failure")
             .await
             .unwrap_err();
         assert!(error.to_string().contains("403"), "{error}");
@@ -277,15 +283,26 @@ mod simulator_checks {
     #[tokio::test]
     async fn sweep_removes_stale_fixtures_only() {
         let simulator = Simulator::new();
-        let name = "b2-rust-ci-abcdefghijklmnop";
+        let name = "rust-sdk-ci-abcdefghijklmnop";
         let bucket = simulator.seed(name);
-        simulator.seed("b2-rust-ci-unrelated");
+        let near_misses = [
+            "other-sdk-ci-abcdefghijklmnop",
+            "rust-sdk-ci-Abcdefghijklmnop",
+            "rust-sdk-ci-abcdefghijklmno-",
+            "rust-sdk-ci-abcdefghijklmnopq",
+            "rust-sdk-ci-unrelated",
+        ];
+        for name in near_misses {
+            simulator.seed(name);
+        }
         let client = simulate(&simulator).await;
         rekey_roundtrip(&client, &bucket).await.unwrap();
 
         sweep_fixtures(&client).await.unwrap();
 
         assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&2));
-        assert_eq!(simulator.buckets(), ["b2-rust-ci-unrelated"]);
+        let mut expected = near_misses.to_vec();
+        expected.sort_unstable();
+        assert_eq!(simulator.buckets(), expected);
     }
 }
