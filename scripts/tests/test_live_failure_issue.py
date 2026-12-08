@@ -1,5 +1,7 @@
 import json
 import os
+import re
+import textwrap
 from pathlib import Path
 import subprocess
 import tempfile
@@ -37,23 +39,81 @@ class LiveFailureIssueTest(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
                 self.assertTrue(calls[0].startswith(action), calls)
 
-    def test_post_sweep_recovers_once_and_is_bounded(self):
-        workflow = (ROOT / ".github/workflows/live.yml").read_text()
-        section = workflow.split("- name: Remove test buckets and verify cleanup", 1)[1].split("- name: Report live test results", 1)[0]
-        self.assertIn('bash scripts/live-sweep.sh', section)
+class LiveSweepTest(unittest.TestCase):
+    def setUp(self):
+        self.workflow = (ROOT / ".github/workflows/live.yml").read_text()
+
+    def sweep_command(self, run_line):
+        anchor = re.fullmatch(r"run: \*(\w+)", run_line)
+        self.assertIsNotNone(anchor, run_line)
+        script = re.search(
+            rf"^        run: &{anchor[1]} \|\n((?:^          .*\n)+)",
+            self.workflow,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(script, run_line)
+        return ["bash", "-eo", "pipefail", "-c", textwrap.dedent(script[1])]
+
+    def run_sweep(self, succeed_at, run_line):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake = root / "fake"
-            fake.write_text('#!/bin/bash\ncount=$(cat "$COUNT")\ncount=$((count+1))\necho "$count" > "$COUNT"\nif [[ "$count" -lt 2 ]]; then exit 1; fi\necho "test result: ok. 1 passed; 0 failed; 0 ignored;"\n')
+            fake.write_text("""#!/bin/bash
+read -r count < "$COUNT"
+count=$((count+1))
+echo "$count" > "$COUNT"
+if [[ "$count" -lt "$SUCCEED_AT" ]]; then exit 1; fi
+echo "test result: ok. 1 passed; 0 failed; 0 ignored;"
+""")
             fake.chmod(0o755)
             (root / "count").write_text("0")
+            (root / "deadlines").touch()
             timeout = root / "timeout"
-            timeout.write_text('#!/bin/bash\nshift\nexec "$@"\n')
+            timeout.write_text('#!/bin/bash\necho "$1" >> "$DEADLINES"\nshift\nexec "$@"\n')
             timeout.chmod(0o755)
-            env = os.environ | {"PATH": str(root) + ":" + os.environ["PATH"], "COUNT": str(root / "count"),
-                                "LIVE_TEST_BIN": str(fake), "RUNNER_TEMP": str(root)}
-            subprocess.run(["bash", str(ROOT / "scripts/live-sweep.sh")], env=env, check=True)
-            self.assertEqual((root / "count").read_text().strip(), "2")
+            env = os.environ | {
+                "PATH": str(root) + ":" + os.environ["PATH"],
+                "COUNT": str(root / "count"),
+                "DEADLINES": str(root / "deadlines"),
+                "SUCCEED_AT": str(succeed_at),
+                "LIVE_TEST_BIN": str(fake),
+                "RUNNER_TEMP": str(root),
+            }
+            result = subprocess.run(self.sweep_command(run_line), env=env, capture_output=True, timeout=30)
+            return (
+                result.returncode,
+                int((root / "count").read_text()),
+                (root / "deadlines").read_text().splitlines(),
+            )
+
+    def post_sweep(self):
+        section = self.workflow.split("id: post", 1)[1].split("- name:", 1)[0]
+        self.assertIn("if: ${{ always()", section)
+        return next(line.strip() for line in section.splitlines() if line.startswith("        run:"))
+
+    def test_post_sweep_recovers_once(self):
+        result, attempts, _ = self.run_sweep(2, self.post_sweep())
+        self.assertEqual((result, attempts), (0, 2))
+
+    def test_post_sweep_fails_after_three_attempts(self):
+        result, attempts, _ = self.run_sweep(4, self.post_sweep())
+        self.assertNotEqual(result, 0)
+        self.assertEqual(attempts, 3)
+
+    def test_job_timeout_leaves_time_for_post_sweep(self):
+        pre = self.workflow.split("id: pre", 1)[1].split("- name:", 1)[0]
+        post = self.post_sweep()
+        pre_run = next(line.strip() for line in pre.splitlines() if line.startswith("        run:"))
+        self.assertEqual(pre_run, f"run: &{post.removeprefix('run: *')} |")
+        _, _, deadlines = self.run_sweep(4, post)
+        sweep_minutes = sum(int(deadline.removesuffix("m")) for deadline in deadlines)
+        live_minutes = int(re.search(r'timeout (\d+)m "\$LIVE_TEST_BIN" --ignored --skip', self.workflow)[1])
+        job_minutes = int(re.search(r"^    timeout-minutes: (\d+)$", self.workflow, re.MULTILINE)[1])
+        build = self.workflow.split("id: build", 1)[1].split("- name:", 1)[0]
+        build_timeout = re.search(r"timeout-minutes: (\d+)", build)
+        self.assertIsNotNone(build_timeout)
+        build_minutes = int(build_timeout[1])
+        self.assertGreaterEqual(job_minutes, 2 * sweep_minutes + live_minutes + build_minutes + 5)
 
 
 if __name__ == "__main__":

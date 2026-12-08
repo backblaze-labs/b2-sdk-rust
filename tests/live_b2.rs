@@ -258,8 +258,10 @@ mod simulator_checks {
         run_fixture(&simulate(&simulator).await, "rust-sdk-ci-success")
             .await
             .unwrap();
-        assert_eq!(simulator.calls().get("b2_copy_file"), Some(&1));
-        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&2));
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_copy_file"), Some(&1));
+        assert_eq!(calls.get("b2_download_file_by_id"), Some(&1));
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&2));
         assert!(simulator.buckets().is_empty());
     }
 
@@ -275,18 +277,52 @@ mod simulator_checks {
         let error = run_fixture(&simulate(&simulator).await, "rust-sdk-ci-failure")
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("403"), "{error}");
-        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&1));
+        let error = error.downcast::<b2_sdk::Error>().expect("copy API error");
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
+        assert_eq!(error.status(), Some(403));
+        assert_eq!(error.b2_code(), Some("access_denied"));
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_copy_file"), Some(&1));
+        assert_eq!(calls.get("b2_download_file_by_id"), None);
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
         assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn preexisting_fixture_is_rejected_before_any_mutation() {
+        let simulator = Simulator::new();
+        let name = "rust-sdk-ci-abcdefgh12345678";
+        let bucket = simulator.seed(name);
+        let client = simulate(&simulator).await;
+
+        let error = run_fixture(&client, name).await.unwrap_err();
+
+        assert_eq!(error.to_string(), "fixture bucket already exists");
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_list_buckets"), Some(&1));
+        for name in [
+            "b2_create_bucket",
+            "b2_get_upload_url",
+            "b2_copy_file",
+            "b2_delete_file_version",
+            "b2_delete_bucket",
+        ] {
+            assert!(!calls.contains_key(name), "unexpected {name}");
+        }
+        assert_eq!(simulator.buckets(), [name]);
+        assert_eq!(
+            find_bucket(&client, name).await.unwrap().unwrap().bucket_id,
+            bucket
+        );
     }
 
     #[tokio::test]
     async fn sweep_removes_stale_fixtures_only() {
         let simulator = Simulator::new();
-        let name = "rust-sdk-ci-abcdefghijklmnop";
-        let bucket = simulator.seed(name);
+        let bucket = simulator.seed("rust-sdk-ci-abcdefghijklmnop");
+        simulator.seed("rust-sdk-ci-abcdefgh12345678");
         let near_misses = [
-            "other-sdk-ci-abcdefghijklmnop",
+            "test-sdk-ci-abcdefghijklmnop",
             "rust-sdk-ci-Abcdefghijklmnop",
             "rust-sdk-ci-abcdefghijklmno-",
             "rust-sdk-ci-abcdefghijklmnopq",
