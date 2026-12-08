@@ -665,8 +665,18 @@ impl Error {
 fn add_credential(secret: &str, credentials: &mut Vec<Zeroizing<String>>) {
     let secret = secret.trim();
     if !secret.is_empty() {
-        credentials.push(Zeroizing::new(secret.replace(['\r', '\n'], "")));
-        credentials.push(Zeroizing::new(crate::codec::encode_info(secret)));
+        for value in [
+            secret.replace(['\r', '\n'], ""),
+            crate::codec::encode_info(secret),
+        ] {
+            if !value.is_empty()
+                && !credentials
+                    .iter()
+                    .any(|existing| existing.as_str() == value)
+            {
+                credentials.push(Zeroizing::new(value));
+            }
+        }
     }
 }
 
@@ -846,25 +856,41 @@ fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> Str
         end = offset + range.end;
         ranges.push(offset + range.start..end);
     }
-    for secret in credentials.iter().filter(|secret| !secret.is_empty()) {
-        ranges.extend(
-            text.match_indices(secret.as_str())
-                .map(|(start, matched)| start..start + matched.len()),
-        );
-    }
-
-    // Merge overlapping matches before copying any text, including credentials echoed elsewhere.
-    ranges.sort_unstable_by_key(|range| range.start);
-    let mut output = String::new();
-    let mut end = 0;
-    for range in ranges {
-        if range.start >= end {
-            output.push_str(&text[end..range.start]);
-            output.push_str("[REDACTED]");
+    // Mark covered bytes and interior boundaries. Adjacent matches stay separate,
+    // while an overlapping match marks their shared boundary as interior.
+    let mut covered = vec![false; text.len()];
+    let mut interior = vec![false; text.len()];
+    for range in ranges.into_iter().chain(
+        credentials
+            .iter()
+            .filter(|secret| !secret.is_empty())
+            .flat_map(|secret| {
+                text.match_indices(secret.as_str())
+                    .map(|(start, matched)| start..start + matched.len())
+            }),
+    ) {
+        if range.start < range.end {
+            covered[range.clone()].fill(true);
+            interior[range.start + 1..range.end].fill(true);
         }
-        end = end.max(range.end);
     }
-    output.push_str(&text[end..]);
+    let mut output = String::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < text.len() {
+        if covered[index] {
+            output.push_str(&text[start..index]);
+            output.push_str("[REDACTED]");
+            index += 1;
+            while index < text.len() && covered[index] && interior[index] {
+                index += 1;
+            }
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    output.push_str(&text[start..]);
     output
 }
 
