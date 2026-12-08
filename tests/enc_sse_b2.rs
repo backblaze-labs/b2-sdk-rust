@@ -605,10 +605,15 @@ fn encryption_metadata_keeps_legacy_fields_during_migration() {
 
 #[test]
 fn encryption_migration_changelog_marks_breaking_bucket_changes() {
-    let entry = include_str!("../.changes/unreleased/Changed-20261201-encryption-migration.yaml");
-    assert!(entry.contains("**Breaking:**"));
-    assert!(entry.contains("BucketUpdate"));
-    assert!(entry.contains("deprecated"));
+    let changelog = include_str!("../CHANGELOG.md");
+    assert!(
+        changelog.lines().any(|line| {
+            ["**Breaking:**", "BucketUpdate", "deprecated"]
+                .iter()
+                .all(|m| line.contains(m))
+        }),
+        "missing migration notice"
+    );
 }
 
 #[cfg(all(feature = "unstable-data-plane", feature = "simulator"))]

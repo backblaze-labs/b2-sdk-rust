@@ -1,3 +1,0 @@
-kind: Added
-body: Add SSE-B2 encryption options for uploads, copies, and bucket defaults, with typed read-back metadata.
-time: 2026-12-01T10:00:00-06:00

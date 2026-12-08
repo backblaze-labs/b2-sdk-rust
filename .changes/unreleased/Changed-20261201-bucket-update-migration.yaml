@@ -1,3 +1,0 @@
-kind: Changed
-body: "**Breaking:** BucketUpdate has new fields with unstable-data-plane enabled; start from BucketUpdate::default() and assign the fields you need."
-time: 2026-12-01T15:00:00-06:00

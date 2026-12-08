@@ -1,3 +1,0 @@
-kind: Added
-body: Add per-transfer progress callbacks for uploads, downloads, and parallel downloads with retry-aware byte accounting.
-time: 2026-12-01T13:00:00-06:00

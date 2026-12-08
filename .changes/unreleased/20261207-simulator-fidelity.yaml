@@ -1,3 +1,0 @@
-kind: Fixed
-body: Align simulator responses for repeated hides, Object Lock refusals, and application key revocation with recorded live B2 behavior.
-time: 2026-12-07T00:00:00Z

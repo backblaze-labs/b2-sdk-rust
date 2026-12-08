@@ -1,3 +1,0 @@
-kind: Added
-body: Add lazy file-name and version listing with cursor pagination, prefix and delimiter filters, typed entries, and a shared page iterator.
-time: 2026-11-30T18:02:00-06:00

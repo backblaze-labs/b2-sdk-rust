@@ -1,3 +1,0 @@
-kind: Added
-body: Add sequential large-file composition from copied ranges and streamed upload parts, with bounded spooling and cleanup.
-time: 2026-12-01T00:00:00Z

@@ -1,3 +1,0 @@
-kind: Changed
-body: "**Breaking:** Custom SessionStore implementations must migrate load and save to Result and implement clear. Client construction via Client::new rejects unsafe Unix cache modes: use a dedicated 0700 parent and 0600 file. Construction I/O errors are returned; refresh failures are reported as warnings."
-time: 2026-12-01T00:40:00Z

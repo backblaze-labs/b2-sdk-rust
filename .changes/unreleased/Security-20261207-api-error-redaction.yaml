@@ -1,5 +1,0 @@
-kind: Security
-body: |-
-  Redact credential fields from API error messages and credentials in client endpoint diagnostics.
-  If you logged client options containing credentials with an earlier release, rotate the affected keys and purge those logs.
-time: 2026-12-07T00:00:00-06:00

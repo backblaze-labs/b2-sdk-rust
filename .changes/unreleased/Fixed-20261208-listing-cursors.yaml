@@ -1,3 +1,0 @@
-kind: Fixed
-body: Stop file and key listings that receive a repeating cursor sequence with an error instead of continuing.
-time: 2026-12-08T00:00:00-06:00

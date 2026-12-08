@@ -1,3 +1,0 @@
-kind: Added
-body: Add one-way local directory synchronization with bounded uploads, comparison modes, dry runs, partial results, and cooperative cancellation.
-time: 2026-12-01T00:00:00Z

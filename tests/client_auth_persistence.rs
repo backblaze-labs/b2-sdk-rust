@@ -632,11 +632,15 @@ fn public_file_session_store_alias_is_constructible() {
 }
 #[test]
 fn session_store_breaking_change_has_migration_notice() {
-    let text = include_str!("../.changes/unreleased/Changed-20261201-client-auth-persistence.yaml");
-    assert!(text.contains("**Breaking:**"));
-    for expected in ["load", "save", "clear", "I/O"] {
-        assert!(text.contains(expected), "missing {expected}");
-    }
+    let changelog = include_str!("../CHANGELOG.md");
+    assert!(
+        changelog.lines().any(|line| {
+            ["**Breaking:**", "load", "save", "clear", "I/O"]
+                .iter()
+                .all(|m| line.contains(m))
+        }),
+        "missing migration notice"
+    );
 }
 
 #[test]
@@ -703,18 +707,22 @@ async fn refresh_recovers_when_real_file_store_becomes_corrupt() {
 
 #[test]
 fn file_store_mode_migration_is_explicit() {
-    let entry =
-        include_str!("../.changes/unreleased/Changed-20261201-client-auth-persistence.yaml");
-    for required in [
-        "**Breaking:**",
-        "0700",
-        "0600",
-        "construction",
-        "refresh",
-        "warnings",
-    ] {
-        assert!(entry.contains(required), "changelog omits {required}");
-    }
+    let changelog = include_str!("../CHANGELOG.md");
+    assert!(
+        changelog.lines().any(|line| {
+            [
+                "**Breaking:**",
+                "0700",
+                "0600",
+                "construction",
+                "refresh",
+                "warnings",
+            ]
+            .iter()
+            .all(|m| line.contains(m))
+        }),
+        "missing migration notice"
+    );
     let docs = include_str!("../src/auth/store.rs");
     assert!(docs.contains("dedicated private directory"));
     assert!(docs.contains("does not change existing permissions"));

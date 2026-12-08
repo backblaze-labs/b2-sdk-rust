@@ -1,3 +1,0 @@
-kind: Added
-body: Declare Rust 1.88.0 as the minimum supported Rust version and check it in CI.
-time: 2026-12-07T12:00:00-06:00

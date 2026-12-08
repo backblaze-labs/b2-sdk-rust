@@ -4072,11 +4072,20 @@ async fn nonreplayable_upload_fetches_fresh_url_instead_of_stale_pool() {
 
 #[test]
 fn upload_token_breaking_change_documents_migration() {
-    let entry = include_str!("../.changes/unreleased/Changed-20261201-upload-token-redaction.yaml");
-    assert!(entry.contains("**Breaking:**"));
-    assert!(entry.contains("authorization_token.expose()"));
-    assert!(entry.contains("Serialize"));
-    assert!(entry.contains("next SemVer-breaking release"));
+    let changelog = include_str!("../CHANGELOG.md");
+    assert!(
+        changelog.lines().any(|line| {
+            [
+                "**Breaking:**",
+                "authorization_token.expose()",
+                "Serialize",
+                "next SemVer-breaking release",
+            ]
+            .iter()
+            .all(|m| line.contains(m))
+        }),
+        "missing migration notice"
+    );
 }
 
 #[cfg(feature = "simulator")]

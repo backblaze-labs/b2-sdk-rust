@@ -1,3 +1,0 @@
-kind: Added
-body: Configure multipart part size and single-upload threshold, with local validation before upload requests.
-time: 2026-12-01T16:00:00Z

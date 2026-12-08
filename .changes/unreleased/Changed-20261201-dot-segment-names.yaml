@@ -1,3 +1,0 @@
-kind: Changed
-body: "Preserve dot segments and empty path segments in file names when constructing native URLs and sending name downloads."
-time: 2026-12-01T11:30:00Z

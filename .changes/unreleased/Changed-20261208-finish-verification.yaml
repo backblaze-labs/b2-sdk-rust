@@ -1,4 +1,0 @@
-kind: Changed
-body: >-
-  An ambiguous large-file finish reconciled from stored metadata still succeeds but reports
-  whole-file verification as Unavailable.

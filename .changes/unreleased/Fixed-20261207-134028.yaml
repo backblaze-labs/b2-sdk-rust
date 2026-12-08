@@ -1,3 +1,0 @@
-kind: Fixed
-body: Cancel unfinished large files when a start response contains a valid file ID but malformed metadata. If cancellation fails, the error exposes the unfinished file ID.
-time: 2026-12-07T13:40:28.411592-06:00
