@@ -1579,6 +1579,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     #[test]
     fn denied_child_is_retained_and_siblings_are_visited() {
         let root = tempfile::tempdir().unwrap();
