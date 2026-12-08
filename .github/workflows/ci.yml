@@ -62,7 +62,10 @@ jobs:
         run: |
           mkdir -p coverage
           if ! compgen -G 'target/llvm-cov-target/*.profraw' > /dev/null; then
-            echo 'No coverage profiles were produced; per-file coverage is unavailable.' | tee coverage/summary.txt
+            {
+              echo 'No coverage profiles were produced; per-file coverage is unavailable.'
+              find src -name '*.rs' -type f | sort | sed 's/$/: unavailable/'
+            } | tee coverage/summary.txt
             cat coverage/summary.txt >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
