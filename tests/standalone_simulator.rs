@@ -176,12 +176,13 @@ impl Fixture {
     }
 
     async fn cleanup(&mut self) -> Result<(), String> {
-        for key in self.keys.drain(..) {
+        let mut errors = Vec::new();
+        for key in std::mem::take(&mut self.keys) {
             if let Err(error) = self.client.keys().delete(&key).await {
-                eprintln!("cleanup key: {error}");
+                errors.push(format!("cleanup key {}: {error}", key.as_str()));
+                self.keys.push(key);
             }
         }
-        let mut errors = Vec::new();
         for bucket in std::mem::take(&mut self.buckets) {
             if let Err(error) = self.cleanup_bucket(&bucket).await {
                 errors.push(format!("cleanup bucket {}: {error}", bucket.as_str()));
@@ -246,9 +247,13 @@ impl Fixture {
                 | b2_sdk::files::FileEntry::Started(marker) => (marker.file_id, marker.file_name),
                 _ => continue,
             };
-            let _ = files
+            if let Err(error) = files
                 .update_legal_hold(&id, &name, b2_sdk::types::LegalHold::Off)
-                .await;
+                .await
+                && error.b2_code() != Some("bucket_missing_file_lock")
+            {
+                return Err(format!("release legal hold for {id}: {error}"));
+            }
             if let Err(error) = files.delete_version(&id, &name, Default::default()).await {
                 eprintln!("cleanup file: {error}");
             }
@@ -638,6 +643,9 @@ async fn localhost_origin_is_accepted() {
 #[derive(Debug, Default)]
 struct HarnessTransport {
     api_url: Option<&'static str>,
+    fail_key: bool,
+    fail_bucket: bool,
+    fail_hold: bool,
     calls: std::sync::Mutex<Vec<String>>,
 }
 
@@ -672,21 +680,37 @@ impl b2_sdk::transport::HttpTransport for HarnessTransport {
                 include_str!("fixtures/v4/authorize_account_master.json"),
             ),
             "b2_list_unfinished_large_files" => (200, r#"{"files":[]}"#),
-            "b2_list_file_versions" if !calls.iter().any(|call| call == endpoint) => (
-                400,
-                r#"{"status":400,"code":"bad_request","message":"scripted listing error"}"#,
-            ),
-            "b2_list_file_versions" => (200, r#"{"files":[]}"#),
-            "b2_delete_bucket"
-                if calls
-                    .iter()
-                    .filter(|call| *call == "b2_list_file_versions")
-                    .count()
-                    == 1 =>
+            "b2_list_file_versions"
+                if !self.fail_key
+                    && !self.fail_bucket
+                    && !self.fail_hold
+                    && !calls.iter().any(|call| call == endpoint) =>
             {
                 (
                     400,
-                    include_str!("fixtures/v4/delete_bucket_non_empty.json"),
+                    r#"{"status":400,"code":"bad_request","message":"scripted listing error"}"#,
+                )
+            }
+            "b2_delete_key" if self.fail_key && !calls.iter().any(|call| call == endpoint) => (
+                400,
+                r#"{"status":400,"code":"bad_request","message":"key deletion failed"}"#,
+            ),
+            "b2_delete_key" => (200, r#"{}"#),
+            "b2_list_file_versions" if self.fail_hold => (
+                200,
+                r#"{"files":[{"accountId":"0123456789ab","action":"upload","bucketId":"4a48fe8875c6214145260818","contentLength":3,"contentMd5":"900150983cd24fb0d6963f7d28e17f72","contentSha1":"a9993e364706816aba3e25717850c26c9cd0d89d","contentType":"text/plain","fileId":"4_z4a48fe8875c6214145260818_f000000000000000a_d20261101_m000000_c000_v0001000_t0000","fileInfo":{},"fileName":"a.txt","uploadTimestamp":1761955200000},{"accountId":"0123456789ab","action":"upload","bucketId":"4a48fe8875c6214145260818","contentLength":200000000,"contentMd5":null,"contentSha1":"none","contentType":"application/octet-stream","fileId":"4_z4a48fe8875c6214145260818_f000000000000000b_d20261101_m000001_c000_v0001000_t0001","fileInfo":{"large_file_sha1":"a9993e364706816aba3e25717850c26c9cd0d89d"},"fileName":"big.bin","uploadTimestamp":1761955260000}],"nextFileName":null,"nextFileId":null}"#,
+            ),
+            "b2_list_file_versions" => (200, r#"{"files":[]}"#),
+            "b2_update_file_legal_hold" => (
+                400,
+                r#"{"status":400,"code":"bad_request","message":"hold release failed"}"#,
+            ),
+            "b2_delete_bucket"
+                if self.fail_bucket && !calls.iter().any(|call| call == endpoint) =>
+            {
+                (
+                    400,
+                    r#"{"status":400,"code":"bad_request","message":"bucket deletion failed"}"#,
                 )
             }
             "b2_delete_bucket" => (200, include_str!("fixtures/v4/create_bucket.json")),
@@ -882,4 +906,84 @@ async fn rejects_advertised_upload_destination() {
     let calls = backend.calls.lock().unwrap();
     assert_eq!(calls[0], "b2_authorize_account");
     assert!(calls.contains(&"b2_get_upload_url".to_owned()));
+}
+
+#[tokio::test]
+async fn cleanup_key_failure_is_reported_and_retained() {
+    let transport = Arc::new(HarnessTransport {
+        fail_key: true,
+        ..Default::default()
+    });
+    let client = Client::new("id", "test-key", ClientOptions::new().transport(transport))
+        .await
+        .unwrap();
+    let mut fixture = Fixture::new(client);
+    fixture
+        .keys
+        .push(b2_sdk::types::ApplicationKeyId::new("key").unwrap());
+    let error = fixture
+        .cleanup()
+        .await
+        .expect_err("key failure must be reported");
+    assert!(error.contains("key deletion failed"), "{error}");
+    assert_eq!(fixture.keys.len(), 1);
+}
+
+#[tokio::test]
+async fn cleanup_bucket_delete_failure_is_retained_for_retry() {
+    let transport = Arc::new(HarnessTransport {
+        fail_bucket: true,
+        ..Default::default()
+    });
+    let client = Client::new(
+        "id",
+        "test-key",
+        ClientOptions::new().transport(transport.clone()),
+    )
+    .await
+    .unwrap();
+    let mut fixture = Fixture::new(client);
+    fixture.buckets.push(BucketId::new("bucket").unwrap());
+    let outcome = AssertUnwindSafe(fixture.run(|_| Box::pin(async {})))
+        .catch_unwind()
+        .await;
+    let panic = outcome.expect_err("bucket failure must be reported");
+    assert!(
+        panic
+            .downcast_ref::<String>()
+            .unwrap()
+            .contains("bucket deletion failed")
+    );
+    assert_eq!(fixture.buckets.len(), 1);
+    fixture.run(|_| Box::pin(async {})).await.unwrap();
+    assert!(fixture.buckets.is_empty());
+    assert_eq!(
+        transport
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| *x == "b2_delete_bucket")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn cleanup_hold_failure_is_reported_and_retained() {
+    let transport = Arc::new(HarnessTransport {
+        fail_hold: true,
+        ..Default::default()
+    });
+    let client = Client::new("id", "test-key", ClientOptions::new().transport(transport))
+        .await
+        .unwrap();
+    let mut fixture = Fixture::new(client);
+    fixture.buckets.push(BucketId::new("bucket").unwrap());
+    let error = fixture
+        .cleanup()
+        .await
+        .expect_err("hold failure must be reported");
+    assert!(error.contains("hold release failed"), "{error}");
+    assert_eq!(fixture.buckets.len(), 1);
 }

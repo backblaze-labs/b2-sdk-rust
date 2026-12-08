@@ -22,8 +22,13 @@ elif [ "$#" -ne 0 ] || [ -z "${B2SIM_URL:-}" ]; then
     exit 2
 fi
 
-if ! [[ "$B2SIM_URL" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?/?$ ]]; then
+if ! [[ "$B2SIM_URL" =~ ^http://(127\.0\.0\.1|localhost):([0-9]{1,5})/?$ ]]; then
     echo 'B2SIM_URL must be a loopback HTTP origin (127.0.0.1 or localhost).' >&2
+    exit 2
+fi
+port=${BASH_REMATCH[2]}
+if (( 10#$port == 0 || 10#$port > 65535 )); then
+    echo 'B2SIM_URL must specify a valid nonzero loopback port.' >&2
     exit 2
 fi
 

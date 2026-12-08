@@ -50,31 +50,16 @@ prove that B2 behaves the same way. Only a live test proves that.
 
 ## The standalone simulator
 
-The `standalone-simulator` CI job and sdkharness use the default `b2` profile from
-[backblaze-labs/b2-simulator](https://github.com/backblaze-labs/b2-simulator). The job pins the commit
-in sdkharness's `simulator.pin` at the time this suite was added. Update both pins deliberately
-when comparing results across the two projects.
-
-From the SDK checkout, start a fresh simulator using its own lifecycle helper (Node 22 in CI),
-or reuse a simulator already started by another runner:
+Point `B2SIM_URL` at a running B2 simulator and run the suite:
 
 ```sh
-bash scripts/test-standalone-simulator.sh ../b2-simulator
 B2SIM_URL=http://127.0.0.1:18080 bash scripts/test-standalone-simulator.sh
 ```
 
-The suite uses the simulator's fixed test credential. The runner binds a new simulator to
-`127.0.0.1`. The test client accepts only HTTP origins on `127.0.0.1` or `localhost` with
-an explicit nonzero port. Its transport checks the loopback host and configured port before
-every API call, streaming upload, and streaming download, including requests to URLs returned
-by the simulator.
-The direct Cargo tests are ignored in the default suite and explicitly selected by this runner.
-Missing configuration, failed authorization, and unexpected API errors fail the standalone run.
-
-The simulator checkout in GitHub Actions needs a `SIMULATOR_FETCH_TOKEN` secret with
-`Contents: read` on the private simulator repository. The checkout uses the token without
-persisting it. The job skips fork and Dependabot PRs, where the credential is unavailable.
-A missing token on an eligible run fails the setup step as `NOT RUN`.
+The test client accepts HTTP origins on `127.0.0.1` or `localhost` with an explicit
+nonzero port. Its transport checks the host and port before each API request, streaming
+upload, and streaming download. The direct Cargo tests are ignored in the default suite
+and selected by the runner. Configuration and API failures fail the standalone run.
 
 | Surface | In-crate simulator | Standalone simulator and disposition |
 | --- | --- | --- |
