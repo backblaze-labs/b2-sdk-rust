@@ -4,11 +4,73 @@
 use b2_sdk::buckets::{BucketCreate, BucketUpdate};
 use b2_sdk::files::{ListOptions, copy::CopyOptions, download::DownloadOptions};
 use b2_sdk::keys::CreateKeyOptions;
+use b2_sdk::transport::{
+    BoxFuture, HostPolicy, HttpTransport, RequestBody, ReqwestTransport, ResponseBody,
+    TransportError,
+};
 use b2_sdk::types::{BucketId, BucketName, Capability};
 use b2_sdk::{Client, ClientOptions, UploadOptions};
 use bytes::Bytes;
 use futures_util::{FutureExt, TryStreamExt};
+use http::{Request, Response, Uri};
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+
+// Client host validation permits simulator HTTP endpoints. Enforce the test
+// destination again at dispatch, including URLs returned by the simulator.
+#[derive(Debug)]
+struct LoopbackPinnedTransport {
+    port: u16,
+    inner: Arc<dyn HttpTransport>,
+}
+
+impl LoopbackPinnedTransport {
+    fn check(&self, uri: &Uri) -> Result<(), TransportError> {
+        if uri.scheme_str() == Some("http")
+            && matches!(uri.host(), Some("127.0.0.1" | "localhost"))
+            && uri.port_u16() == Some(self.port)
+            && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
+        {
+            Ok(())
+        } else {
+            Err(TransportError::new(
+                "destination outside standalone simulator",
+            ))
+        }
+    }
+}
+
+impl HttpTransport for LoopbackPinnedTransport {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        Box::pin(async move {
+            self.check(request.uri())?;
+            self.inner.execute(request).await
+        })
+    }
+
+    fn execute_upload(
+        &self,
+        request: Request<RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        Box::pin(async move {
+            self.check(request.uri())?;
+            self.inner.execute_upload(request).await
+        })
+    }
+
+    fn execute_stream(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
+        Box::pin(async move {
+            self.check(request.uri())?;
+            self.inner.execute_stream(request).await
+        })
+    }
+}
 
 async fn client() -> Client {
     let base = std::env::var("B2SIM_URL")
@@ -17,31 +79,30 @@ async fn client() -> Client {
 }
 
 async fn client_at(base: &str) -> Client {
-    authorize_simulator(base, ClientOptions::new())
+    let backend = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    authorize_simulator(base, Arc::new(backend))
         .await
         .expect("authorize with the standalone simulator's test credential")
 }
 
-async fn authorize_simulator(base: &str, options: ClientOptions) -> Result<Client, String> {
-    // Parse the authority separately so an explicit default port (80) is preserved.
-    let origin = base.strip_prefix("http://");
-    let is_loopback = origin.is_some_and(|origin| {
-        let authority = origin.strip_suffix('/').unwrap_or(origin);
-        let Ok(parsed) = authority.parse::<http::uri::Authority>() else {
-            return false;
-        };
-        matches!(parsed.host(), "127.0.0.1" | "localhost")
-            && !authority.contains('@')
-            && parsed.port_u16().is_some_and(|port| port != 0)
-    });
-    if !is_loopback {
-        return Err("B2SIM_URL must be an HTTP origin on 127.0.0.1 or localhost with an explicit nonzero port".into());
+async fn authorize_simulator(base: &str, inner: Arc<dyn HttpTransport>) -> Result<Client, String> {
+    let invalid =
+        "B2SIM_URL must be an HTTP origin on 127.0.0.1 or localhost with an explicit nonzero port";
+    let uri: Uri = base.parse().map_err(|_| invalid)?;
+    let port = uri.port_u16().filter(|port| *port != 0).ok_or(invalid)?;
+    let transport = LoopbackPinnedTransport { port, inner };
+    transport.check(&uri).map_err(|_| invalid)?;
+    if uri.path() != "/" || uri.query().is_some() || base.contains('#') {
+        return Err(invalid.into());
     }
 
     Client::new(
         "sim-test-id",
         "sim-test-secret",
-        options.api_base(base.to_owned()).danger_accept_any_host(),
+        ClientOptions::new()
+            .api_base(base.to_owned())
+            .danger_accept_any_host()
+            .transport(Arc::new(transport)),
     )
     .await
     .map_err(|error| error.to_string())
@@ -639,8 +700,7 @@ async fn invalid_origin_is_rejected_before_authorize() {
         "http://user@localhost:18080",
         "http://localhost:18080@attacker.invalid:18080",
     ] {
-        let outcome =
-            authorize_simulator(base, ClientOptions::new().transport(transport.clone())).await;
+        let outcome = authorize_simulator(base, transport.clone()).await;
         assert!(
             transport.calls.lock().unwrap().is_empty(),
             "attempted authorization for {base}"
@@ -649,7 +709,7 @@ async fn invalid_origin_is_rejected_before_authorize() {
     }
 
     for base in ["http://127.0.0.1:80", "http://localhost:18080/"] {
-        authorize_simulator(base, ClientOptions::new().transport(transport.clone()))
+        authorize_simulator(base, transport.clone())
             .await
             .unwrap_or_else(|error| panic!("rejected {base}: {error}"));
     }
@@ -701,4 +761,43 @@ async fn cleanup_reports_listing_failure_and_keeps_bucket_for_retry() {
         transport.calls.lock().unwrap().last().unwrap(),
         "b2_delete_bucket"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn authorize_response_cannot_redirect_api_calls_outside_simulator() {
+    // The canned authorize response advertises an off-loopback apiUrl. Its
+    // scripted backend would accept this call if the transport delegated it.
+    let backend = std::sync::Arc::new(CleanupTransport::default());
+    let client = authorize_simulator("http://localhost:18080", backend.clone())
+        .await
+        .unwrap();
+    let result = client.send_api("b2_delete_bucket", Bytes::new()).await;
+    assert!(
+        result.is_err(),
+        "accepted API destination from authorize response"
+    );
+    assert_eq!(*backend.calls.lock().unwrap(), ["b2_authorize_account"]);
+}
+
+#[tokio::test]
+async fn all_transport_methods_reject_other_destinations() {
+    let backend = Arc::new(CleanupTransport::default());
+    let pinned = LoopbackPinnedTransport {
+        port: 18080,
+        inner: backend.clone(),
+    };
+    let rejected = TransportError::new("destination outside standalone simulator");
+    for origin in ["http://elsewhere.invalid:18080", "http://127.0.0.1:18081"] {
+        let url = format!("{origin}/b2_delete_bucket");
+        let request = || Request::get(&url).body(Bytes::new()).unwrap();
+        assert_eq!(pinned.execute(request()).await.unwrap_err(), rejected);
+        let body: RequestBody = Box::pin(futures_util::stream::empty());
+        let upload = Request::post(&url).body(body).unwrap();
+        assert_eq!(pinned.execute_upload(upload).await.unwrap_err(), rejected);
+        assert_eq!(
+            pinned.execute_stream(request()).await.err(),
+            Some(rejected.clone())
+        );
+    }
+    assert!(backend.calls.lock().unwrap().is_empty());
 }

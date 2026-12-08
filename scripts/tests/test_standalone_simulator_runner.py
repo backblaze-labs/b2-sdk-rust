@@ -18,6 +18,7 @@ class StandaloneSimulatorRunnerTests(unittest.TestCase):
         self.log_dir = self.root / "logs"
         self.log_dir.mkdir()
         self.env = dict(os.environ, TMPDIR=str(self.log_dir), B2SIM_URL="")
+        self.env["TEST_SIM_ARGS"] = str(self.root / "simulator.args")
         self.env["TEST_SIM_PID_FILE"] = str(self.root / "simulator.pid")
         self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
         cargo = self.root / "cargo"
@@ -48,6 +49,11 @@ sim_start() {
     sim_wait "$1"
 }
 sim_wait() {
+    # Wait until the stub has observed its arguments before sim_stop kills it.
+    while [ ! -f "$TEST_SIM_ARGS" ]; do
+        kill -0 "$SIM_PID" || return 1
+        sleep 0.01
+    done
     echo "$SIM_PID" > "$TEST_SIM_PID_FILE"
     B2SIM_URL=http://127.0.0.1:18080
 }
@@ -58,11 +64,18 @@ sim_stop() {
 ''')
         server = checkout / "bin/simulator/serve.mjs"
         server.parent.mkdir()
-        server.write_text("#!/bin/bash\nexec sleep 30\n")
+        server.write_text("""#!/bin/bash
+printf '%s\\n' "$@" > "$TEST_SIM_ARGS.tmp"
+mv "$TEST_SIM_ARGS.tmp" "$TEST_SIM_ARGS"
+exec sleep 30
+""")
         server.chmod(0o700)
         result = self.run_runner(checkout)
         self.assertEqual(result.returncode, 42, result.stderr)
         self.assertEqual(list(self.log_dir.iterdir()), [])
+        self.assertEqual(
+            (self.root / "simulator.args").read_text().splitlines(), ["--host", "127.0.0.1"]
+        )
         pid = int((self.root / "simulator.pid").read_text())
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
