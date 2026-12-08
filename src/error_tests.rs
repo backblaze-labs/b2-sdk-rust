@@ -733,3 +733,14 @@ fn api_error_redacts_secret_wire_fields() {
         assert_eq!(error.b2_code(), Some("access_denied"));
     }
 }
+
+#[test]
+fn api_error_preserves_ordinary_signing_suffix() {
+    let body = serde_json::json!({
+        "code": "bad_request",
+        "message": "designingSecret=blue",
+    });
+    let error = Error::from_api_response(&resp(400, &body.to_string(), &[]));
+    assert_eq!(error.message(), "designingSecret=blue");
+    assert_eq!(error.b2_code(), Some("bad_request"));
+}
