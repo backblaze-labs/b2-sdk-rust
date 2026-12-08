@@ -349,6 +349,7 @@ impl FilesClient {
             versions,
             cursor_name: None,
             cursor_id: None,
+            seen: Default::default(),
         };
         Ok(crate::listing::paginate(
             state,
@@ -389,13 +390,13 @@ impl FilesClient {
                 } else {
                     None
                 };
-                if crate::listing::cursor_did_not_advance(
-                    state.cursor_name.as_deref(),
-                    next_name.as_deref(),
-                ) && next_id == state.cursor_id
-                {
-                    return Err(Error::serialization("file listing cursor did not advance"));
-                }
+                crate::listing::check_cursor(
+                    &mut state.seen,
+                    next_name
+                        .as_ref()
+                        .map(|name| (name.clone(), next_id.clone())),
+                    "file listing cursor did not advance",
+                )?;
                 let done = next_name.is_none();
                 state.cursor_name = next_name;
                 state.cursor_id = next_id;
@@ -462,6 +463,7 @@ struct State {
     versions: bool,
     cursor_name: Option<String>,
     cursor_id: Option<String>,
+    seen: std::collections::HashSet<(String, Option<String>)>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

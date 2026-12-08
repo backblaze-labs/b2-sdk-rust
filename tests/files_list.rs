@@ -460,3 +460,85 @@ fn unknown_entry_debug_does_not_expose_customer_key_fingerprint() {
         _ => panic!("unexpected variant"),
     }
 }
+
+#[tokio::test]
+async fn cycle_of_three_file_cursors_returns_error() {
+    let pages = ["A", "B", "C", "A"]
+        .into_iter()
+        .map(|cursor| {
+            (
+                200,
+                page(vec![row(cursor, cursor, "upload")], Some(cursor), None),
+            )
+        })
+        .collect();
+    let (client, mock, bucket) = scripted(pages).await;
+    let stream = client
+        .files()
+        .list_names(&bucket, ListOptions::default())
+        .unwrap();
+    futures_util::pin_mut!(stream);
+    for _ in 0..3 {
+        assert!(stream.next().await.unwrap().is_ok());
+    }
+    let error = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(format!("{error}").contains("did not advance"));
+    assert!(stream.next().await.is_none());
+    assert_eq!(mock.calls.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn cycle_through_empty_file_pages_returns_error() {
+    let pages = ["A", "B", "C", "A"]
+        .into_iter()
+        .map(|cursor| (200, page(vec![], Some(cursor), None)))
+        .chain([(
+            200,
+            page(vec![row("unexpected", "id", "upload")], None, None),
+        )])
+        .collect();
+    let (client, mock, bucket) = scripted(pages).await;
+    let stream = client
+        .files()
+        .list_names(&bucket, ListOptions::default())
+        .unwrap();
+    futures_util::pin_mut!(stream);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .unwrap();
+    let error = result.unwrap().unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(format!("{error}").contains("did not advance"));
+    assert!(stream.next().await.is_none());
+    assert_eq!(mock.calls.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn version_listing_distinguishes_same_name_with_different_ids() {
+    let (client, mock, bucket) = scripted(vec![
+        (
+            200,
+            page(vec![row("one", "1", "upload")], Some("same"), Some("id1")),
+        ),
+        (
+            200,
+            page(vec![row("two", "2", "upload")], Some("same"), Some("id2")),
+        ),
+        (
+            200,
+            page(vec![row("three", "3", "upload")], Some("same"), Some("id1")),
+        ),
+    ])
+    .await;
+    let stream = client
+        .files()
+        .list_versions(&bucket, ListOptions::default())
+        .unwrap();
+    futures_util::pin_mut!(stream);
+    assert!(stream.next().await.unwrap().is_ok());
+    assert!(stream.next().await.unwrap().is_ok());
+    let error = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(mock.calls.lock().unwrap().len(), 3);
+}
