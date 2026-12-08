@@ -3396,6 +3396,28 @@ async fn multipart_finish_fresh_competing_writer_verification_unavailable() {
 
 #[cfg(feature = "simulator")]
 #[tokio::test(start_paused = true)]
+async fn sync_competing_upload_reports_unverified() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("sync-competing-finish");
+    let client = lost_finish_client(&sim, FirstFinish::CompetingWriter).await;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a"), vec![1; 5_000_001]).unwrap();
+    let result = b2_sdk::sync::sync(
+        &client,
+        &bucket,
+        "",
+        root.path(),
+        b2_sdk::sync::SyncOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.uploaded(), &["a"]);
+    assert_eq!(result.unverified(), &["a"]);
+    assert_eq!(result.bytes_uploaded(), 5_000_001);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
 async fn multipart_finish_unknown_length_competing() {
     let sim = b2_sdk::transport::Simulator::new();
     let bucket = sim.seed("unknown-competing");
