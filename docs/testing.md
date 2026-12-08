@@ -20,7 +20,7 @@ The rules every PR follows (TDD loop, five kinds, evidence) are in [testing-stan
 | Wire | `wiremock` servers driven through the real `reqwest` backend | `make test` | Real HTTP framing: headers, body bytes, redirects, timeouts and the host allowlist | That B2 answers that way |
 | Property | `proptest` in unit tests | `make test` | Invariants over many inputs: percent-encoding round trips, and the large-file part planner (parts cover the object exactly, with no gap or overlap, within the size limits) | Behavior for inputs the generator never produces |
 | Mutation | `cargo-mutants`, scoped to the diff | `cargo mutants --in-diff <diff-file>` | That the tests fail when auth, retry, checksum or URL logic is broken | Anything outside the mutated modules |
-| Live B2 | Tests gated on `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` | `B2_APPLICATION_KEY_ID=... B2_APPLICATION_KEY=... make test` | Real B2 behavior for that account on that day | Other accounts, regions or later B2 releases |
+| Live B2 | Ignored tests in `tests/live_b2.rs` using `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` | Weekly or manual **Live B2 integration tests** workflow on `main` | Real B2 behavior for that account on that day | Other accounts, regions or later B2 releases |
 
 Unit tests on the `MockTransport` seam open no socket. They assert the request the SDK builds and
 the number of attempts the retry policy makes. Fixtures under `tests/fixtures/v4/` hold the B2 API v4
@@ -77,10 +77,19 @@ layout in [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## Live B2 tests
 
-Live tests skip cleanly when `B2_APPLICATION_KEY_ID` or `B2_APPLICATION_KEY` is absent. A skipped live
-test is NOT RUN, never PASS. Use a throwaway account or key, never one with production data. Each
-test creates its own uniquely named bucket and deletes every object and bucket it creates, even when it
-fails.
+The [Live B2 integration tests workflow](../.github/workflows/live.yml) runs weekly and can be
+dispatched manually on `main`. Configure `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` as secrets in
+the GitHub Environment `live-tests` and restrict deployments to `main`. Use a dedicated throwaway
+account and an account-wide application key with `listBuckets`, `writeBuckets`, `deleteBuckets`,
+`listFiles`, `readFiles`, `writeFiles`, and `deleteFiles`. Missing credentials fail the job.
+
+Ordinary tests leave the live functions ignored. The live job explicitly runs the SSE-C re-key
+round trip with a private disposable bucket and verifies the copied bytes and SHA-1. The pre-run
+and post-run sweeps remove only fixtures matching the reserved `rust-sdk-ci-` naming scheme and
+re-list to check that none remain. Reserve this bucket namespace for the Rust test suite. The
+post-run sweep runs after a failed test, and the next run's pre-sweep can recover fixtures after a
+runner interruption. The workflow summary reports each outcome, and a single workflow issue on
+`main` tracks failures until a run passes.
 
 Add or extend a live test when the PR:
 
