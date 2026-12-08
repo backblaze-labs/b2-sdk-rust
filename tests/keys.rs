@@ -4,7 +4,7 @@ use b2_sdk::Client;
 use b2_sdk::client::ClientOptions;
 use b2_sdk::keys::CreateKeyOptions;
 use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
-use b2_sdk::types::Capability;
+use b2_sdk::types::{ApplicationKeyId, Capability};
 use bytes::Bytes;
 use http::{Request, Response};
 use std::sync::{Arc, Mutex};
@@ -635,4 +635,65 @@ async fn key_listing_rejects_cycle_through_empty_pages() {
     assert!(format!("{error}").contains("did not advance"));
     assert!(stream.next().await.is_none());
     assert!(mock.pages.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn key_creation_reports_provider_denial_and_malformed_reads_fail_decoding() {
+    use futures_util::StreamExt;
+
+    #[derive(Debug)]
+    struct MalformedReads;
+    impl HttpTransport for MalformedReads {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let endpoint = request.uri().path().rsplit('/').next().unwrap();
+            let (status, body) = match endpoint {
+                "b2_authorize_account" => (
+                    200,
+                    include_str!("fixtures/v4/authorize_account_master.json"),
+                ),
+                "b2_create_key" => (403, r#"{"code":"access_denied","message":"denied"}"#),
+                "b2_list_keys" => (200, r#"{"keys":null}"#),
+                "b2_delete_key" => (200, r#"{"applicationKeyId":42}"#),
+                _ => panic!("unexpected {endpoint}"),
+            };
+            Box::pin(async move {
+                Ok(Response::builder()
+                    .status(status)
+                    .body(Bytes::from_static(body.as_bytes()))
+                    .unwrap())
+            })
+        }
+    }
+
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(MalformedReads)),
+    )
+    .await
+    .unwrap();
+    let keys = client.keys();
+    let error = keys
+        .create("denied", CreateKeyOptions::builder(vec![]).build().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.status(), error.b2_code()),
+        (Some(403), Some("access_denied"))
+    );
+    let pages = keys.list(None).unwrap();
+    futures_util::pin_mut!(pages);
+    assert_eq!(
+        pages.next().await.unwrap().unwrap_err().kind(),
+        b2_sdk::ErrorKind::Serialization
+    );
+    assert!(pages.next().await.is_none());
+    let error = keys
+        .delete(&ApplicationKeyId::new("key-id").unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
 }

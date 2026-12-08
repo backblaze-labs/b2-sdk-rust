@@ -372,3 +372,61 @@ fn malformed_encryption_metadata_error_does_not_echo_customer_key() {
     let error = serde_json::from_value::<b2_sdk::files::FileInfo>(value).unwrap_err();
     assert!(!format!("{error:?} {error}").contains("secret-canary"));
 }
+
+#[tokio::test]
+async fn metadata_rejects_malformed_success_and_propagates_api_failure() {
+    use b2_sdk::types::BucketId;
+
+    #[derive(Debug)]
+    struct InvalidInfo;
+    impl HttpTransport for InvalidInfo {
+        fn execute(
+            &self,
+            req: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let (status, body) = match req.uri().path() {
+                "/b2api/v4/b2_authorize_account" => (
+                    200,
+                    include_str!("fixtures/v4/authorize_account_master.json"),
+                ),
+                "/b2api/v4/b2_get_file_info" => (200, r#"{"fileId":"file-id"}"#),
+                "/b2api/v4/b2_list_file_names" => {
+                    let params: serde_json::Value = serde_json::from_slice(req.body()).unwrap();
+                    if params["startFileName"] == "invalid" {
+                        (200, r#"{"files":null}"#)
+                    } else {
+                        (403, r#"{"code":"access_denied","message":"denied"}"#)
+                    }
+                }
+                path => panic!("unexpected API request: {path}"),
+            };
+            Box::pin(async move {
+                Ok(Response::builder()
+                    .status(status)
+                    .body(Bytes::from_static(body.as_bytes()))
+                    .unwrap())
+            })
+        }
+    }
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(InvalidInfo)),
+    )
+    .await
+    .unwrap();
+    let files = client.files();
+    let error = files
+        .info_by_id(&FileId::new("file-id").unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    let bucket = BucketId::new("bucket").unwrap();
+    let error = files.info_by_name(&bucket, "invalid").await.unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    let error = files.info_by_name(&bucket, "denied").await.unwrap_err();
+    assert_eq!(
+        (error.status(), error.b2_code()),
+        (Some(403), Some("access_denied"))
+    );
+}

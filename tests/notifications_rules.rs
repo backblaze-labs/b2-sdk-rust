@@ -535,3 +535,98 @@ fn webhook_unknown_fields_survive_and_are_not_debugged() {
         assert!(!debug.contains(canary));
     }
 }
+
+#[tokio::test]
+async fn notification_read_preserves_error_status_and_rejects_malformed_success() {
+    use b2_sdk::buckets::notifications::NotificationUpdateError;
+    use std::error::Error as _;
+    let (client, mock) = setup().await;
+    let bucket = BucketId::new("bucket").unwrap();
+    mock.responses.lock().unwrap().extend([
+        (
+            403,
+            json!({"code":"access_denied","message":"Authorization: Bearer synthetic-token"}),
+        ),
+        (
+            200,
+            json!({"eventNotificationRules":{"name":"expected an array"}}),
+        ),
+    ]);
+    let error = client
+        .buckets()
+        .update_rules(&bucket, |_| Ok::<_, std::io::Error>(()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, NotificationUpdateError::Sdk(ref e) if e.status() == Some(403)));
+    assert!(!error.to_string().contains("synthetic-token"));
+    let cause = error
+        .source()
+        .unwrap()
+        .downcast_ref::<b2_sdk::Error>()
+        .unwrap();
+    assert_eq!(cause.status(), Some(403));
+
+    let error = client
+        .buckets()
+        .notification_rules(&bucket)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(mock.calls.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn notification_targets_preserve_future_values_and_typed_settings() {
+    use b2_sdk::buckets::notifications::UnknownTarget;
+    let future = UnknownTarget::new("future-target");
+    assert_eq!(future.raw()["targetType"], "future-target");
+    let future: NotificationTarget = serde_json::from_value(json!({
+        "targetType":"future-target", "providerSetting":"synthetic-private-data"
+    }))
+    .unwrap();
+    assert!(!format!("{future:?}").contains("synthetic-private-data"));
+    assert_eq!(
+        serde_json::to_value(future).unwrap()["providerSetting"],
+        "synthetic-private-data"
+    );
+    assert!(
+        serde_json::from_value::<NotificationTarget>(json!({"url":"https://example.invalid"}))
+            .unwrap_err()
+            .to_string()
+            .contains("missing targetType")
+    );
+
+    let webhook = WebhookTarget::new("https://example.invalid/hook")
+        .custom_headers(vec![CustomHeader::new("X-Test", "header-value")])
+        .signing_secret("0123456789abcdef0123456789abcdef")
+        .max_events_per_batch(4);
+    assert_eq!(webhook.url(), "https://example.invalid/hook");
+    let [only] = webhook.headers().unwrap() else {
+        panic!("expected one header")
+    };
+    assert_eq!(only.name(), "X-Test");
+    assert_eq!(only.value().expose(), "header-value");
+    assert_eq!(
+        webhook.secret().unwrap().expose(),
+        "0123456789abcdef0123456789abcdef"
+    );
+    assert_eq!(webhook.batch_size(), Some(4));
+}
+
+#[tokio::test]
+async fn notification_update_rejects_malformed_success_result() {
+    let (client, mock) = setup().await;
+    mock.responses
+        .lock()
+        .unwrap()
+        .push_back((200, json!({"eventNotificationRules":null})));
+    let error = client
+        .buckets()
+        .set_notification_rules(&BucketId::new("bucket").unwrap(), vec![rule("alerts")])
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].2["eventNotificationRules"][0]["name"], "alerts");
+}

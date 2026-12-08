@@ -138,3 +138,7 @@ pub struct ListBucketsResponse {
     /// The buckets.
     pub buckets: Vec<Bucket>,
 }
+
+#[cfg(all(test, feature = "unstable-data-plane"))]
+#[path = "bucket_tests.rs"]
+mod tests;

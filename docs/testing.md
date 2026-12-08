@@ -37,6 +37,42 @@ make verify   # the one gate: fmt check, clippy -D warnings, tests, docs, review
 `make verify` ends with `verify: OK` when it is healthy. It mirrors CI. Run it before you report a task
 complete and paste the output. If a test fails, fix the code, not the test.
 
+## Line-coverage gate
+
+The Linux CI coverage job runs the all-feature unit, integration and loopback wire suites.
+It requires 94% line coverage and fails if there are no nonempty coverage profiles.
+Live B2 tests require credentials and are outside the gate. Keep unit test bodies in files
+named `*_tests.rs` or `tests.rs` so the report can exclude them without dropping library lines.
+The report also excludes integration test files under `tests/`.
+
+Run the threshold locally with matching LLVM tools installed:
+
+```sh
+cargo llvm-cov clean --workspace
+cargo llvm-cov --locked --all-features --lib --tests --no-report
+find target/llvm-cov-target -type f -name '*.profraw' -exec chmod u+r {} +
+cargo llvm-cov report --ignore-filename-regex '(_tests|/tests)\.rs$' --fail-under-lines 94 --show-missing-lines
+```
+
+The job log and summary list coverage by source file and identify missing lines. When profile
+data is available, the `coverage-report` artifact contains the text summary and annotated HTML,
+including for runs below the threshold.
+
+Cover reachable code with tests that assert meaningful behavior. A line may be excluded only
+when it cannot execute on the coverage target or is unreachable by construction. Use the
+narrowest applicable in-source `#[cfg(...)]` or coverage annotation, add a one-line reason
+beside it, and list each coverage-specific exclusion here. Existing target and feature gates
+still determine which code is compiled.
+
+| Excluded path | Reason |
+| --- | --- |
+| Unsupported-target sync entry point in `src/sync/mod.rs` | A target-specific `cfg` keeps this entry point out of the Linux build. The portable `unsupported_platform_sync` test still exercises the diagnostic. |
+
+Line coverage shows which library lines ran. Mutation testing checks whether the
+assertions detect changes to those lines. The [mutation gate](#mutation-checks) from
+[#168](https://github.com/backblaze-labs/b2-sdk-rust/issues/168) checks PR diffs and
+requires a crate-wide run before release.
+
 ## The in-crate simulator
 
 The `client-simulator` module in `src/transport/` is an offline B2 simulator that implements the

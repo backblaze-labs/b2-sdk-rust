@@ -1,0 +1,2 @@
+kind: Changed
+body: The CI coverage job enforces a line coverage floor for SDK library code, with test modules excluded.

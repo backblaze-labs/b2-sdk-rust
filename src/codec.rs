@@ -110,3 +110,7 @@ pub fn encode_info(s: &str) -> String {
 pub fn decode_info(encoded: &str) -> Result<String, CoreError> {
     decode(encoded)
 }
+
+#[cfg(test)]
+#[path = "codec_tests.rs"]
+mod tests;

@@ -754,3 +754,42 @@ fn replication_limits_document_their_sources() {
             .contains("help.backblaze.com/hc/en-us/articles/13721894992155-Cloud-Replication-FAQ")
     );
 }
+
+#[tokio::test]
+async fn replica_setup_rejects_missing_bucket_and_empty_rule_name_without_writes() {
+    let (client, capture) = setup().await;
+    let source = capture.simulator.seed("replica-source");
+    let destination = capture.simulator.seed("replica-destination");
+    let missing = b2_sdk::types::BucketId::new("missing").unwrap();
+    let mut empty_name = ReplicationOptions::default();
+    empty_name.name = Some(String::new());
+    for (target, options, kind) in [
+        (
+            &missing,
+            ReplicationOptions::default(),
+            b2_sdk::ErrorKind::ReplicationUnreadable,
+        ),
+        (&destination, empty_name, b2_sdk::ErrorKind::InvalidConfig),
+    ] {
+        let error = setup_replication(
+            &client.buckets(),
+            &source,
+            &client.buckets(),
+            target,
+            "source-key",
+            "destination-key",
+            options,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), kind);
+    }
+    assert!(
+        !capture
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(path, _)| path.ends_with("b2_update_bucket"))
+    );
+}

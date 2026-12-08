@@ -1619,3 +1619,220 @@ async fn pre_cancelled_compose_sends_no_start_or_cancel_request() {
     assert_eq!(sim.calls().get("b2_start_large_file"), None);
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
+
+#[tokio::test]
+async fn compose_reader_error_is_preserved_and_cancels_started_file() {
+    struct BrokenReader;
+    impl tokio::io::AsyncRead for BrokenReader {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "source closed",
+            )))
+        }
+    }
+    let sim = Simulator::new();
+    let bucket = sim.seed("compose-read-error");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let error = client
+        .files()
+        .compose(
+            &bucket,
+            "out",
+            vec![
+                ComposePart::upload(Box::new(BrokenReader), 5_000_000),
+                ComposePart::upload(Box::new(std::io::Cursor::new(b"x")), 1),
+            ],
+            ComposeOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::StreamIo);
+    let cause = std::error::Error::source(&error)
+        .unwrap()
+        .downcast_ref::<std::io::Error>()
+        .unwrap();
+    assert_eq!(cause.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_get_upload_part_url"), None);
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+}
+
+#[tokio::test]
+async fn compose_rejects_bad_part_endpoint_replies_and_cancels_the_start() {
+    use b2_sdk::transport::ScriptedFailure;
+    for (status, response, kind, diagnostic) in [
+        (
+            403,
+            r#"{"code":"access_denied","message":"denied"}"#,
+            ErrorKind::Api,
+            "access_denied",
+        ),
+        (
+            200,
+            "{",
+            ErrorKind::Serialization,
+            "invalid part endpoint response",
+        ),
+        (
+            200,
+            r#"{"authorizationToken":"token"}"#,
+            ErrorKind::Serialization,
+            "missing part upload URL",
+        ),
+        (
+            200,
+            r#"{"uploadUrl":"http://b2sim.invalid/part"}"#,
+            ErrorKind::Serialization,
+            "missing part upload token",
+        ),
+        (
+            200,
+            r#"{"uploadUrl":"http://b2sim.invalid/part","authorizationToken":"invalid\ntoken"}"#,
+            ErrorKind::InvalidConfig,
+            "invalid part token",
+        ),
+    ] {
+        let sim = Simulator::new().with_failures(vec![ScriptedFailure {
+            endpoint: "b2_get_upload_part_url".into(),
+            nth: 1,
+            status,
+            body: response.into(),
+        }]);
+        let bucket = sim.seed("compose-bad-endpoint");
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(Arc::new(sim.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .compose(
+                &bucket,
+                "out",
+                vec![
+                    ComposePart::upload(
+                        Box::new(std::io::Cursor::new(vec![1; 5_000_000])),
+                        5_000_000,
+                    ),
+                    ComposePart::upload(Box::new(std::io::Cursor::new(b"x")), 1),
+                ],
+                ComposeOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        let calls = sim.calls();
+        assert_eq!(calls.get("b2_start_large_file"), Some(&1));
+        assert_eq!(calls.get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(calls.get("b2_upload_part"), None);
+        assert_eq!(calls.get("b2_finish_large_file"), None);
+    }
+}
+
+#[tokio::test]
+async fn compose_does_not_finish_after_a_premature_or_malformed_part_response() {
+    use b2_sdk::transport::{BoxFuture, HttpTransport, RequestBody, TransportError};
+    use bytes::Bytes;
+    use futures_util::StreamExt as _;
+    use http::{Request, Response};
+
+    #[derive(Debug)]
+    struct InvalidPartResponse {
+        simulator: Simulator,
+        consume_body: bool,
+    }
+    impl HttpTransport for InvalidPartResponse {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            self.simulator.execute(request)
+        }
+        fn execute_upload(
+            &self,
+            request: Request<RequestBody>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async move {
+                if self.consume_body {
+                    let mut stream = request.into_body();
+                    let mut count = 0;
+                    while let Some(chunk) = stream.next().await {
+                        count += chunk.unwrap().len();
+                    }
+                    assert_eq!(count, 5_000_000);
+                }
+                Ok(Response::new(Bytes::from_static(b"{}")))
+            })
+        }
+    }
+
+    for (consume_body, kind, diagnostic) in [
+        (
+            false,
+            ErrorKind::StreamIo,
+            "part response arrived before the body was consumed",
+        ),
+        (
+            true,
+            ErrorKind::Serialization,
+            "invalid upload part response",
+        ),
+    ] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("compose-invalid-part-response");
+        let transport = Arc::new(InvalidPartResponse {
+            simulator: sim.clone(),
+            consume_body,
+        });
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(transport)
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .compose(
+                &bucket,
+                "out",
+                vec![
+                    ComposePart::upload(
+                        Box::new(std::io::Cursor::new(vec![1; 5_000_000])),
+                        5_000_000,
+                    ),
+                    ComposePart::upload(Box::new(std::io::Cursor::new(b"x")), 1),
+                ],
+                ComposeOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+    }
+}

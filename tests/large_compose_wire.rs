@@ -22,14 +22,22 @@ impl HttpTransport for FixtureTransport {
         let body = serde_json::from_slice(request.body()).unwrap_or(serde_json::Value::Null);
         self.calls.lock().unwrap().push((name.clone(), body));
         let response = match name.as_str() {
-            "b2_authorize_account" => include_str!("fixtures/v4/authorize_account_master.json"),
-            "b2_start_large_file" => include_str!("fixtures/synthetic/compose/start.json"),
+            "b2_authorize_account" => {
+                include_str!("fixtures/v4/authorize_account_master.json")
+            }
+            "b2_start_large_file" => {
+                include_str!("fixtures/synthetic/compose/start.json")
+            }
             "b2_copy_part" => include_str!("fixtures/synthetic/compose/copy_part.json"),
             "b2_get_upload_part_url" => {
                 r#"{"fileId":"fixture-large","uploadUrl":"https://pod-000-1000-00.backblaze.com/upload/part/fixture-large","authorizationToken":"fixture-upload-token"}"#
             }
-            "b2_finish_large_file" => include_str!("fixtures/synthetic/compose/finish.json"),
-            "b2_cancel_large_file" => include_str!("fixtures/synthetic/compose/cancel.json"),
+            "b2_finish_large_file" => {
+                include_str!("fixtures/synthetic/compose/finish.json")
+            }
+            "b2_cancel_large_file" => {
+                include_str!("fixtures/synthetic/compose/cancel.json")
+            }
             _ => panic!("unexpected endpoint {name}"),
         };
         Box::pin(async move { Ok(Response::new(Bytes::from_static(response.as_bytes()))) })

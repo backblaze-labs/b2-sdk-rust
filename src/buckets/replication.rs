@@ -258,3 +258,7 @@ impl crate::buckets::Bucket {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "replication_tests.rs"]
+mod tests;

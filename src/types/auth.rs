@@ -106,3 +106,7 @@ impl std::fmt::Debug for StorageApi {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "auth_tests.rs"]
+mod tests;

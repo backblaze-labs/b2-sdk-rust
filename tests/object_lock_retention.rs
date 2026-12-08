@@ -438,3 +438,37 @@ async fn service_validates_retention_timestamp_range() {
         4_102_444_800_000_i64
     );
 }
+
+#[tokio::test]
+async fn retention_update_rejects_malformed_success_payloads() {
+    for (body, diagnostic) in [
+        (json!({}), "retention response identity mismatch"),
+        (reply(json!("invalid")), "invalid retention value"),
+        (
+            reply(json!({"retainUntilTimestamp":123})),
+            "retention mode missing",
+        ),
+        (
+            reply(json!({"mode":7,"retainUntilTimestamp":123})),
+            "invalid retention mode",
+        ),
+        (
+            reply(json!({"mode":"governance","retainUntilTimestamp":9223372036854775808u64})),
+            "retention timestamp overflows",
+        ),
+        (
+            reply(json!({"isClientAuthorizedToRead":7})),
+            "invalid retention authorization envelope",
+        ),
+    ] {
+        let (client, mock) = setup(vec![(200, body)]).await;
+        let error = client
+            .files()
+            .update_retention(&id(), "name", None, UpdateRetentionOptions::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(mock.calls.lock().unwrap().len(), 1);
+    }
+}

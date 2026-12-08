@@ -36,3 +36,7 @@ impl std::fmt::Debug for UploadUrlResponse {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "upload_tests.rs"]
+mod tests;

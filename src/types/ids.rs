@@ -158,3 +158,7 @@ impl<'de> Deserialize<'de> for ContentSha1 {
         Self::parse(&s).map_err(serde::de::Error::custom)
     }
 }
+
+#[cfg(test)]
+#[path = "ids_tests.rs"]
+mod tests;

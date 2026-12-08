@@ -203,3 +203,7 @@ impl crate::buckets::BucketsClient {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "default_lock_tests.rs"]
+mod tests;

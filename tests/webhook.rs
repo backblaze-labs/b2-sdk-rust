@@ -256,3 +256,20 @@ fn parse_rejects_non_object_event_entries() {
         assert_eq!(parse_events(body), Err(WebhookError::InvalidPayload));
     }
 }
+
+#[test]
+fn event_types_round_trip_known_and_future_wire_names() {
+    for name in [
+        "b2:ObjectCreated:Upload",
+        "b2:ObjectDeleted:Delete",
+        "b2:HideMarkerCreated:Hide",
+        "b2:future",
+    ] {
+        let input = serde_json::json!({"events":[{"eventType":name,"eventId":"message-id"}]});
+        let events = b2_sdk::notifications::parse_events(input.to_string().as_bytes()).unwrap();
+        let event = &events[0];
+        assert_eq!(event.event_id, "message-id");
+        assert_eq!(event.event_type.as_str(), name);
+        assert_eq!(serde_json::to_value(event).unwrap()["eventType"], name);
+    }
+}

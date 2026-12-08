@@ -3074,3 +3074,439 @@ async fn resume_credits_completed_parts_in_progress() {
     assert_eq!(values.last(), Some(&(10_000_001, 10_000_001)));
     assert_eq!(sim.calls().get("b2_upload_part"), Some(&3)); // one seed and two missing parts
 }
+
+#[derive(Debug)]
+struct ResumePages {
+    sim: Simulator,
+    endpoint: &'static str,
+    pages: std::sync::Mutex<std::collections::VecDeque<(u16, serde_json::Value)>>,
+    requests: std::sync::Mutex<Vec<serde_json::Value>>,
+}
+
+impl b2_sdk::transport::HttpTransport for ResumePages {
+    fn execute(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        let path = request.uri().path();
+        if path.ends_with(self.endpoint) {
+            self.requests
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(request.body()).unwrap());
+            let (status, body) = self
+                .pages
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected page request");
+            return Box::pin(async move {
+                Ok(http::Response::builder()
+                    .status(status)
+                    .body(Bytes::from(body.to_string()))
+                    .unwrap())
+            });
+        }
+        if path.ends_with("b2_list_unfinished_large_files") {
+            let body = serde_json::json!({"files":[{
+                "fileName":"target","fileId":"unfinished-id","serverSideEncryption":{"mode":"none","algorithm":null},
+                "fileInfo":{}, "contentType":"b2/x-auto"
+            }]});
+            return Box::pin(async move { Ok(http::Response::new(Bytes::from(body.to_string()))) });
+        }
+        self.sim.execute(request)
+    }
+}
+
+#[tokio::test]
+async fn resume_rejects_invalid_pages_before_mutating_an_upload() {
+    use b2_sdk::ErrorKind;
+    use serde_json::json;
+
+    let part = json!({"partNumber":1,"contentLength":5000000,"contentSha1":"3156039fd71e182ec1edcddda5c0071339cc4d5e"});
+    let first = json!({"files":[],"nextFileId":"candidate"});
+    let provider_error = json!({"code":"access_denied","message":"listing denied"});
+    for (endpoint, pages, kind, reason) in [
+        (
+            "b2_list_parts",
+            vec![(200, json!({"parts":0}))],
+            ErrorKind::Serialization,
+            "part listing missing parts",
+        ),
+        (
+            "b2_list_parts",
+            vec![(200, json!({"parts":[{"partNumber":1}]}))],
+            ErrorKind::Serialization,
+            "part length missing",
+        ),
+        (
+            "b2_list_parts",
+            vec![(
+                200,
+                json!({"parts":[{"partNumber":1,"contentLength":5000000}]}),
+            )],
+            ErrorKind::Serialization,
+            "part checksum missing",
+        ),
+        (
+            "b2_list_unfinished_large_files",
+            vec![(200, json!({"files":0}))],
+            ErrorKind::Serialization,
+            "unfinished upload listing missing files",
+        ),
+        (
+            "b2_list_unfinished_large_files",
+            vec![(200, json!({"files":[{"fileName":"target"}]}))],
+            ErrorKind::Serialization,
+            "unfinished upload missing file ID",
+        ),
+        (
+            "b2_list_unfinished_large_files",
+            vec![(
+                200,
+                json!({"files":[{"fileName":"target"},{"fileName":"target","fileId":"candidate"}]}),
+            )],
+            ErrorKind::Serialization,
+            "unfinished upload missing file ID",
+        ),
+        (
+            "b2_list_parts",
+            vec![(200, json!({"parts":[part,part]}))],
+            ErrorKind::Serialization,
+            "duplicate part number",
+        ),
+        (
+            "b2_list_parts",
+            vec![(200, json!({"parts":[],"nextPartNumber":1}))],
+            ErrorKind::Serialization,
+            "invalid part listing cursor",
+        ),
+        (
+            "b2_list_parts",
+            vec![(200, json!({"parts":[{"contentLength":5}]}))],
+            ErrorKind::Serialization,
+            "part number missing",
+        ),
+        (
+            "b2_list_parts",
+            vec![(403, provider_error.clone())],
+            ErrorKind::Api,
+            "access_denied",
+        ),
+        (
+            "b2_list_unfinished_large_files",
+            vec![(200, json!({"files":[],"nextFileId":true}))],
+            ErrorKind::Serialization,
+            "invalid unfinished upload cursor",
+        ),
+        (
+            "b2_list_unfinished_large_files",
+            vec![(200, first.clone()), (200, first)],
+            ErrorKind::Serialization,
+            "unfinished upload cursor repeated",
+        ),
+        (
+            "b2_list_unfinished_large_files",
+            vec![(403, provider_error)],
+            ErrorKind::Api,
+            "access_denied",
+        ),
+    ] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("malformed-resume-page");
+        let count = pages.len();
+        let transport = Arc::new(ResumePages {
+            sim: sim.clone(),
+            endpoint,
+            pages: std::sync::Mutex::new(pages.into()),
+            requests: Default::default(),
+        });
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .transport(transport.clone())
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "target",
+                Bytes::from(vec![0; 5_000_001]),
+                UploadOptions::default().part_size(5_000_000).resume(true),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(error.to_string().contains(reason), "{error}");
+        let requests = transport.requests.lock().unwrap();
+        assert_eq!(requests.len(), count);
+        if count == 2 {
+            assert_eq!(requests[1]["startFileId"], "candidate");
+        }
+        for write in [
+            "b2_upload_part",
+            "b2_start_large_file",
+            "b2_finish_large_file",
+            "b2_cancel_large_file",
+        ] {
+            assert_eq!(sim.calls().get(write), None, "{write}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn resume_rejects_short_long_or_inconsistent_sources_before_uploading() {
+    use b2_sdk::transport::{BoxFuture, RequestBody};
+    use b2_sdk::{ErrorKind, UploadBody};
+
+    struct DeclaredSource(Bytes);
+    impl UploadBody for DeclaredSource {
+        fn len(&self) -> Option<u64> {
+            Some(5_000_001)
+        }
+        fn replayable(&self) -> bool {
+            true
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            let bytes = self.0.clone();
+            Box::pin(async move {
+                let stream: RequestBody = Box::pin(futures_util::stream::iter([Ok(bytes)]));
+                Ok(stream)
+            })
+        }
+    }
+
+    for (size, kind, reason) in [
+        (
+            5_000_000,
+            ErrorKind::StreamIo,
+            "upload body shorter than declared length",
+        ),
+        (
+            5_000_002,
+            ErrorKind::StreamIo,
+            "upload body exceeds declared length",
+        ),
+        (
+            5_000_001,
+            ErrorKind::ChecksumMismatch,
+            "upload source checksum did not match",
+        ),
+    ] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("resume-invalid-source");
+        let transport = Arc::new(ResumePages {
+            sim: sim.clone(),
+            endpoint: "b2_list_parts",
+            pages: std::sync::Mutex::new(
+                [(200, serde_json::json!({"parts":[],"nextPartNumber":0}))].into(),
+            ),
+            requests: Default::default(),
+        });
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(transport.clone())
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let expected =
+            b2_sdk::types::Sha1Digest::from_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+                .unwrap();
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "target",
+                DeclaredSource(Bytes::from(vec![1; size])),
+                UploadOptions::default()
+                    .resume(true)
+                    .part_size(5_000_000)
+                    .whole_file_sha1(expected),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+        assert_eq!(sim.calls().get("b2_get_upload_part_url"), None);
+        assert_eq!(sim.calls().get("b2_start_large_file"), None);
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    }
+}
+
+#[tokio::test]
+async fn resume_rejects_unavailable_lock_and_malformed_encryption_metadata() {
+    use b2_sdk::ErrorKind;
+    use b2_sdk::encryption::{KeyId, SseCustomerKey};
+    use b2_sdk::files::retention::FileRetention;
+    use b2_sdk::types::{LegalHold, RetentionMode};
+    use serde_json::json;
+
+    let base = UploadOptions::default().resume(true).part_size(5_000_000);
+    let key = SseCustomerKey::new([3; 32])
+        .with_key_id(KeyId::new("resume-key").unwrap())
+        .unwrap();
+    for (field, value, options, kind, reason) in [
+        (
+            "absent",
+            json!(null),
+            base.clone().legal_hold(LegalHold::On),
+            ErrorKind::InvalidConfig,
+            "unfinished legal hold is unavailable",
+        ),
+        (
+            "absent",
+            json!(null),
+            base.clone().retention(FileRetention::new(
+                RetentionMode::Governance,
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_102_444_800),
+            )),
+            ErrorKind::InvalidConfig,
+            "unfinished retention is unavailable",
+        ),
+        (
+            "serverSideEncryption",
+            json!({"mode":"SSE-C","algorithm":"AES256","customerKeyMd5":7}),
+            base.clone().customer_key(key),
+            ErrorKind::Serialization,
+            "invalid unfinished encryption metadata",
+        ),
+        (
+            "fileInfo",
+            json!(null),
+            base.clone(),
+            ErrorKind::Serialization,
+            "unfinished upload file info missing",
+        ),
+        (
+            "fileInfo",
+            json!({"type":7}),
+            base.clone(),
+            ErrorKind::Serialization,
+            "invalid unfinished file info",
+        ),
+    ] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("resume-malformed-metadata");
+        let mut file = json!({
+            "fileName":"target", "fileId":"existing-id", "fileInfo":{}, "serverSideEncryption":{"mode":null}
+        });
+        file[field] = value;
+        let transport = Arc::new(ResumePages {
+            sim: sim.clone(),
+            endpoint: "b2_list_unfinished_large_files",
+            pages: std::sync::Mutex::new([(200, json!({"files":[file]}))].into()),
+            requests: Default::default(),
+        });
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(transport.clone())
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .upload(&bucket, "target", Bytes::from(vec![1; 5_000_001]), options)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+        for forbidden in [
+            "b2_list_parts",
+            "b2_start_large_file",
+            "b2_get_upload_part_url",
+            "b2_cancel_large_file",
+        ] {
+            assert_eq!(sim.calls().get(forbidden), None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn resume_rechecks_the_reopened_source_before_reusing_a_part() {
+    use b2_sdk::UploadBody;
+    use b2_sdk::transport::{BoxFuture, RequestBody};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ChangedSource(Arc<AtomicUsize>);
+    impl UploadBody for ChangedSource {
+        fn len(&self) -> Option<u64> {
+            Some(5_000_001)
+        }
+        fn replayable(&self) -> bool {
+            true
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                let stream: RequestBody =
+                    Box::pin(futures_util::stream::iter([Ok(Bytes::from(vec![
+                        if n == 0 {
+                            1
+                        } else {
+                            2
+                        };
+                        5_000_001
+                    ]))]));
+                Ok(stream)
+            })
+        }
+    }
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-changed-during-replay");
+    let transport = Arc::new(ResumePages {
+        sim: sim.clone(), endpoint:"b2_list_parts",
+        pages: std::sync::Mutex::new([(200,serde_json::json!({"parts":[{
+            "partNumber":1,"contentLength":5000000,"contentSha1":"3156039fd71e182ec1edcddda5c0071339cc4d5e"
+        }]}))].into()),
+        requests: Default::default(),
+    });
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            ChangedSource(opened.clone()),
+            UploadOptions::default().resume(true).part_size(5_000_000),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+    assert!(
+        error
+            .to_string()
+            .contains("upload source changed during resume"),
+        "{error}"
+    );
+    assert_eq!(opened.load(Ordering::SeqCst), 2);
+    assert_eq!(sim.calls().get("b2_upload_part"), None);
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}

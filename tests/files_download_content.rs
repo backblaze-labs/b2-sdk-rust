@@ -728,6 +728,8 @@ async fn async_read_delivers_all_bytes_and_verifies() {
         )
         .await
         .unwrap();
+    assert_eq!(reader.read(&mut []).await.unwrap(), 0);
+    assert_eq!(reader.verification(), Verification::Pending);
     let mut data = Vec::new();
     reader.read_to_end(&mut data).await.unwrap();
     assert_eq!(data, b"abc");
@@ -1901,5 +1903,177 @@ async fn download_name_preserves_dot_segments_empty_segments_and_unicode() {
             mock.requests.lock().unwrap().last().unwrap().0,
             format!("/file/public-assets/{encoded}")
         );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_download_error_body_returns_transport_error_without_refreshing() {
+    #[derive(Debug)]
+    struct BrokenDenial {
+        status: u16,
+        authorizations: std::sync::atomic::AtomicUsize,
+    }
+    impl HttpTransport for BrokenDenial {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            assert!(request.uri().path().ends_with("b2_authorize_account"));
+            self.authorizations
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Ok(Response::new(Bytes::from_static(include_bytes!(
+                    "fixtures/v4/authorize_account_master.json"
+                ))))
+            })
+        }
+
+        fn execute_stream(
+            &self,
+            _: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        {
+            let status = self.status;
+            Box::pin(async move {
+                let stream: b2_sdk::transport::ResponseBody = Box::pin(futures_util::stream::iter(
+                    [Err(TransportError::new("synthetic body failure"))],
+                ));
+                Ok(Response::builder().status(status).body(stream).unwrap())
+            })
+        }
+    }
+    for (status, diagnostic) in [
+        (401, "download authorization response failed"),
+        (403, "download error response failed"),
+    ] {
+        let transport = Arc::new(BrokenDenial {
+            status,
+            authorizations: Default::default(),
+        });
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().transport(transport.clone()),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .download_content(
+                &BucketName::new("bucket").unwrap(),
+                "file",
+                DownloadOptions::default(),
+            )
+            .await
+            .err()
+            .expect("broken error body must fail");
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Transport);
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(
+            transport
+                .authorizations
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn downloads_reject_invalid_returned_ids_and_file_information() {
+    #[derive(Debug)]
+    struct Headers {
+        mock: Mock,
+        replacement: Option<(&'static str, http::HeaderValue)>,
+    }
+    impl HttpTransport for Headers {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            self.mock.execute(request)
+        }
+        fn execute_stream(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        {
+            let result = self.mock.execute_stream(request);
+            let replacement = self.replacement.clone();
+            Box::pin(async move {
+                let mut response = result.await?;
+                if let Some((name, value)) = replacement {
+                    response.headers_mut().insert(name, value);
+                } else {
+                    response.headers_mut().remove("x-bz-file-id");
+                }
+                Ok(response)
+            })
+        }
+    }
+    let bucket = BucketName::new("bucket").unwrap();
+    for (header, diagnostic) in [
+        (
+            ("x-bz-file-id", http::HeaderValue::from_static("")),
+            "invalid file ID",
+        ),
+        (
+            ("x-bz-info-%zz", http::HeaderValue::from_static("value")),
+            "invalid file-info header name",
+        ),
+        (
+            ("x-bz-info-valid", http::HeaderValue::from_static("%zz")),
+            "invalid file-info header value",
+        ),
+        (
+            (
+                "x-bz-info-valid",
+                http::HeaderValue::from_bytes(&[0xff]).unwrap(),
+            ),
+            "invalid file-info header value",
+        ),
+    ] {
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().transport(Arc::new(Headers {
+                mock: Default::default(),
+                replacement: Some(header),
+            })),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .download_content(&bucket, "name", DownloadOptions::default())
+            .await
+            .err()
+            .expect("invalid provider metadata must fail");
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+    for (replacement, diagnostic) in [
+        (None, "download metadata has no file ID"),
+        (
+            Some(("x-bz-file-id", http::HeaderValue::from_static(""))),
+            "invalid download metadata file ID",
+        ),
+    ] {
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().transport(Arc::new(Headers {
+                mock: Default::default(),
+                replacement,
+            })),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .head_by_name(&bucket, "name", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert!(error.to_string().contains(diagnostic), "{error}");
     }
 }

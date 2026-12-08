@@ -163,3 +163,7 @@ string_enum! {
         Aes256 => "AES256",
     }
 }
+
+#[cfg(test)]
+#[path = "enums_tests.rs"]
+mod tests;

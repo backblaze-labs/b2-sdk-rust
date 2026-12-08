@@ -120,6 +120,12 @@ async fn full_upload_url_cache_accepts_replacements_but_no_new_buckets() {
             .take_upload_url(&BucketId::new("bucket-64").unwrap())
             .is_none()
     );
+    let last = BucketId::new("bucket-63").unwrap();
+    let cached = client
+        .take_upload_url(&last)
+        .expect("the 64th bucket must be cached");
+    // Restore the entry so the replacement still runs against a full pool.
+    client.return_upload_url(&last, cached);
     let first = BucketId::new("bucket-0").unwrap();
     endpoint.bucket_id = first.clone();
     endpoint.upload_url = "https://example.invalid/replacement".into();
@@ -949,6 +955,7 @@ fn r3_error_code_table_classifies_retry_and_reauth() {
         (400, Some("bad_request"), false, false),
         (403, Some("cap_exceeded"), false, false),
         (404, Some("not_found"), false, false),
+        (401, None, false, true),
         (401, Some("expired_auth_token"), false, true),
         (401, Some("bad_auth_token"), false, true),
         (401, Some("unauthorized"), false, false),
@@ -1239,4 +1246,81 @@ async fn coalesced_refresh_failures_produce_one_warning_per_step() {
         [PersistenceOperation::Clear, PersistenceOperation::Save]
     );
     assert_eq!(report.dropped, 0);
+}
+
+#[tokio::test]
+async fn authorize_refuses_an_invalid_s3_url_before_adopting_a_session() {
+    let mut response: serde_json::Value = serde_json::from_str(MASTER).unwrap();
+    response["apiInfo"]["storageApi"]["s3ApiUrl"] = serde_json::json!("https://example.invalid/");
+    let auth = response.to_string();
+    let transport = Canned::new((200, &auth), (200, "{}"));
+    let calls = transport.calls.clone();
+    let error = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(transport)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidUrlHost);
+    assert!(error.to_string().contains("invalid S3 host"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[tokio::test]
+async fn authorization_part_size_uses_fallback_and_clamps_service_values() {
+    for (reported, expected) in [
+        (0, 100_000_000),
+        (1, 5_000_000),
+        (6_000_000_000u64, 5_000_000_000),
+    ] {
+        let mut response: serde_json::Value = serde_json::from_str(MASTER).unwrap();
+        response["apiInfo"]["storageApi"]["recommendedPartSize"] = serde_json::json!(reported);
+        let transport = Canned::new((200, &response.to_string()), (200, "{}"));
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().transport(Arc::new(transport)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(client.recommended_part_size(), expected);
+    }
+}
+
+#[tokio::test]
+async fn session_store_panics_during_construction_surface_as_session_errors() {
+    #[derive(Debug)]
+    struct PanicStore {
+        load: bool,
+    }
+    impl SessionStore for PanicStore {
+        fn load(&self, _: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+            assert!(!self.load, "synthetic cache load panic");
+            Ok(None)
+        }
+        fn save(&self, _: &StoredSession) -> Result<(), SessionStoreError> {
+            panic!("synthetic cache save panic")
+        }
+        fn clear(&self, _: &str) -> Result<(), SessionStoreError> {
+            panic!("cache construction must not clear the store")
+        }
+    }
+    for load in [true, false] {
+        let canned = Canned::new((200, MASTER), (200, "{}"));
+        let calls = canned.calls.clone();
+        let error = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(Arc::new(canned))
+                .session_store(Arc::new(PanicStore { load })),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::SessionStore);
+        assert!(error.to_string().contains("session store task failed"));
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(!load));
+    }
 }

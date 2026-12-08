@@ -85,6 +85,23 @@ async fn native_url_encoding_and_host() {
     );
     assert!(mock.calls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn malformed_authorization_success_is_rejected_without_echoing_the_payload() {
+    let (client, mock) = setup().await;
+    mock.replies.lock().unwrap().push_back((
+        200,
+        r#"{"authorizationToken":["download-token-canary"]}"#.into(),
+    ));
+    let error = client
+        .urls()
+        .auth_token(&bucket_id(), "photo.png", Duration::from_secs(60))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Serialization);
+    assert!(!format!("{error:?}").contains("download-token-canary"));
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+}
 #[tokio::test]
 async fn native_url_by_id_and_empty_rejection() {
     let (client, _) = setup().await;

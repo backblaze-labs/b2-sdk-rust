@@ -119,3 +119,7 @@ impl TryFrom<Encryption> for DefaultServerSideEncryption {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "encryption_tests.rs"]
+mod tests;

@@ -28,6 +28,7 @@
           { "context": "verify" },
           { "context": "msrv" },
           { "context": "mutation-diff" },
+          { "context": "coverage" },
           { "context": "changelog" },
           { "context": "release-tests" },
           { "context": "review-risk" },
