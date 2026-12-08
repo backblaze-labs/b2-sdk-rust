@@ -512,6 +512,10 @@ impl SyncResult {
         &self.uploaded
     }
     /// Uploaded files whose integrity could not be verified.
+    ///
+    /// Each path is also in [`Self::uploaded`], and its bytes are included in
+    /// [`Self::bytes_uploaded`]. Do not add these lists or subtract these bytes
+    /// when calculating the total uploaded files or bytes.
     pub fn unverified(&self) -> &[String] {
         &self.unverified
     }
