@@ -52,6 +52,17 @@ mod tests {
     use super::*;
     use futures_util::{StreamExt, pin_mut};
 
+    #[test]
+    fn continuation_cursor_rejects_a_cycle_across_distinct_pages() {
+        let mut seen = HashSet::new();
+        check_cursor(&mut seen, Some("first"), "repeated cursor").unwrap();
+        check_cursor(&mut seen, Some("second"), "repeated cursor").unwrap();
+        let error = check_cursor(&mut seen, Some("first"), "repeated cursor").unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+        assert!(error.to_string().contains("repeated cursor"));
+        assert_eq!(seen.len(), 2);
+    }
+
     #[tokio::test]
     async fn response_bounds_listing_yields_more_than_ten_thousand_pages() {
         const PAGES: usize = 10_001;
