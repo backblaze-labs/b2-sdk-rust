@@ -112,7 +112,7 @@ fn unique_name() -> String {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_micros();
-    format!("rust-sdk-{}-{time}-{sequence}", std::process::id())
+    format!("rust-sdk-ci-{}-{time}-{sequence}", std::process::id())
 }
 
 struct Fixture {
@@ -636,11 +636,12 @@ async fn localhost_origin_is_accepted() {
 }
 
 #[derive(Debug, Default)]
-struct CleanupTransport {
+struct HarnessTransport {
+    api_url: Option<&'static str>,
     calls: std::sync::Mutex<Vec<String>>,
 }
 
-impl b2_sdk::transport::HttpTransport for CleanupTransport {
+impl b2_sdk::transport::HttpTransport for HarnessTransport {
     fn execute(
         &self,
         request: http::Request<Bytes>,
@@ -650,7 +651,22 @@ impl b2_sdk::transport::HttpTransport for CleanupTransport {
     > {
         let endpoint = request.uri().path().rsplit('/').next().unwrap();
         let mut calls = self.calls.lock().unwrap();
+        let auth_body;
         let (status, body) = match endpoint {
+            "b2_authorize_account" if self.api_url.is_some() => {
+                let mut auth: serde_json::Value =
+                    serde_json::from_str(include_str!("fixtures/v4/authorize_account_master.json"))
+                        .unwrap();
+                let storage = &mut auth["apiInfo"]["storageApi"];
+                storage["apiUrl"] = serde_json::json!(self.api_url);
+                storage["downloadUrl"] = serde_json::json!("http://elsewhere.invalid:18080");
+                auth_body = auth.to_string();
+                (200, auth_body.as_str())
+            }
+            "b2_get_upload_url" => (
+                200,
+                r#"{"bucketId":"bucket","authorizationToken":"fixture","uploadUrl":"http://elsewhere.invalid:18080/upload"}"#,
+            ),
             "b2_authorize_account" => (
                 200,
                 include_str!("fixtures/v4/authorize_account_master.json"),
@@ -679,15 +695,29 @@ impl b2_sdk::transport::HttpTransport for CleanupTransport {
         calls.push(endpoint.to_owned());
         let response = http::Response::builder()
             .status(status)
-            .body(Bytes::from_static(body.as_bytes()))
+            .body(Bytes::copy_from_slice(body.as_bytes()))
             .unwrap();
         Box::pin(async move { Ok(response) })
+    }
+
+    fn execute_stream(
+        &self,
+        _: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
+        panic!("unexpected streaming download reached the backend");
+    }
+
+    fn execute_upload(
+        &self,
+        _: Request<RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        panic!("unexpected upload reached the backend");
     }
 }
 
 #[tokio::test]
 async fn invalid_origin_is_rejected_before_authorize() {
-    let transport = std::sync::Arc::new(CleanupTransport::default());
+    let transport = std::sync::Arc::new(HarnessTransport::default());
     for base in [
         "http://attacker.invalid:18080",
         "http://localhost",
@@ -717,7 +747,7 @@ async fn invalid_origin_is_rejected_before_authorize() {
 
 #[tokio::test]
 async fn cleanup_reports_listing_failure_and_keeps_bucket_for_retry() {
-    let transport = std::sync::Arc::new(CleanupTransport::default());
+    let transport = std::sync::Arc::new(HarnessTransport::default());
     let client = Client::new(
         "id",
         "test-key",
@@ -767,7 +797,10 @@ async fn cleanup_reports_listing_failure_and_keeps_bucket_for_retry() {
 async fn authorize_response_cannot_redirect_api_calls_outside_simulator() {
     // The canned authorize response advertises an off-loopback apiUrl. Its
     // scripted backend would accept this call if the transport delegated it.
-    let backend = std::sync::Arc::new(CleanupTransport::default());
+    let backend = Arc::new(HarnessTransport {
+        api_url: Some("http://elsewhere.invalid:18080"),
+        ..Default::default()
+    });
     let client = authorize_simulator("http://localhost:18080", backend.clone())
         .await
         .unwrap();
@@ -781,7 +814,7 @@ async fn authorize_response_cannot_redirect_api_calls_outside_simulator() {
 
 #[tokio::test]
 async fn all_transport_methods_reject_other_destinations() {
-    let backend = Arc::new(CleanupTransport::default());
+    let backend = Arc::new(HarnessTransport::default());
     let pinned = LoopbackPinnedTransport {
         port: 18080,
         inner: backend.clone(),
@@ -800,4 +833,53 @@ async fn all_transport_methods_reject_other_destinations() {
         );
     }
     assert!(backend.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejects_advertised_download_destination() {
+    let backend = Arc::new(HarnessTransport {
+        api_url: Some("http://localhost:18080"),
+        ..Default::default()
+    });
+    let client = authorize_simulator("http://localhost:18080", backend.clone())
+        .await
+        .unwrap();
+    let id = b2_sdk::types::FileId::new("file").unwrap();
+    let result = client
+        .files()
+        .download_by_id(&id, DownloadOptions::default())
+        .await;
+    assert_eq!(
+        result
+            .err()
+            .expect("accepted off-loopback downloadUrl")
+            .kind(),
+        b2_sdk::ErrorKind::Transport
+    );
+    assert_eq!(*backend.calls.lock().unwrap(), ["b2_authorize_account"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejects_advertised_upload_destination() {
+    let backend = Arc::new(HarnessTransport {
+        api_url: Some("http://localhost:18080"),
+        ..Default::default()
+    });
+    let client = authorize_simulator("http://localhost:18080", backend.clone())
+        .await
+        .unwrap();
+    let bucket = BucketId::new("bucket").unwrap();
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "file",
+            Bytes::from_static(b"fixture"),
+            UploadOptions::default(),
+        )
+        .await;
+    assert_eq!(result.unwrap_err().kind(), b2_sdk::ErrorKind::Transport);
+    let calls = backend.calls.lock().unwrap();
+    assert_eq!(calls[0], "b2_authorize_account");
+    assert!(calls.contains(&"b2_get_upload_url".to_owned()));
 }
