@@ -1267,6 +1267,12 @@ async fn full_upload_url_cache_accepts_replacements_but_no_new_buckets() {
             .take_upload_url(&BucketId::new("bucket-64").unwrap())
             .is_none()
     );
+    let last = BucketId::new("bucket-63").unwrap();
+    let cached = client
+        .take_upload_url(&last)
+        .expect("the 64th bucket must be cached");
+    // Restore the entry so the replacement still runs against a full pool.
+    client.return_upload_url(&last, cached);
     let first = BucketId::new("bucket-0").unwrap();
     endpoint.bucket_id = first.clone();
     endpoint.upload_url = "https://example.invalid/replacement".into();

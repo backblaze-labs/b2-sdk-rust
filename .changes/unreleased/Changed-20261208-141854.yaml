@@ -1,3 +1,2 @@
 kind: Changed
-body: The release coverage job requires at least 95% SDK library line coverage.
-time: 2026-12-08T14:18:54.165522-06:00
+body: The CI coverage job enforces a line coverage floor for SDK library code, with test modules excluded.

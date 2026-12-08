@@ -39,15 +39,20 @@ complete and paste the output. If a test fails, fix the code, not the test.
 
 ## Line-coverage gate
 
-The Linux CI coverage job uses `cargo-llvm-cov` to measure SDK library code exercised by the
-all-feature unit, integration and loopback wire suites. The job fails below 95% library line
-coverage or when the run produces no nonempty coverage profiles. Live B2 tests require
-credentials and are outside the gate.
+The Linux CI coverage job measures SDK library code, test modules excluded. The all-feature
+unit, integration and loopback wire suites exercise the library. Their test bodies do not
+count toward its line coverage. The Linux run measured 94.31% (11,352 of 12,037 lines).
+The gate rounds that down to 94% and also fails if there are no nonempty coverage profiles.
+Live B2 tests require credentials and are outside the gate. Keep unit test bodies in files
+named `*_tests.rs` or `tests.rs` so the report can exclude them without dropping library lines.
 
 Run the threshold locally with matching LLVM tools installed:
 
 ```sh
-cargo llvm-cov --locked --all-features --lib --tests --fail-under-lines 95 --show-missing-lines
+cargo llvm-cov clean --workspace
+cargo llvm-cov --locked --all-features --lib --tests --no-report
+find target/llvm-cov-target -type f -name '*.profraw' -exec chmod u+r {} +
+cargo llvm-cov report --ignore-filename-regex '(_tests|/tests)\.rs$' --fail-under-lines 94 --show-missing-lines
 ```
 
 The job log and summary list coverage by source file and identify missing lines. When profile
@@ -64,9 +69,9 @@ still determine which code is compiled.
 | --- | --- |
 | Unsupported-target `platform_guard` in `src/sync/mod.rs` | The diagnostic only runs when the target is neither Linux, macOS nor Windows. A target-specific `cfg` keeps it out of the Linux build. |
 
-The crate-wide zero-survivor mutation gate tracked in
-[#168](https://github.com/backblaze-labs/b2-sdk-rust/issues/168) backs line coverage by checking
-that tests detect changes to the code they exercise.
+Line coverage shows which library lines ran. Mutation testing checks whether the
+assertions detect changes to those lines. A separate crate-wide mutation gate is proposed
+in [#168](https://github.com/backblaze-labs/b2-sdk-rust/issues/168).
 
 ## The in-crate simulator
 

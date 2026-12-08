@@ -28,9 +28,11 @@ class CoverageWorkflowTests(unittest.TestCase):
             cargo.write_text(
                 '#!/bin/bash\n'
                 'test "$1 $2" = "llvm-cov report" || exit 99\n'
+                'test "$3" = "--ignore-filename-regex" || exit 99\n'
+                "test \"$4\" = '(_tests|/tests)\\.rs$' || exit 99\n"
                 'case " $* " in\n'
                 '  *" --html "*) mkdir -p coverage/html; touch coverage/html/index.html ;;\n'
-                '  *" --fail-under-lines 95 --show-missing-lines "*)\n'
+                '  *" --fail-under-lines 94 --show-missing-lines "*)\n'
                 '    echo "example.rs: line 10"; exit "$COVERAGE_STATUS" ;;\n'
                 '  *) exit 99 ;;\n'
                 'esac\n'

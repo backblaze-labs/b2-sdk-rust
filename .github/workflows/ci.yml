@@ -73,14 +73,14 @@ jobs:
           # A permissions test changes its subprocess umask, which can make its profile unreadable.
           find "$profile_dir" -type f -name '*.profraw' -exec chmod u+r {} +
           status=0
-          cargo llvm-cov report --fail-under-lines 95 --show-missing-lines 2>&1 | tee coverage/summary.txt || status=$?
+          cargo llvm-cov report --ignore-filename-regex '(_tests|/tests)\.rs$' --fail-under-lines 94 --show-missing-lines 2>&1 | tee coverage/summary.txt || status=$?
           {
             echo '## SDK library line coverage by source file'
             echo '```text'
             cat coverage/summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          cargo llvm-cov report --html --output-dir coverage/html || status=$?
+          cargo llvm-cov report --ignore-filename-regex '(_tests|/tests)\.rs$' --html --output-dir coverage/html || status=$?
           exit "$status"
       - name: Upload coverage report
         if: ${{ always() }}
