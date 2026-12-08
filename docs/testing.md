@@ -64,7 +64,8 @@ B2SIM_URL=http://127.0.0.1:18080 bash scripts/test-standalone-simulator.sh
 ```
 
 The suite uses the simulator's fixed test credential. The runner binds a new simulator to
-`127.0.0.1` and accepts a loopback HTTP origin (`127.0.0.1` or `localhost`) when reusing one.
+`127.0.0.1`. The test client accepts only HTTP origins on `127.0.0.1` or `localhost` with
+an explicit nonzero port.
 The direct Cargo tests are ignored in the default suite and explicitly selected by this runner.
 Missing configuration, failed authorization, and unexpected API errors fail the standalone run.
 

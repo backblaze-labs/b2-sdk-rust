@@ -17,15 +17,34 @@ async fn client() -> Client {
 }
 
 async fn client_at(base: &str) -> Client {
+    authorize_simulator(base, ClientOptions::new())
+        .await
+        .expect("authorize with the standalone simulator's test credential")
+}
+
+async fn authorize_simulator(base: &str, options: ClientOptions) -> Result<Client, String> {
+    // Parse the authority separately so an explicit default port (80) is preserved.
+    let origin = base.strip_prefix("http://");
+    let is_loopback = origin.is_some_and(|origin| {
+        let authority = origin.strip_suffix('/').unwrap_or(origin);
+        let Ok(parsed) = authority.parse::<http::uri::Authority>() else {
+            return false;
+        };
+        matches!(parsed.host(), "127.0.0.1" | "localhost")
+            && !authority.contains('@')
+            && parsed.port_u16().is_some_and(|port| port != 0)
+    });
+    if !is_loopback {
+        return Err("B2SIM_URL must be an HTTP origin on 127.0.0.1 or localhost with an explicit nonzero port".into());
+    }
+
     Client::new(
         "sim-test-id",
         "sim-test-secret",
-        ClientOptions::new()
-            .api_base(base.to_owned())
-            .danger_accept_any_host(),
+        options.api_base(base.to_owned()).danger_accept_any_host(),
     )
     .await
-    .expect("authorize with the standalone simulator's test credential")
+    .map_err(|error| error.to_string())
 }
 
 fn unique_name() -> String {
@@ -85,78 +104,100 @@ impl Fixture {
             -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>,
     ) -> std::thread::Result<T> {
         let result = AssertUnwindSafe(body(self)).catch_unwind().await;
-        self.cleanup().await;
-        result
+        match (result, self.cleanup().await) {
+            (Ok(_), Err(error)) => panic!("{error}"),
+            (Err(panic), Err(error)) => {
+                eprintln!("{error}");
+                Err(panic)
+            }
+            (result, Ok(())) => result,
+        }
     }
 
-    async fn cleanup(&mut self) {
+    async fn cleanup(&mut self) -> Result<(), String> {
         for key in self.keys.drain(..) {
             if let Err(error) = self.client.keys().delete(&key).await {
                 eprintln!("cleanup key: {error}");
             }
         }
-        for bucket in self.buckets.drain(..) {
-            let body = serde_json::json!({"bucketId": bucket}).to_string();
-            match self
-                .client
-                .send_api("b2_list_unfinished_large_files", Bytes::from(body))
-                .await
-            {
-                Ok(response) if response.status().is_success() => {
-                    match serde_json::from_slice::<serde_json::Value>(response.body()) {
-                        Ok(page) => {
-                            if let Some(uploads) = page["files"].as_array() {
-                                for upload in uploads {
-                                    let body =
-                                        serde_json::json!({"fileId": upload["fileId"]}).to_string();
-                                    match self
-                                        .client
-                                        .send_api("b2_cancel_large_file", Bytes::from(body))
-                                        .await
-                                    {
-                                        Ok(response) if response.status().is_success() => {}
-                                        Ok(response) => eprintln!(
-                                            "cleanup unfinished upload: HTTP {}",
-                                            response.status()
-                                        ),
-                                        Err(error) => {
-                                            eprintln!("cleanup unfinished upload: {error}")
-                                        }
+        let mut errors = Vec::new();
+        for bucket in std::mem::take(&mut self.buckets) {
+            if let Err(error) = self.cleanup_bucket(&bucket).await {
+                errors.push(format!("cleanup bucket {}: {error}", bucket.as_str()));
+                self.buckets.push(bucket);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+
+    async fn cleanup_bucket(&self, bucket: &BucketId) -> Result<(), String> {
+        let body = serde_json::json!({"bucketId": bucket}).to_string();
+        match self
+            .client
+            .send_api("b2_list_unfinished_large_files", Bytes::from(body))
+            .await
+        {
+            Ok(response) if response.status().is_success() => {
+                match serde_json::from_slice::<serde_json::Value>(response.body()) {
+                    Ok(page) => {
+                        if let Some(uploads) = page["files"].as_array() {
+                            for upload in uploads {
+                                let body =
+                                    serde_json::json!({"fileId": upload["fileId"]}).to_string();
+                                match self
+                                    .client
+                                    .send_api("b2_cancel_large_file", Bytes::from(body))
+                                    .await
+                                {
+                                    Ok(response) if response.status().is_success() => {}
+                                    Ok(response) => eprintln!(
+                                        "cleanup unfinished upload: HTTP {}",
+                                        response.status()
+                                    ),
+                                    Err(error) => {
+                                        eprintln!("cleanup unfinished upload: {error}")
                                     }
                                 }
                             }
                         }
-                        Err(error) => eprintln!("cleanup unfinished listing: {error}"),
                     }
-                }
-                Ok(response) => eprintln!("cleanup unfinished listing: HTTP {}", response.status()),
-                Err(error) => eprintln!("cleanup unfinished listing: {error}"),
-            }
-            let files = self.client.files();
-            if let Ok(stream) = files.list_versions(&bucket, ListOptions::default())
-                && let Ok(entries) = stream.try_collect::<Vec<_>>().await
-            {
-                for entry in entries {
-                    let (id, name) = match entry {
-                        b2_sdk::files::FileEntry::File(file) => (file.file_id, file.file_name),
-                        b2_sdk::files::FileEntry::HideMarker(marker)
-                        | b2_sdk::files::FileEntry::Started(marker) => {
-                            (marker.file_id, marker.file_name)
-                        }
-                        _ => continue,
-                    };
-                    let _ = files
-                        .update_legal_hold(&id, &name, b2_sdk::types::LegalHold::Off)
-                        .await;
-                    if let Err(error) = files.delete_version(&id, &name, Default::default()).await {
-                        eprintln!("cleanup file: {error}");
-                    }
+                    Err(error) => eprintln!("cleanup unfinished listing: {error}"),
                 }
             }
-            if let Err(error) = self.client.buckets().delete(&bucket).await {
-                eprintln!("cleanup bucket: {error}");
+            Ok(response) => eprintln!("cleanup unfinished listing: HTTP {}", response.status()),
+            Err(error) => eprintln!("cleanup unfinished listing: {error}"),
+        }
+        let files = self.client.files();
+        let entries = files
+            .list_versions(bucket, ListOptions::default())
+            .map_err(|error| format!("list_versions: {error}"))?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(|error| format!("list_versions stream: {error}"))?;
+        for entry in entries {
+            let (id, name) = match entry {
+                b2_sdk::files::FileEntry::File(file) => (file.file_id, file.file_name),
+                b2_sdk::files::FileEntry::HideMarker(marker)
+                | b2_sdk::files::FileEntry::Started(marker) => (marker.file_id, marker.file_name),
+                _ => continue,
+            };
+            let _ = files
+                .update_legal_hold(&id, &name, b2_sdk::types::LegalHold::Off)
+                .await;
+            if let Err(error) = files.delete_version(&id, &name, Default::default()).await {
+                eprintln!("cleanup file: {error}");
             }
         }
+        self.client
+            .buckets()
+            .delete(bucket)
+            .await
+            .map(|_| ())
+            .map_err(|error| format!("delete bucket: {error}"))
     }
 }
 
@@ -531,4 +572,133 @@ async fn localhost_origin_is_accepted() {
         .replace("127.0.0.1", "localhost");
     let client = client_at(&origin).await;
     assert!(!client.account_id().as_str().is_empty());
+}
+
+#[derive(Debug, Default)]
+struct CleanupTransport {
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl b2_sdk::transport::HttpTransport for CleanupTransport {
+    fn execute(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        let endpoint = request.uri().path().rsplit('/').next().unwrap();
+        let mut calls = self.calls.lock().unwrap();
+        let (status, body) = match endpoint {
+            "b2_authorize_account" => (
+                200,
+                include_str!("fixtures/v4/authorize_account_master.json"),
+            ),
+            "b2_list_unfinished_large_files" => (200, r#"{"files":[]}"#),
+            "b2_list_file_versions" if !calls.iter().any(|call| call == endpoint) => (
+                400,
+                r#"{"status":400,"code":"bad_request","message":"scripted listing error"}"#,
+            ),
+            "b2_list_file_versions" => (200, r#"{"files":[]}"#),
+            "b2_delete_bucket"
+                if calls
+                    .iter()
+                    .filter(|call| *call == "b2_list_file_versions")
+                    .count()
+                    == 1 =>
+            {
+                (
+                    400,
+                    include_str!("fixtures/v4/delete_bucket_non_empty.json"),
+                )
+            }
+            "b2_delete_bucket" => (200, include_str!("fixtures/v4/create_bucket.json")),
+            _ => panic!("unexpected endpoint {endpoint}"),
+        };
+        calls.push(endpoint.to_owned());
+        let response = http::Response::builder()
+            .status(status)
+            .body(Bytes::from_static(body.as_bytes()))
+            .unwrap();
+        Box::pin(async move { Ok(response) })
+    }
+}
+
+#[tokio::test]
+async fn invalid_origin_is_rejected_before_authorize() {
+    let transport = std::sync::Arc::new(CleanupTransport::default());
+    for base in [
+        "http://attacker.invalid:18080",
+        "http://localhost",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:65536",
+        "https://127.0.0.1:18080",
+        "http://localhost:18080/path",
+        "http://localhost:18080/?query",
+        "http://localhost:18080/#fragment",
+        "http://user@localhost:18080",
+        "http://localhost:18080@attacker.invalid:18080",
+    ] {
+        let outcome =
+            authorize_simulator(base, ClientOptions::new().transport(transport.clone())).await;
+        assert!(
+            transport.calls.lock().unwrap().is_empty(),
+            "attempted authorization for {base}"
+        );
+        assert!(outcome.is_err(), "accepted {base}");
+    }
+
+    for base in ["http://127.0.0.1:80", "http://localhost:18080/"] {
+        authorize_simulator(base, ClientOptions::new().transport(transport.clone()))
+            .await
+            .unwrap_or_else(|error| panic!("rejected {base}: {error}"));
+    }
+}
+
+#[tokio::test]
+async fn cleanup_reports_listing_failure_and_keeps_bucket_for_retry() {
+    let transport = std::sync::Arc::new(CleanupTransport::default());
+    let client = Client::new(
+        "id",
+        "test-key",
+        ClientOptions::new().transport(transport.clone()),
+    )
+    .await
+    .unwrap();
+    let mut fixture = Fixture::new(client);
+    let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    let outcome = AssertUnwindSafe(fixture.run(|fixture| {
+        Box::pin(async {
+            fixture.buckets.push(bucket);
+        })
+    }))
+    .catch_unwind()
+    .await;
+    let panic = outcome.expect_err("a list_versions error must fail the fixture run");
+    assert!(
+        panic
+            .downcast_ref::<String>()
+            .unwrap()
+            .contains("scripted listing error")
+    );
+    assert_eq!(
+        fixture.buckets.len(),
+        1,
+        "keep the bucket for cleanup retry"
+    );
+    assert!(
+        !transport
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call == "b2_delete_bucket")
+    );
+
+    fixture.run(|_| Box::pin(async {})).await.unwrap();
+    assert!(fixture.buckets.is_empty());
+    assert_eq!(
+        transport.calls.lock().unwrap().last().unwrap(),
+        "b2_delete_bucket"
+    );
 }
