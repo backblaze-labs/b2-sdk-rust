@@ -1756,57 +1756,58 @@ async fn dot_segments_preserve_the_requested_bucket_and_name() {
     assert_eq!(mock.requests.lock().unwrap().len(), 5);
 }
 
+#[derive(Debug)]
+struct DownloadDenial {
+    status: u16,
+    body: Bytes,
+    auth: Mutex<usize>,
+    calls: Mutex<usize>,
+}
+impl HttpTransport for DownloadDenial {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        let auth = request.uri().path().ends_with("b2_authorize_account");
+        let response = if auth {
+            *self.auth.lock().unwrap() += 1;
+            Response::new(Bytes::copy_from_slice(include_bytes!(
+                "fixtures/v4/authorize_account_master.json"
+            )))
+        } else {
+            *self.calls.lock().unwrap() += 1;
+            Response::builder()
+                .status(self.status)
+                .body(self.body.clone())
+                .unwrap()
+        };
+        Box::pin(async move { Ok(response) })
+    }
+    fn execute_stream(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>> {
+        let future = self.execute(request);
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            let (parts, body) = future.await?.into_parts();
+            let stream: b2_sdk::transport::ResponseBody =
+                Box::pin(futures_util::stream::once(async move { Ok(body) }));
+            Ok(Response::from_parts(parts, stream))
+        })
+    }
+}
+
 #[tokio::test]
 async fn download_401_refresh_is_bounded_and_selective() {
-    #[derive(Debug)]
-    struct Unauthorized {
-        code: &'static str,
-        auth: Mutex<usize>,
-        calls: Mutex<usize>,
-    }
-    impl HttpTransport for Unauthorized {
-        fn execute(
-            &self,
-            request: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
-            let auth = request.uri().path().ends_with("b2_authorize_account");
-            let response = if auth {
-                *self.auth.lock().unwrap() += 1;
-                Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
-                )))
-            } else {
-                *self.calls.lock().unwrap() += 1;
-                Response::builder()
-                    .status(401)
-                    .body(Bytes::from(format!(
-                        r#"{{"status":401,"code":"{}","message":"denied"}}"#,
-                        self.code
-                    )))
-                    .unwrap()
-            };
-            Box::pin(async move { Ok(response) })
-        }
-        fn execute_stream(
-            &self,
-            request: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
-        {
-            let future = self.execute(request);
-            Box::pin(async move {
-                tokio::task::yield_now().await;
-                let (parts, body) = future.await?.into_parts();
-                let stream: b2_sdk::transport::ResponseBody =
-                    Box::pin(futures_util::stream::once(async move { Ok(body) }));
-                Ok(Response::from_parts(parts, stream))
-            })
-        }
-    }
     for (code, expected_auth, expected_calls) in
         [("expired_auth_token", 2, 2), ("unauthorized", 1, 1)]
     {
-        let mock = Arc::new(Unauthorized {
-            code,
+        let mock = Arc::new(DownloadDenial {
+            status: 401,
+            body: Bytes::from(format!(
+                r#"{{"status":401,"code":"{code}","message":"denied"}}"#
+            )),
             auth: Mutex::new(0),
             calls: Mutex::new(0),
         });
@@ -1831,6 +1832,41 @@ async fn download_401_refresh_is_bounded_and_selective() {
         assert_eq!(error.status(), Some(401));
         assert_eq!(*mock.auth.lock().unwrap(), expected_auth);
         assert_eq!(*mock.calls.lock().unwrap(), expected_calls);
+    }
+}
+
+#[tokio::test]
+async fn download_error_body_limit_includes_exactly_64_kib() {
+    for status in [401, 403] {
+        for (length, expected_code) in [(65_536, Some("access_denied")), (65_537, None)] {
+            let mut body = br#"{"code":"access_denied","message":"denied"}"#.to_vec();
+            body.resize(length, b' ');
+            let mock = Arc::new(DownloadDenial {
+                status,
+                body: body.into(),
+                auth: Mutex::new(0),
+                calls: Mutex::new(0),
+            });
+            let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+                .await
+                .unwrap();
+            let error = client
+                .files()
+                .download_content(
+                    &BucketName::new("bucket").unwrap(),
+                    "name",
+                    DownloadOptions::default(),
+                )
+                .await
+                .err()
+                .expect("the service denied the download");
+            assert_eq!(error.status(), Some(status));
+            assert_eq!(
+                error.b2_code(),
+                expected_code,
+                "{status} with {length} bytes"
+            );
+        }
     }
 }
 
