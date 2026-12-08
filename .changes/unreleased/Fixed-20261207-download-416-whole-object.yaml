@@ -1,5 +1,0 @@
-kind: Fixed
-body: >-
-  Whole-object downloads surface an HTTP 416 range-not-satisfiable response as an
-  error instead of returning an empty stream. Requests that sent a `Range` header
-  are unaffected.

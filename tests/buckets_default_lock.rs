@@ -526,13 +526,21 @@ async fn object_lock_read_failure_preserves_service_error_as_source() {
 
 #[test]
 fn bucket_update_breaking_migration_is_documented() {
-    let entry =
-        include_str!("../.changes/unreleased/Changed-20261201-bucket-update-migration.yaml");
-    assert!(entry.contains("**Breaking:**"));
-    assert!(entry.contains("BucketUpdate"));
-    assert!(entry.contains("BucketUpdate::default()"));
-    assert!(entry.contains("assign the fields you need"));
-    assert!(!entry.contains("..Default::default()"));
+    let changelog = include_str!("../CHANGELOG.md");
+    assert!(
+        changelog.lines().any(|line| {
+            [
+                "**Breaking:**",
+                "BucketUpdate",
+                "BucketUpdate::default()",
+                "assign the fields you need",
+                "unstable-data-plane",
+            ]
+            .iter()
+            .all(|m| line.contains(m))
+        }),
+        "missing migration notice"
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -1,3 +1,0 @@
-kind: Fixed
-body: Report the unfinished file ID when multipart cleanup fails or times out with resume disabled.
-time: 2026-12-02T00:00:00Z

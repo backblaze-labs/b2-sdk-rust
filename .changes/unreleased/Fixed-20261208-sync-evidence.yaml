@@ -1,3 +1,0 @@
-kind: Fixed
-body: >-
-  Restrict sync checksum fallback and expose uploads without verified integrity via SyncResult::unverified().

@@ -1,4 +1,0 @@
-kind: Fixed
-body: >-
-  Parallel downloads resolve SHA-1 verification before returning the final chunk. A mismatch
-  returns ChecksumMismatch in place of that chunk. Empty files are checked during setup.

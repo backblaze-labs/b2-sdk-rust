@@ -1,3 +1,0 @@
-kind: Changed
-body: "Session refresh now continues after cache clear or save failures; drain Client::take_persistence_warnings to observe them. FileStore clearing is best-effort and key-matched."
-time: 2026-12-01T14:00:00-06:00

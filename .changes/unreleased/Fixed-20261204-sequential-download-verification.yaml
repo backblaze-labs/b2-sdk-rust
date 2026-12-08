@@ -1,4 +1,0 @@
-kind: Fixed
-body: >-
-  Sequential downloads check the whole-object SHA-1 before delivering the final chunk
-  and reject partial 206 responses to whole-object requests.

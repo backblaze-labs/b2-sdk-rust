@@ -1,3 +1,0 @@
-kind: Fixed
-body: Preserve the underlying B2 error when a bucket read fails during Object Lock or replication updates.
-time: 2026-12-01T15:30:00-06:00

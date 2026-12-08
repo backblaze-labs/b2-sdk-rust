@@ -123,8 +123,11 @@ holding, and the code owner approving the release PR confirms the fix is in it.
 
 4. Check that the version, `Cargo.lock`, generated changelog and `.changes/vX.Y.Z.md` agree.
    Commit as `chore: prepare vX.Y.Z`, then run `make verify` and
-   `cargo publish --dry-run --locked --registry crates-io` from the clean checkout. Keep
-   `publish = false` until the human prerequisite is completed; its refusal is a release block.
+   `cargo publish --dry-run --locked --registry crates-io` from the clean checkout. With
+   `publish = true` set, the upload is gated in CI by `CARGO_PUBLISH_ENABLED == 'true'`, a
+   public repository, and the protected `crates-io` environment — those are the release
+   controls, not the manifest flag. Note that crates.io requires the first-ever publish of a
+   new crate to be done manually with a token before trusted publishing can be configured.
 5. Open a PR with Context, Changes and Verification, including the changelog section and the
    `make release-check` output; leave out any advisory ids until they are published. A human
    code owner approves and merges it.

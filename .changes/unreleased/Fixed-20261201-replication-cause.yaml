@@ -1,3 +1,0 @@
-kind: Fixed
-body: Preserve the source failure when replication setup partially updates the destination.
-time: 2026-12-01T00:51:00Z

@@ -1,3 +1,0 @@
-kind: Fixed
-body: Reject incomplete parallel download chunks and require evidence of an empty object when the initial range response lacks a total.
-time: 2026-12-08T12:00:00Z

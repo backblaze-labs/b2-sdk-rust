@@ -1,3 +1,0 @@
-kind: Added
-body: Add the errors-and-retries foundation - a single public Error with a boxed inner (one pointer wide), a non_exhaustive ErrorKind, and classification accessors (status, b2_code, request_id, retry_after, is_retryable) over a preserved source chain; and the operation-level retry executor with exponential backoff (1s base, 64s cap, +/-10% jitter), Retry-After handling clamped to 64s, idempotency-aware retries, upload-URL renewal instead of re-login, and b2_finish_large_file timeout reconciliation.
-time: 2026-11-30T16:00:00.000000-06:00

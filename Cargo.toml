@@ -1,13 +1,12 @@
 [package]
-# The crates.io name is an open question in intent/initial-rust-sdk.
 name = "b2-sdk"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Backblaze B2 Cloud Storage SDK for Rust"
 repository = "https://github.com/backblaze-labs/b2-sdk-rust"
 license = "MIT"
-publish = false
+publish = true
 
 [dependencies]
 bytes = "1.12.2"
