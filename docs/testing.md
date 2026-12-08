@@ -86,9 +86,13 @@ an empty `200`, must not satisfy an assertion meant for a specific failure.
 ## Mutation checks
 
 The release gate is zero unjustified survivors. The **Mutations** workflow checks each PR and
-merge group with `--in-diff`. The nightly and manually dispatched runs shard the entire crate with
-all features enabled, including Preview and the simulator. Each shard runs the offline unit,
-integration and wire tests. CI fails on a missed mutant, timeout, or failed unmutated baseline.
+merge group with `--in-diff`. Nightly runs, manual runs, and pushes of batched release notes to main shard the entire crate with
+all features enabled, including Preview and the simulator. Ubuntu runs the complete inventory
+against the offline unit, integration and wire tests. A Windows runner also tests the session
+store's replacement and sharing-violation paths against its native filesystem, using the library
+and persistence suites. The non-Unix permission branches have no platform-specific operation.
+The portable suites exercise the other-Unix permission restoration and the unsupported-platform
+sync result directly. Neither requires an exclusion or a macOS runner. CI fails on a missed mutant, timeout, or failed unmutated baseline.
 Cargo reports mutants that fail to compile as **unviable**. Report them separately from kills.
 
 To reproduce the CI run locally, start in a clean checkout without live B2 credentials:
@@ -113,7 +117,8 @@ a successful full run on the release commit. See [RELEASE.md](../RELEASE.md#step
 
 The reviewed skip annotations in [the mutation configuration](../.cargo/mutants.toml) match the
 individual operator substitution. A function-wide skip would also remove other mutations in its
-parser. Use `cargo mutants --no-config --list` to inspect the original inventory.
+parser. A moved expression will be examined again until its exclusion is reviewed.
+Use `cargo mutants --no-config --list` to inspect the original inventory.
 
 | Function | Skipped substitution | Why the result is identical |
 | --- | --- | --- |

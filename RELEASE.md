@@ -131,7 +131,7 @@ holding, and the code owner approving the release PR confirms the fix is in it.
 5. Open a PR with Context, Changes and Verification, including the changelog section and the
    `make release-check` output; leave out any advisory ids until they are published. A human
    code owner approves and merges it.
-6. After it merges, check that the nightly or manually dispatched **Mutations** workflow passed
+6. After it merges, check that the **Mutations** workflow triggered by the batched release notes passed
    for the release PR's merge commit, then tag that exact commit:
 
    ```bash

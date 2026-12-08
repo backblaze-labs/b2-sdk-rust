@@ -583,25 +583,6 @@ fn io_error(message: &'static str, error: std::io::Error) -> crate::Error {
     crate::Error::stream_io(message).with_source(Box::new(error))
 }
 
-fn platform_guard() -> Result<(), crate::Error> {
-    if cfg!(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "windows"
-    )) {
-        Ok(())
-    } else {
-        Err(crate::Error::new(
-            crate::ErrorKind::Unsupported,
-            format!(
-                "sync is unsupported on {}/{}",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ),
-        ))
-    }
-}
-
 /// Synchronize a local directory to a bucket prefix without deleting remote objects.
 ///
 /// A differing local file replaces the current remote version even if the remote version is newer.
@@ -639,29 +620,31 @@ pub async fn sync(
     let (comparator, concurrency) = options
         .validate()
         .map_err(|error| SyncError::new(error, SyncResult::default()))?;
-    platform_guard().map_err(|error| SyncError::new(error, SyncResult::default()))?;
-    sync_platform(
-        client,
-        bucket,
-        prefix,
-        root,
-        options,
-        comparator,
-        concurrency,
-    )
-    .await
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        sync_platform(
+            client,
+            bucket,
+            prefix,
+            root,
+            options,
+            comparator,
+            concurrency,
+        )
+        .await
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (client, bucket, prefix, root, comparator, concurrency);
+        unsupported_platform_sync()
+    }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-async fn sync_platform(
-    _client: &crate::Client,
-    _bucket: &crate::types::BucketId,
-    _prefix: &str,
-    _root: &std::path::Path,
-    _options: SyncOptions,
-    _comparator: Comparator,
-    _concurrency: usize,
-) -> Result<SyncResult, SyncError> {
+#[cfg(any(
+    test,
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows"))
+))]
+fn unsupported_platform_sync() -> Result<SyncResult, SyncError> {
     Err(SyncError::new(
         crate::Error::new(
             crate::ErrorKind::Unsupported,
@@ -1835,15 +1818,31 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    #[test]
-    fn supported_platform_guard_accepts_current_target() {
-        assert!(platform_guard().is_ok());
+    #[tokio::test]
+    async fn supported_platform_guard_accepts_current_target() {
+        let sim = crate::transport::Simulator::new();
+        let bucket = sim.seed("platform-check");
+        let client = crate::Client::new(
+            "id",
+            "simulator-key",
+            crate::ClientOptions::new()
+                .transport(std::sync::Arc::new(sim))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let result = sync(&client, &bucket, "", root.path(), SyncOptions::default())
+            .await
+            .unwrap();
+        assert!(result.failed().is_empty());
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     #[test]
     fn unsupported_platform_guard_reports_target() {
-        let error = platform_guard().unwrap_err();
+        let error = unsupported_platform_sync().unwrap_err();
+        assert!(error.result().uploaded().is_empty());
         assert_eq!(error.kind(), crate::ErrorKind::Unsupported);
         assert!(error.to_string().contains(std::env::consts::OS));
         assert!(error.to_string().contains(std::env::consts::ARCH));

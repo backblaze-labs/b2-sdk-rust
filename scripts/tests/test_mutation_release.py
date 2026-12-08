@@ -33,7 +33,7 @@ class MutationRelease(unittest.TestCase):
         self.assertEqual(result.returncode, expected_code, result.stdout + result.stderr)
 
     def test_accepts_full_run_for_candidate(self):
-        for event in ("schedule", "workflow_dispatch"):
+        for event in ("schedule", "workflow_dispatch", "push"):
             with self.subTest(event=event):
                 self.check_run([run_record(event=event)], 0)
 

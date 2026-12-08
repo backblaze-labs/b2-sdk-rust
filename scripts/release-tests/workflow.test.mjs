@@ -157,3 +157,8 @@ test('release verification requires a full mutation run for the verified commit'
   assert.equal(step.if, undefined);
   assert.equal(step['continue-on-error'], undefined);
 });
+
+test('the release commit schedules its own full mutation run when it reaches main', () => {
+  const mutations = parse(readFileSync(new URL('.github/workflows/mutations.yml', root), 'utf8'));
+  assert.deepEqual(mutations.on.push, { branches: ['main'], paths: ['.changes/v*.md'] });
+});

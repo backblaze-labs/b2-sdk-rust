@@ -7,7 +7,7 @@ runs=$(gh run list --workflow mutations.yml --branch main --commit "$sha" \
   --json headSha,headBranch,event,conclusion,url)
 if ! jq -er --arg sha "$sha" '
   map(select(.headSha == $sha and .headBranch == "main"
-             and (.event == "schedule" or .event == "workflow_dispatch")))
+             and (.event == "schedule" or .event == "workflow_dispatch" or .event == "push")))
   | first | select(.conclusion == "success") | .url
 ' <<< "$runs"; then
   echo "Release held: no green full mutation run for $sha. Run Mutations on main before tagging." >&2
