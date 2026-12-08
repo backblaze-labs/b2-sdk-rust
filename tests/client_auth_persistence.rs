@@ -51,6 +51,19 @@ fn corrupt_and_oversized_are_invalid_not_io() {
     }
 }
 #[test]
+fn file_store_loads_a_valid_document_at_the_one_mib_limit() {
+    let dir = private_tempdir();
+    let path = dir.path().join("session.json");
+    let store = FileStore::new(&path);
+    store.save(&session()).unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.resize(1024 * 1024, b' '); // JSON permits trailing whitespace.
+    std::fs::write(&path, bytes).unwrap();
+    let restored = store.load("synthetic-id").unwrap().unwrap();
+    assert_eq!(restored.allowed.name_prefix.as_deref(), Some("prefix/"));
+}
+
+#[test]
 fn oversized_save_preserves_previous_bytes() {
     let dir = private_tempdir();
     let path = dir.path().join("session.json");

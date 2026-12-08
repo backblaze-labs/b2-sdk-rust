@@ -67,6 +67,36 @@ fn assert_backoff_window(policy: &RetryPolicy, failed_try: u32, slept: Duration)
 
 // --- R5: try counts (5 and 20) and the backoff window ----------------------
 
+#[test]
+fn r5_backoff_doubles_until_the_sixty_four_second_cap() {
+    let policy = RetryPolicy::default();
+    for (failed_try, seconds) in [
+        (1, 1),
+        (2, 2),
+        (3, 4),
+        (6, 32),
+        (7, 64),
+        (8, 64),
+        (u32::MAX, 64),
+    ] {
+        assert_eq!(
+            policy.backoff(failed_try),
+            Duration::from_secs(seconds),
+            "try {failed_try}"
+        );
+    }
+}
+
+#[test]
+fn r5_jitter_scales_the_delay_before_applying_the_cap() {
+    let policy = RetryPolicy::default();
+    let delay = Duration::from_secs(2);
+    for (unit, millis) in [(0.0, 1800), (0.5, 2000), (0.75, 2100)] {
+        assert_eq!(policy.jittered(delay, unit), Duration::from_millis(millis));
+    }
+    assert_eq!(policy.jittered(policy.cap, 0.75), Duration::from_secs(64));
+}
+
 async fn run_all_failing(class: CallClass) -> (u32, Vec<Duration>) {
     let policy = RetryPolicy::default();
     let sleeper = RecordingSleeper::default();
@@ -121,6 +151,16 @@ async fn r5_transfer_runs_twenty_tries_with_cap() {
 }
 
 // --- R6: Retry-After overrides backoff, clamped to 64s ----------------------
+
+#[test]
+fn r6_only_408_429_and_server_errors_honor_retry_after() {
+    for status in [408, 429, 500, 599] {
+        assert!(super::policy::honors_retry_after(status), "{status}");
+    }
+    for status in [200, 407, 409, 428, 430, 499, 600] {
+        assert!(!super::policy::honors_retry_after(status), "{status}");
+    }
+}
 
 /// Fails try 1 with `err`, succeeds on try 2, and returns the single recorded sleep.
 async fn one_retry_sleep(err_for_try1: Error) -> Duration {

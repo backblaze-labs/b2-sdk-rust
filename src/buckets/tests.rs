@@ -104,11 +104,14 @@ async fn bucket_crud_r1_create_body_and_bucket_id() {
     let out = b.create("example-bucket", attrs).await.unwrap();
     assert_eq!(out.bucket.bucket_id.as_str(), "4a48fe8875c6214145260818");
     assert_eq!(out.bucket.revision, 1);
-    let (endpoint, body) = calls(&m).remove(1);
+    let requests = calls(&m);
+    assert_eq!(requests[0].0, "b2_list_buckets");
+    assert_eq!(requests[0].1["bucketName"], "example-bucket");
+    let (endpoint, body) = &requests[1];
     assert_eq!(endpoint, "b2_create_bucket");
     // Exactly the supplied fields: unset optional keys are omitted, the type defaults to private.
     assert_eq!(
-        body,
+        *body,
         json!({"accountId": "0123456789ab", "bucketName": "example-bucket",
                "bucketType": "allPrivate", "bucketInfo": {"team": "ai"}})
     );
@@ -205,8 +208,9 @@ async fn bucket_crud_r4_get_not_found_empty_and_other_name() {
 
 #[tokio::test]
 async fn bucket_crud_r4_get_returns_exact_match() {
-    let (b, _) = setup(MASTER, &[(200, LIST_ONE)]).await;
+    let (b, m) = setup(MASTER, &[(200, LIST_ONE)]).await;
     assert_eq!(b.get("example-bucket").await.unwrap().revision, 2);
+    assert_eq!(calls(&m)[0].1["bucketName"], "example-bucket");
 }
 
 fn single_field_updates() -> Vec<(&'static str, BucketUpdate, Value)> {
@@ -357,6 +361,22 @@ async fn bucket_crud_r10_restricted_key_lists_per_allowed_bucket() {
     b.list(&BucketFilter::default()).await.unwrap();
     assert_eq!(calls(&m).len(), 1);
     assert_eq!(calls(&m)[0].1["bucketId"], "4a48fe8875c6214145260818");
+}
+
+#[tokio::test]
+async fn bucket_crud_r10_restricted_key_keeps_an_explicit_filter() {
+    let (b, m) = setup(MULTI, &[(200, EMPTY_LIST), (200, EMPTY_LIST)]).await;
+    let filter = BucketFilter {
+        bucket_name: Some("example-bucket-a".into()),
+        ..Default::default()
+    };
+    b.list(&filter).await.unwrap();
+    let requests = calls(&m);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].1,
+        json!({"accountId": "0123456789ab", "bucketName": "example-bucket-a"})
+    );
 }
 
 #[tokio::test]

@@ -60,10 +60,25 @@ async fn client_inner_debug_redacts_api_base_userinfo() {
     let mut client = Client::new("test-id", "test-secret", options)
         .await
         .unwrap();
+    assert_eq!(format!("{client:?}"), "Client { .. }");
     // Public construction rejects userinfo. Set the private field to exercise its formatter.
     let inner = Arc::get_mut(&mut client.inner).unwrap();
     inner.api_base = API_BASE_WITH_USERINFO.to_owned();
     assert_api_base_debug_redacted(&format!("{inner:?}"));
+}
+
+#[tokio::test]
+async fn cloned_clients_assign_distinct_retry_seeds() {
+    let transport = Canned::new((200, MASTER), (200, "{}"));
+    let client = Client::new(
+        "test-id",
+        "test-secret",
+        ClientOptions::new().transport(Arc::new(transport)),
+    )
+    .await
+    .unwrap();
+    let clone = client.clone();
+    assert_ne!(client.inner.next_seed(), clone.inner.next_seed());
 }
 
 // --- test transports -------------------------------------------------------
