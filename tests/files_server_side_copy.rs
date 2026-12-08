@@ -736,58 +736,6 @@ async fn copy_sse_c_wrong_key_length() {
     assert!(b2_sdk::encryption::SseCustomerKey::try_from(&[0u8; 32][..]).is_ok());
 }
 #[tokio::test]
-#[ignore = "requires explicit live B2 credentials, existing SSE-C source, and customer keys"]
-async fn live_sse_c_rekey_roundtrip() {
-    use b2_sdk::files::download::DownloadOptions;
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use futures_util::StreamExt;
-    let value = |name: &str| std::env::var(name).expect("required live test setting missing");
-    let source_key = STANDARD
-        .decode(value("B2_COPY_SOURCE_KEY_BASE64"))
-        .expect("invalid source key");
-    let destination_key = STANDARD
-        .decode(value("B2_COPY_DEST_KEY_BASE64"))
-        .expect("invalid destination key");
-    let source_key = b2_sdk::encryption::SseCustomerKey::try_from(source_key.as_slice())
-        .expect("source key must be 32 bytes");
-    let destination_key = b2_sdk::encryption::SseCustomerKey::try_from(destination_key.as_slice())
-        .expect("destination key must be 32 bytes");
-    let expected = STANDARD
-        .decode(value("B2_COPY_EXPECTED_CONTENT_BASE64"))
-        .expect("invalid expected content");
-    let source = FileId::new(value("B2_COPY_SOURCE_FILE_ID")).unwrap();
-    let bucket = BucketId::new(value("B2_COPY_DEST_BUCKET_ID")).unwrap();
-    let client = Client::new(
-        value("B2_APPLICATION_KEY_ID"),
-        value("B2_APPLICATION_KEY"),
-        ClientOptions::new(),
-    )
-    .await
-    .unwrap();
-    let options = CopyOptions::default()
-        .source_sse(source_key, None)
-        .destination_sse(destination_key.clone(), Some("sdk-live-test".into()));
-    let copied = client
-        .files()
-        .copy(&source, &bucket, "sdk-demo/copy/live-rekey", options)
-        .await
-        .unwrap();
-    let mut reader = client
-        .files()
-        .download_by_id(
-            &copied.file_id,
-            DownloadOptions::default().sse_customer_key(destination_key),
-        )
-        .await
-        .unwrap();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = reader.next().await {
-        bytes.extend_from_slice(&chunk.unwrap());
-    }
-    assert!(bytes == expected, "copied content mismatch");
-}
-
-#[tokio::test]
 async fn copy_rekey_info_lookup_error_does_not_leak_key() {
     let (client, mock) = setup().await;
     mock.replies.lock().unwrap().push_back((

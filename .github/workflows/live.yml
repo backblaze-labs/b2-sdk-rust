@@ -1,0 +1,121 @@
+name: Live B2 integration tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * 5'
+
+permissions: {}
+
+concurrency:
+  group: live-tests
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test-live:
+    if: ${{ github.repository == 'backblaze-labs/b2-sdk-rust' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: live-tests
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check live credentials
+        id: creds
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+        run: |
+          if [[ -z "$B2_APPLICATION_KEY_ID" || -z "$B2_APPLICATION_KEY" ]]; then
+            echo '::error::The live-tests environment requires B2_APPLICATION_KEY_ID and B2_APPLICATION_KEY.'
+            exit 1
+          fi
+      - name: Build live test executable
+        id: build
+        run: |
+          rustup toolchain install stable --profile minimal
+          executable=$(cargo +stable test --locked --features unstable-data-plane --test live_b2 --no-run --message-format=json |
+            jq -er 'select(.reason == "compiler-artifact" and .target.name == "live_b2") | .executable // empty')
+          test -x "$executable"
+          printf 'executable=%s\n' "$executable" >> "$GITHUB_OUTPUT"
+      - name: Remove stale test buckets
+        id: pre
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
+        run: |
+          timeout 5m "$LIVE_TEST_BIN" --ignored --exact live_fixture_sweep --nocapture |
+            tee "$RUNNER_TEMP/b2-live-sweep.log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/b2-live-sweep.log"
+      - name: Run live integration tests
+        id: live
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
+        run: |
+          timeout 8m "$LIVE_TEST_BIN" --ignored --exact live_sse_c_rekey_roundtrip --nocapture |
+            tee "$RUNNER_TEMP/b2-live-test.log"
+          if ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/b2-live-test.log"; then
+            echo '::error::The required live SSE-C test did not pass.'
+            exit 1
+          fi
+      - name: Remove test buckets and verify cleanup
+        id: post
+        if: ${{ always() && steps.creds.outcome == 'success' && steps.build.outcome == 'success' }}
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
+        run: |
+          timeout 5m "$LIVE_TEST_BIN" --ignored --exact live_fixture_sweep --nocapture |
+            tee "$RUNNER_TEMP/b2-live-sweep.log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/b2-live-sweep.log"
+      - name: Report live test results
+        if: ${{ always() }}
+        env:
+          CREDENTIALS: ${{ steps.creds.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          PRE_SWEEP: ${{ steps.pre.outcome }}
+          LIVE_TEST: ${{ steps.live.outcome }}
+          POST_SWEEP: ${{ steps.post.outcome }}
+        run: |
+          {
+            echo '## Live B2 integration tests'
+            printf '\nCommit %s · trigger %s\n\n' "$GITHUB_SHA" "$GITHUB_EVENT_NAME"
+            echo '| Step | Result |'
+            echo '| --- | --- |'
+            printf '| Credential check | %s |\n' "$CREDENTIALS"
+            printf '| Build | %s |\n' "$BUILD"
+            printf '| Pre-run bucket sweep | %s |\n' "$PRE_SWEEP"
+            printf '| SSE-C re-key | %s |\n' "$LIVE_TEST"
+            printf '| Post-run bucket sweep | %s |\n' "$POST_SWEEP"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  report-failure:
+    needs: test-live
+    if: ${{ !cancelled() && github.repository == 'backblaze-labs/b2-sdk-rust' && github.ref == 'refs/heads/main' && (needs.test-live.result == 'success' || needs.test-live.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Update main live-test failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LIVE_RESULT: ${{ needs.test-live.result }}
+        run: bash scripts/live-failure-issue.sh "$LIVE_RESULT" "$RUN_URL"
