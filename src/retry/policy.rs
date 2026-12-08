@@ -147,8 +147,9 @@ pub(crate) struct Jitter(u64);
 impl Jitter {
     /// Seeds the generator; any seed (including 0) yields a usable stream.
     pub fn new(seed: u64) -> Self {
-        // A zero state is the one xorshift fixed point, so force it off zero.
-        Self(seed ^ 0x9E37_79B9_7F4A_7C15)
+        let state = seed ^ 0x9E37_79B9_7F4A_7C15;
+        // Xorshift cannot advance from a zero state.
+        Self(state.max(1))
     }
 
     /// The next jitter unit in `[0, 1)`.

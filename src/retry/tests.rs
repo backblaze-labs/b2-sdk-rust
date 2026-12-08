@@ -12,7 +12,7 @@ use super::{run_finish, run_upload};
 use crate::error::Error;
 #[cfg(feature = "unstable-data-plane")]
 use crate::error::ErrorKind;
-use crate::retry::policy::idempotency_of;
+use crate::retry::policy::{Jitter, idempotency_of};
 use crate::transport::BoxFuture;
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Response, StatusCode};
@@ -538,4 +538,24 @@ async fn upload_url_renewal_waits_for_backoff() {
     let sleeps = sleeper.durations();
     assert_eq!(sleeps.len(), 1);
     assert_backoff_window(&policy, 1, sleeps[0]);
+}
+
+#[test]
+fn jitter_advances_for_xor_mask_seed() {
+    let mut jitter = Jitter::new(0x9E37_79B9_7F4A_7C15);
+    let first = jitter.next_unit();
+    assert!(
+        (0..8).any(|_| jitter.next_unit() != first),
+        "jitter stream is stuck at {first}"
+    );
+}
+
+#[test]
+fn jitter_advances_for_zero_seed() {
+    let mut jitter = Jitter::new(0);
+    let first = jitter.next_unit();
+    assert!(
+        (0..8).any(|_| jitter.next_unit() != first),
+        "jitter stream is stuck at {first}"
+    );
 }
