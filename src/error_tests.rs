@@ -645,3 +645,32 @@ fn upload_and_download_ingress_redact_request_credentials() {
         assert_eq!(error.status(), Some(403));
     }
 }
+
+#[test]
+fn repeated_credentials_are_deduplicated_before_redaction() {
+    let mut credentials = Vec::new();
+    // This directly checks storage before searching, independent of timing and allocator behavior.
+    for _ in 0..10_000 {
+        super::add_credential("abc", &mut credentials);
+        super::add_credential("bcX", &mut credentials);
+        super::add_credential("", &mut credentials);
+    }
+    assert_eq!(credentials.len(), 2);
+    let text = "abcX!".repeat(10_000);
+    assert_eq!(
+        super::redact_response_message(&text, &credentials),
+        "[REDACTED]!".repeat(10_000)
+    );
+}
+
+#[test]
+fn repeated_overlapping_credential_output_is_preserved() {
+    let credentials = vec![
+        zeroize::Zeroizing::new("abc".to_owned()),
+        zeroize::Zeroizing::new("bcX".to_owned()),
+    ];
+    assert_eq!(
+        super::redact_response_message("abcX!abcX", &credentials),
+        "[REDACTED]![REDACTED]"
+    );
+}
