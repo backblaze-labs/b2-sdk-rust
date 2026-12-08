@@ -89,8 +89,8 @@ The release gate is zero unjustified survivors. The **Mutations** workflow check
 merge group with `--in-diff`. Nightly runs, manual runs, and pushes of batched release notes to main shard the entire crate with
 all features enabled, including Preview and the simulator. Ubuntu runs the complete inventory
 against the offline unit, integration and wire tests. A Windows runner also tests the session
-store's replacement and sharing-violation paths against its native filesystem, using the library
-and persistence suites. The non-Unix permission branches have no platform-specific operation.
+store's replacement on its native filesystem. Its library tests inject sharing violations
+to exercise retry decisions, and its persistence suite checks file operations. The non-Unix permission branches have no platform-specific operation.
 The portable suites exercise the other-Unix permission restoration and the unsupported-platform
 sync result directly. Neither requires an exclusion or a macOS runner. CI fails on a missed mutant, timeout, or failed unmutated baseline.
 Cargo reports mutants that fail to compile as **unviable**. Report them separately from kills.

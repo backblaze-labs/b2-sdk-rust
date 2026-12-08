@@ -30,6 +30,20 @@ fn assert_api_base_debug_redacted(debug: &str) {
 }
 
 #[test]
+fn basic_auth_encoder_matches_rfc4648_vectors_and_preserves_high_bits() {
+    for (input, expected) in [
+        (&b""[..], ""),
+        (b"f", "Zg=="),
+        (b"fo", "Zm8="),
+        (b"foo", "Zm9v"),
+        (b"foobar", "Zm9vYmFy"),
+        (&[0xfb, 0xff, 0xff], "+///"),
+    ] {
+        assert_eq!(base64_encode(input), expected);
+    }
+}
+
+#[test]
 fn client_options_debug_redacts_api_base_userinfo() {
     let options = ClientOptions::new().api_base(API_BASE_WITH_USERINFO);
     assert_api_base_debug_redacted(&format!("{options:?}"));
