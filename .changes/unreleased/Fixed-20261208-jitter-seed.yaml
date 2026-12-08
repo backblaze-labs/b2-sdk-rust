@@ -1,0 +1,2 @@
+kind: Fixed
+body: Ensure every Jitter seed advances, so no seed produces a stuck zero-jitter retry stream.
