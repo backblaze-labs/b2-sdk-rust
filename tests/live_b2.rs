@@ -258,8 +258,10 @@ mod simulator_checks {
         run_fixture(&simulate(&simulator).await, "rust-sdk-ci-success")
             .await
             .unwrap();
-        assert_eq!(simulator.calls().get("b2_copy_file"), Some(&1));
-        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&2));
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_copy_file"), Some(&1));
+        assert_eq!(calls.get("b2_download_file_by_id"), Some(&1));
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&2));
         assert!(simulator.buckets().is_empty());
     }
 
@@ -275,18 +277,144 @@ mod simulator_checks {
         let error = run_fixture(&simulate(&simulator).await, "rust-sdk-ci-failure")
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("403"), "{error}");
-        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&1));
+        let error = error.downcast::<b2_sdk::Error>().expect("copy API error");
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
+        assert_eq!(error.status(), Some(403));
+        assert_eq!(error.b2_code(), Some("access_denied"));
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_copy_file"), Some(&1));
+        assert_eq!(calls.get("b2_download_file_by_id"), None);
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
         assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn preexisting_fixture_is_rejected_before_any_mutation() {
+        let simulator = Simulator::new();
+        let name = "rust-sdk-ci-abcdefgh12345678";
+        let bucket = simulator.seed(name);
+        let client = simulate(&simulator).await;
+
+        let error = run_fixture(&client, name).await.unwrap_err();
+
+        assert_eq!(error.to_string(), "fixture bucket already exists");
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_list_buckets"), Some(&1));
+        for name in [
+            "b2_create_bucket",
+            "b2_get_upload_url",
+            "b2_copy_file",
+            "b2_delete_file_version",
+            "b2_delete_bucket",
+        ] {
+            assert!(!calls.contains_key(name), "unexpected {name}");
+        }
+        assert_eq!(simulator.buckets(), [name]);
+        assert_eq!(
+            find_bucket(&client, name).await.unwrap().unwrap().bucket_id,
+            bucket
+        );
+    }
+
+    #[tokio::test]
+    async fn sweep_reports_failed_deletion_and_names_remaining_bucket() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_delete_bucket",
+            1,
+            403,
+            "access_denied",
+            "scripted delete failure",
+        )]);
+        let name = "rust-sdk-ci-abcdefghijklmnop";
+        simulator.seed(name);
+        let client = simulate(&simulator).await;
+
+        let error = sweep_fixtures(&client)
+            .await
+            .expect_err("sweep must report a remaining fixture");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("remaining buckets: [\"{name}\"]")),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "errors: [\"{name}: B2 error Api, HTTP Some(403)\"]"
+            )),
+            "{message}"
+        );
+        assert_eq!(simulator.calls().get("b2_delete_bucket"), Some(&1));
+        assert_eq!(simulator.buckets(), [name]);
+    }
+
+    #[derive(Debug)]
+    struct RemovedAfterFailure(Simulator);
+
+    impl b2_sdk::transport::HttpTransport for RemovedAfterFailure {
+        fn execute(
+            &self,
+            req: http::Request<Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            let final_list = req.uri().path().ends_with("/b2_list_buckets")
+                && self.0.calls().get("b2_list_buckets") == Some(&2);
+            Box::pin(async move {
+                let response = self.0.execute(req).await?;
+                if final_list {
+                    Ok(http::Response::builder()
+                        .status(200)
+                        .body(Bytes::from_static(br#"{"buckets":[]}"#))
+                        .unwrap())
+                } else {
+                    Ok(response)
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn sweep_reports_failure_even_if_bucket_disappears() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_delete_bucket",
+            1,
+            403,
+            "access_denied",
+            "scripted delete failure",
+        )]);
+        let name = "rust-sdk-ci-abcdefghijklmnop";
+        simulator.seed(name);
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host()
+                .transport(Arc::new(RemovedAfterFailure(simulator))),
+        )
+        .await
+        .unwrap();
+        let message = sweep_fixtures(&client)
+            .await
+            .expect_err("failure must be reported")
+            .to_string();
+        assert!(message.contains("remaining buckets: []"), "{message}");
+        assert!(
+            message.contains(&format!(
+                "errors: [\"{name}: B2 error Api, HTTP Some(403)\"]"
+            )),
+            "{message}"
+        );
     }
 
     #[tokio::test]
     async fn sweep_removes_stale_fixtures_only() {
         let simulator = Simulator::new();
-        let name = "rust-sdk-ci-abcdefghijklmnop";
-        let bucket = simulator.seed(name);
+        let bucket = simulator.seed("rust-sdk-ci-abcdefghijklmnop");
+        simulator.seed("rust-sdk-ci-abcdefgh12345678");
         let near_misses = [
-            "other-sdk-ci-abcdefghijklmnop",
+            "test-sdk-ci-abcdefghijklmnop",
             "rust-sdk-ci-Abcdefghijklmnop",
             "rust-sdk-ci-abcdefghijklmno-",
             "rust-sdk-ci-abcdefghijklmnopq",

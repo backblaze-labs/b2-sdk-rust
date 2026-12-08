@@ -20,7 +20,8 @@ jobs:
     name: Live B2 tests
     if: ${{ github.repository == 'backblaze-labs/b2-sdk-rust' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # 30 min sweeps + 8 min live + 15 min build + 7 min overhead + 5 min reserve.
+    timeout-minutes: 65
     environment: live-tests
     permissions:
       contents: read
@@ -40,6 +41,7 @@ jobs:
           fi
       - name: Build live test executable
         id: build
+        timeout-minutes: 15
         run: |
           rustup toolchain install stable --profile minimal
           executable=$(cargo +stable test --locked --features unstable-data-plane --test live_b2 --no-run --message-format=json |
@@ -52,7 +54,16 @@ jobs:
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
-        run: bash scripts/live-sweep.sh
+        run: &sweep |
+          for attempt in 1 2 3; do
+            if timeout 5m "$LIVE_TEST_BIN" --ignored --exact live_fixture_sweep --nocapture |
+                tee "$RUNNER_TEMP/b2-live-sweep.log" &&
+                grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/b2-live-sweep.log"; then
+              exit 0
+            fi
+            echo "Fixture sweep attempt $attempt failed."
+          done
+          exit 1
       - name: Run live integration tests
         id: live
         env:
@@ -73,7 +84,7 @@ jobs:
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
-        run: bash scripts/live-sweep.sh
+        run: *sweep
       - name: Report live test results
         if: ${{ always() }}
         env:
