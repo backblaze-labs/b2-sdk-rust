@@ -280,24 +280,32 @@ fn walk_files(
     root: &cap_std::fs::Dir,
     cancellation: &SyncCancellation,
 ) -> std::io::Result<Vec<WalkItem>> {
+    walk_files_with_directory_open(root, cancellation, open_dir_anchored)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn walk_files_with_directory_open(
+    root: &cap_std::fs::Dir,
+    cancellation: &SyncCancellation,
+    open: impl Fn(&cap_std::fs::Dir, &std::path::Path) -> std::io::Result<cap_std::fs::Dir>,
+) -> std::io::Result<Vec<WalkItem>> {
     // Queue paths instead of handles so wide directories cannot exhaust the descriptor limit.
     let mut pending = vec![std::path::PathBuf::new()];
     let mut found = Vec::new();
     while let Some(parent) = pending.pop() {
         check_blocking_cancellation(cancellation)?;
-        let (dir, entries) = match open_dir_anchored(root, &parent)
-            .and_then(|dir| dir.entries().map(|entries| (dir, entries)))
-        {
-            Ok(opened) => opened,
-            Err(error) if !parent.as_os_str().is_empty() => {
-                found.push(WalkItem {
-                    relative: parent,
-                    snapshot: Err(error),
-                });
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
+        let (dir, entries) =
+            match open(root, &parent).and_then(|dir| dir.entries().map(|entries| (dir, entries))) {
+                Ok(opened) => opened,
+                Err(error) if !parent.as_os_str().is_empty() => {
+                    found.push(WalkItem {
+                        relative: parent,
+                        snapshot: Err(error),
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
         for entry in entries {
             check_blocking_cancellation(cancellation)?;
             let entry = entry?;
@@ -1571,31 +1579,40 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn walk_reports_root_errors_and_keeps_unreadable_children_as_failures() {
-        use std::os::unix::fs::PermissionsExt;
+    fn denied_child_is_retained_and_siblings_are_visited() {
         let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("unreadable")).unwrap();
+        std::fs::write(root.path().join("sibling"), b"ok").unwrap();
+        let dir =
+            cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
+        let entries =
+            walk_files_with_directory_open(&dir, &SyncCancellation::new(), |root, path| {
+                if path == std::path::Path::new("unreadable") {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "test denial",
+                    ))
+                } else {
+                    open_dir_anchored(root, path)
+                }
+            })
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].relative, std::path::Path::new("sibling"));
+        assert!(entries[0].snapshot.is_ok());
+        assert_eq!(entries[1].relative, std::path::Path::new("unreadable"));
+        assert_eq!(
+            entries[1].snapshot.as_ref().unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn walk_reports_root_errors() {
         let file = tempfile::tempfile().unwrap();
         let bad_root = cap_std::fs::Dir::from_std_file(file);
         assert!(walk_files(&bad_root, &SyncCancellation::new()).is_err());
-
-        let child = root.path().join("unreadable");
-        std::fs::create_dir(&child).unwrap();
-        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o000)).unwrap();
-        // Privileged users can still read mode-000 directories.
-        if std::fs::read_dir(&child).is_err() {
-            let dir = cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())
-                .unwrap();
-            let entries = walk_files(&dir, &SyncCancellation::new()).unwrap();
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].relative, std::path::Path::new("unreadable"));
-            assert_eq!(
-                entries[0].snapshot.as_ref().err().unwrap().kind(),
-                std::io::ErrorKind::PermissionDenied
-            );
-        }
-        std::fs::set_permissions(child, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     #[test]
@@ -1934,17 +1951,21 @@ mod tests {
             "id",
             "simulator-key",
             crate::ClientOptions::new()
-                .transport(std::sync::Arc::new(sim))
+                .transport(std::sync::Arc::new(sim.clone()))
                 .api_base("http://b2sim.invalid")
                 .danger_accept_any_host(),
         )
         .await
         .unwrap();
         let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("file"), b"abc").unwrap();
         let result = sync(&client, &bucket, "", root.path(), SyncOptions::default())
             .await
             .unwrap();
         assert!(result.failed().is_empty());
+        assert_eq!(result.uploaded(), &["file"]);
+        assert_eq!(result.bytes_uploaded(), 3);
+        assert_eq!(sim.calls().get("b2_upload_file"), Some(&1));
     }
 
     #[test]
