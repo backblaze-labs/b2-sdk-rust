@@ -1,0 +1,7 @@
+# Reviewed equivalent substitutions only. Keep competing operators at the same site testable.
+exclude_re = [
+    # Validated four-bit nibbles occupy disjoint bits, so OR and XOR produce identical bytes.
+    '^src/types/ids\.rs:\d+:\d+: replace \| with \^ in Sha1Digest::from_hex$',
+    # Percent escapes also join disjoint high and low hex nibbles.
+    '^src/codec\.rs:\d+:\d+: replace \| with \^ in decode$',
+]
