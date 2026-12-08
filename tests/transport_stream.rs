@@ -852,3 +852,61 @@ async fn response_bounds_rejects_an_over_ceiling_advertised_length() {
     );
     assert!(!b2_sdk::Error::from(error).is_retryable());
 }
+
+#[tokio::test]
+async fn truncated_buffered_responses_are_classified_as_unknown_outcomes() {
+    for path in ["/b2api/v4/example?token=wire-canary", "/file/test/object"] {
+        let error = buffered_wire_response(path, Some(16), |socket| socket.write_all(b"short"))
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("wire-canary"));
+        let error = b2_sdk::Error::from(error);
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Timeout);
+    }
+}
+
+#[tokio::test]
+async fn invalid_endpoint_is_rejected_by_both_streaming_entry_points() {
+    use b2_sdk::transport::RequestBody;
+    let transport = ReqwestTransport::new(HostPolicy::Strict).unwrap();
+    let request = Request::get("/relative").body(Bytes::new()).unwrap();
+    let download = transport
+        .execute_stream(request)
+        .await
+        .err()
+        .expect("relative URL rejected");
+    assert!(download.to_string().contains("invalid request host"));
+    let body: RequestBody = Box::pin(futures_util::stream::empty());
+    let request = Request::post("/relative").body(body).unwrap();
+    let upload = transport.execute_upload(request).await.unwrap_err();
+    assert!(upload.to_string().contains("invalid upload host"));
+}
+
+#[tokio::test]
+async fn upload_with_truncated_success_response_has_unknown_outcome() {
+    use b2_sdk::transport::RequestBody;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::task::spawn_blocking(move || {
+        serve_one(
+            listener,
+            b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\nshort",
+        )
+    });
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    let body: RequestBody = Box::pin(futures_util::stream::empty());
+    let request = Request::post(format!("http://{address}/upload"))
+        .header("content-length", "0")
+        .body(body)
+        .unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), transport.execute_upload(request))
+        .await
+        .unwrap()
+        .unwrap_err();
+    let request = server.await.unwrap().unwrap();
+    assert!(request.starts_with("POST /upload HTTP/1.1"));
+    assert_eq!(
+        b2_sdk::Error::from(error).kind(),
+        b2_sdk::ErrorKind::Timeout
+    );
+}

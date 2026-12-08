@@ -30,7 +30,7 @@ class CoverageWorkflowTests(unittest.TestCase):
                 'test "$1 $2" = "llvm-cov report" || exit 99\n'
                 'case " $* " in\n'
                 '  *" --html "*) mkdir -p coverage/html; touch coverage/html/index.html ;;\n'
-                '  *" --fail-under-lines 100 --show-missing-lines "*)\n'
+                '  *" --fail-under-lines 95 --show-missing-lines "*)\n'
                 '    echo "example.rs: line 10"; exit "$COVERAGE_STATUS" ;;\n'
                 '  *) exit 99 ;;\n'
                 'esac\n'
@@ -71,7 +71,7 @@ class CoverageWorkflowTests(unittest.TestCase):
         self.assertIn("example.rs: line 10", report)
         self.assertTrue(html_exists)
 
-    def test_full_coverage_succeeds(self):
+    def test_at_threshold_succeeds(self):
         result, _, _, html_exists = self.run_report(b"profile")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(html_exists)

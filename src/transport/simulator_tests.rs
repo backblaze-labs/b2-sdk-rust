@@ -3082,3 +3082,944 @@ async fn live_never_issued_key_deletion_is_bad_request() {
     assert_eq!(code(&response), "bad_request");
     assert!(crate::Error::from_api_response(&response).is_not_found());
 }
+
+#[tokio::test]
+async fn rejected_key_requests_leave_the_key_list_empty() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("invalid-key-scope");
+    for (field, value, message) in [
+        (
+            "accountId",
+            json!("other-account"),
+            "accountId does not match the simulator account",
+        ),
+        ("keyName", json!("invalid name"), "invalid keyName"),
+        (
+            "capabilities",
+            json!([1]),
+            "capabilities must contain strings",
+        ),
+        (
+            "bucketId",
+            json!(bucket),
+            "bucketId and bucketIds cannot both be set",
+        ),
+        ("namePrefix", json!(42), "namePrefix must be a string"),
+    ] {
+        let mut body = json!({
+            "accountId": ACCOUNT_ID, "keyName": "valid",
+            "capabilities": ["listFiles"], "bucketIds": [bucket],
+        });
+        body[field] = value;
+        let response = api(&sim, "b2_create_key", body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_of(&response)["message"], message);
+    }
+    let response = api(&sim, "b2_list_keys", json!({"accountId": ACCOUNT_ID})).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_of(&response)["keys"], json!([]));
+}
+
+#[tokio::test]
+async fn simulator_copy_inherits_source_bucket_and_rejects_bad_replacements() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("copy-destination-default");
+    let uploaded = upload_with(
+        &sim,
+        &bucket,
+        "source",
+        b"abc",
+        &hex_sha1(b"abc"),
+        &[("x-bz-info-source", "fixture")],
+    )
+    .await;
+    assert_eq!(uploaded.status(), StatusCode::OK);
+    let source = json_of(&uploaded)["fileId"].clone();
+    let base = json!({"sourceFileId": source, "fileName": "destination"});
+    let mut valid = base.clone();
+    valid["metadataDirective"] = json!("REPLACE");
+    valid["contentType"] = json!("application/octet-stream");
+    valid["destinationServerSideEncryption"] = json!({"mode":"SSE-B2","algorithm":"AES256"});
+    let response = api(&sim, "b2_copy_file", valid).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let copy = json_of(&response);
+    assert_eq!(copy["bucketId"], json!(bucket));
+    assert_eq!(copy["fileInfo"], json!({}));
+    assert_eq!(copy["contentType"], "application/octet-stream");
+    assert_eq!(copy["serverSideEncryption"]["mode"], "SSE-B2");
+    assert_eq!(
+        download(&sim, "copy-destination-default", "destination", "GET", None)
+            .await
+            .body(),
+        &Bytes::from_static(b"abc")
+    );
+
+    let mut excessive = serde_json::Map::new();
+    for n in 0..11 {
+        excessive.insert(format!("tag{n}"), json!("value"));
+    }
+    for (patch, message) in [
+        (json!({"fileName": ""}), "invalid fileName"),
+        (
+            json!({"metadataDirective": "unknown"}),
+            "invalid metadata directive",
+        ),
+        (
+            json!({"metadataDirective": "REPLACE", "contentType": ""}),
+            "contentType must not be empty",
+        ),
+        (
+            json!({"metadataDirective": "REPLACE", "contentType": "text/plain", "fileInfo": {"": "value"}}),
+            "empty file information name",
+        ),
+        (
+            json!({"metadataDirective": "REPLACE", "contentType": "text/plain", "fileInfo": excessive}),
+            "too many file information entries",
+        ),
+        (
+            json!({"sourceServerSideEncryption": {"mode": "unknown", "algorithm": "AES256"}}),
+            "invalid source encryption mode",
+        ),
+    ] {
+        let mut request = base.clone();
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let response = api(&sim, "b2_copy_file", request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{response:?}");
+        assert_eq!(json_of(&response)["message"], message);
+    }
+    let response = api(&sim, "b2_list_file_versions", json!({"bucketId":bucket})).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_of(&response)["files"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn simulator_rejects_invalid_webhook_settings_without_replacing_rules() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("webhook-wire-validation");
+    let existing = notification_rule("existing", "existing/");
+    let response = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":bucket,"eventNotificationRules":[existing]}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    for (field, value, detail) in [
+        ("url", json!(3), "target_url_invalid"),
+        (
+            "url",
+            json!("https://invalid domain/hook"),
+            "target_url_invalid",
+        ),
+        (
+            "hmacSha256SigningSecret",
+            json!(7),
+            "signing_secret_invalid",
+        ),
+        ("customHeaders", json!({}), "invalid customHeaders"),
+        (
+            "customHeaders",
+            json!([{"name":"","value":"value"}]),
+            "custom_header_name_empty",
+        ),
+        (
+            "customHeaders",
+            json!([{"name":"X-Key"}]),
+            "custom_header_value_invalid",
+        ),
+        (
+            "customHeaders",
+            json!([{"name":"X-Key space","value":"value"}]),
+            "custom_header_name_invalid",
+        ),
+        (
+            "customHeaders",
+            json!([{"name":"X-Key","value":"newline\n"}]),
+            "custom_header_value_invalid",
+        ),
+        ("targetType", json!("unknown"), "invalid targetType"),
+        (
+            "url",
+            json!("https://user@example.invalid/hook"),
+            "target_url_invalid",
+        ),
+        ("maxEventsPerBatch", json!(51), "invalid maxEventsPerBatch"),
+        (
+            "customHeaders",
+            json!(
+                (0..11)
+                    .map(|i| json!({"name":format!("X-Key-{i}"),"value":"value"}))
+                    .collect::<Vec<_>>()
+            ),
+            "too_many_custom_headers",
+        ),
+        (
+            "customHeaders",
+            json!([{"name":"X-Bz-File-Name","value":"value"}]),
+            "custom_header_name_disallowed",
+        ),
+        (
+            "customHeaders",
+            json!([{"name":"X-Custom","value":"x".repeat(2049)}]),
+            "custom_header_size_invalid",
+        ),
+    ] {
+        let mut rule = notification_rule("updated", "updated/");
+        rule["targetConfiguration"][field] = value;
+        let response = api(
+            &sim,
+            "b2_set_bucket_notification_rules",
+            json!({"bucketId":bucket,"eventNotificationRules":[rule]}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = json_of(&response);
+        assert!(
+            body["message"] == detail || body["code"] == detail,
+            "{body}"
+        );
+    }
+    for (field, value, detail) in [
+        ("eventTypes", json!([]), "event_types_empty"),
+        (
+            "targetConfiguration",
+            json!(null),
+            "invalid targetConfiguration",
+        ),
+    ] {
+        let mut rule = notification_rule("updated", "updated/");
+        rule[field] = value;
+        let response = api(
+            &sim,
+            "b2_set_bucket_notification_rules",
+            json!({"bucketId":bucket,"eventNotificationRules":[rule]}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = json_of(&response);
+        assert!(
+            body["message"] == detail || body["code"] == detail,
+            "{body}"
+        );
+    }
+    let path = format!("/b2api/v4/b2_get_bucket_notification_rules?bucketId={bucket}");
+    let wrong_method = raw(
+        &sim,
+        "POST",
+        &path,
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let response = raw(
+        &sim,
+        "GET",
+        &path,
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    let body = json_of(&response);
+    assert_eq!(body["eventNotificationRules"].as_array().unwrap().len(), 1);
+    assert_eq!(body["eventNotificationRules"][0]["name"], "existing");
+}
+
+#[tokio::test]
+async fn simulator_multipart_finish_requires_all_parts_to_exist() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("multipart-gap");
+    let id = start_large(&sim, &bucket, "object").await;
+    let full = vec![b'x'; MIN_PART];
+    assert_eq!(
+        put_part(&sim, &id, "1", &full).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        put_part(&sim, &id, "3", b"third").await.status(),
+        StatusCode::OK
+    );
+    for (request, diagnostic) in [
+        (json!({"fileId":id}), "missing partSha1Array"),
+        (
+            json!({"fileId":id,"partSha1Array":[hex_sha1(&full),hex_sha1(b"third")]}),
+            "Part 2 is missing",
+        ),
+    ] {
+        let response = api(&sim, "b2_finish_large_file", request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code(&response), "bad_request");
+        assert_eq!(json_of(&response)["message"], diagnostic);
+        let unfinished = api(
+            &sim,
+            "b2_list_unfinished_large_files",
+            json!({"bucketId":bucket}),
+        )
+        .await;
+        assert_eq!(json_of(&unfinished)["files"][0]["fileId"], id);
+        let listed = api(&sim, "b2_list_file_names", json!({"bucketId":bucket})).await;
+        assert_eq!(json_of(&listed)["files"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn simulator_download_supports_suffixes_and_rejects_hide_markers_by_id() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("suffix-and-hide");
+    let original = upload(&sim, &bucket, "object", b"abcdef").await;
+    let original_id = json_of(&original)["fileId"].clone();
+    let range = download(&sim, "suffix-and-hide", "object", "GET", Some("bytes=-2")).await;
+    assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(&range.headers()["content-range"], "bytes 4-5/6");
+    assert_eq!(range.body(), &Bytes::from_static(b"ef"));
+    let hidden = api(
+        &sim,
+        "b2_hide_file",
+        json!({"bucketId":bucket,"fileName":"object"}),
+    )
+    .await;
+    let marker_id = json_of(&hidden)["fileId"].clone();
+    let marker = api(&sim, "b2_get_file_info", json!({"fileId":marker_id})).await;
+    assert_eq!(json_of(&marker)["action"], "hide");
+    let response = raw(
+        &sim,
+        "GET",
+        &format!(
+            "/b2api/v4/b2_download_file_by_id?fileId={}",
+            marker_id.as_str().unwrap()
+        ),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(code(&response), "not_found");
+    let rejected = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({"fileId":original_id,"fileName":"another-name"}),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let original = api(&sim, "b2_get_file_info", json!({"fileId":original_id})).await;
+    assert_eq!(json_of(&original)["fileName"], "object");
+}
+
+#[tokio::test]
+async fn simulator_invalid_upload_headers_leave_no_file_versions() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("invalid-upload-wire");
+    let key = STANDARD.encode([7; 32]);
+    let checksum = STANDARD.encode(Md5::digest([7; 32]));
+    let expected = hex_sha1(b"abc");
+    for (extra, digest, code_expected, message) in [
+        (
+            vec![("x-bz-custom-upload-timestamp", "not-a-timestamp")],
+            expected.as_str(),
+            "custom_timestamp_invalid",
+            "invalid custom upload timestamp",
+        ),
+        (
+            vec![("x-bz-custom-upload-timestamp", "99999999999999999999999")],
+            expected.as_str(),
+            "custom_timestamp_invalid",
+            "invalid custom upload timestamp",
+        ),
+        (
+            vec![("x-bz-server-side-encryption", "unknown")],
+            expected.as_str(),
+            "bad_request",
+            "invalid server-side encryption",
+        ),
+        (
+            vec![("x-bz-server-side-encryption-customer-algorithm", "unknown")],
+            expected.as_str(),
+            "bad_request",
+            "invalid customer encryption algorithm",
+        ),
+        (
+            vec![
+                ("x-bz-server-side-encryption-customer-algorithm", "AES256"),
+                ("x-bz-server-side-encryption-customer-key", "%%%"),
+            ],
+            expected.as_str(),
+            "bad_request",
+            "invalid customer encryption key",
+        ),
+        (
+            vec![
+                ("x-bz-server-side-encryption-customer-algorithm", "AES256"),
+                ("x-bz-server-side-encryption-customer-key", "AAAA"),
+            ],
+            expected.as_str(),
+            "bad_request",
+            "invalid customer encryption key",
+        ),
+        (
+            vec![
+                ("x-bz-server-side-encryption-customer-algorithm", "AES256"),
+                ("x-bz-server-side-encryption-customer-key", key.as_str()),
+                ("x-bz-server-side-encryption-customer-key-md5", "%%%"),
+            ],
+            expected.as_str(),
+            "bad_request",
+            "invalid customer encryption checksum",
+        ),
+        (
+            vec![],
+            "hex_digits_at_end",
+            "bad_request",
+            "body too short for trailing SHA-1",
+        ),
+    ] {
+        let response = upload_with(&sim, &bucket, "object", b"abc", digest, &extra).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(code(&response), code_expected);
+        assert_eq!(json_of(&response)["message"], message);
+    }
+    let response = upload_with(
+        &sim,
+        &bucket,
+        "object",
+        &[0xff; 43],
+        "hex_digits_at_end",
+        &[],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_of(&response)["message"], "trailing SHA-1 is not hex");
+    let listed = api(&sim, "b2_list_file_versions", json!({"bucketId":bucket})).await;
+    assert_eq!(json_of(&listed)["files"], json!([]));
+
+    let upload = upload_with(
+        &sim,
+        &bucket,
+        "valid",
+        b"abc",
+        &expected,
+        &[
+            ("x-bz-server-side-encryption-customer-algorithm", "AES256"),
+            ("x-bz-server-side-encryption-customer-key", key.as_str()),
+            (
+                "x-bz-server-side-encryption-customer-key-md5",
+                checksum.as_str(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(upload.status(), StatusCode::OK);
+    assert_eq!(json_of(&upload)["serverSideEncryption"]["mode"], "SSE-C");
+}
+
+#[tokio::test]
+async fn simulator_multipart_listing_validates_get_query_and_method() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-wire-validation");
+    let id = start_large(&sim, &bucket, "file").await;
+    for (method, suffix, status, message) in [
+        (
+            "GET",
+            format!("?fileId={id}&fileId={id}"),
+            StatusCode::BAD_REQUEST,
+            "duplicate query parameter",
+        ),
+        (
+            "DELETE",
+            format!("?fileId={id}"),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "GET or POST required",
+        ),
+    ] {
+        let response = raw(
+            &sim,
+            method,
+            &format!("/b2api/v4/b2_list_parts{suffix}"),
+            &[("authorization", TOKEN)],
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+        assert_eq!(json_of(&response)["message"], message);
+    }
+    for (field, message) in [
+        ("namePrefix", "invalid namePrefix"),
+        ("startFileId", "invalid startFileId"),
+    ] {
+        let mut request = json!({"bucketId":bucket});
+        request[field] = json!(true);
+        let response = api(&sim, "b2_list_unfinished_large_files", request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_of(&response)["message"], message);
+    }
+    let listing = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket}),
+    )
+    .await;
+    assert_eq!(json_of(&listing)["files"][0]["fileId"], id);
+}
+
+#[tokio::test]
+async fn simulator_bucket_configuration_errors_do_not_apply_updates() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("bucket-settings");
+    let read = || {
+        api(
+            &sim,
+            "b2_list_buckets",
+            json!({"accountId":ACCOUNT_ID,"bucketId":bucket}),
+        )
+    };
+    let before = json_of(&read().await);
+    for (field, value, message) in [
+        (
+            "bucketInfo",
+            json!([]),
+            "bucketInfo must map strings to strings",
+        ),
+        ("corsRules", json!({}), "corsRules must be an array"),
+        (
+            "lifecycleRules",
+            json!({}),
+            "lifecycleRules must be an array",
+        ),
+        (
+            "defaultServerSideEncryption",
+            json!({"mode":"SSE-B2","algorithm":42}),
+            "invalid default encryption",
+        ),
+        (
+            "defaultServerSideEncryption",
+            json!({"mode":"none"}),
+            "unsupported default encryption",
+        ),
+    ] {
+        let mut payload = json!({"accountId":ACCOUNT_ID,"bucketId":bucket});
+        payload[field] = value;
+        let response = api(&sim, "b2_update_bucket", payload).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "{field}: {response:?}"
+        );
+        assert_eq!(json_of(&response)["message"], message);
+        assert_eq!(json_of(&read().await), before);
+    }
+    let config = json!({"asReplicationDestination":{"sourceToDestinationKeyMapping":{"source-key":"destination-key"}}});
+    let updated = api(
+        &sim,
+        "b2_update_bucket",
+        json!({"accountId":ACCOUNT_ID,"bucketId":bucket,"replicationConfiguration":config}),
+    )
+    .await;
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert_eq!(
+        json_of(&read().await)["buckets"][0]["replicationConfiguration"]["value"],
+        config
+    );
+}
+
+#[tokio::test]
+async fn simulator_wrong_account_and_invalid_key_scopes_leave_no_authorizations() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("scope-validation");
+    let payload = json!({"accountId":ACCOUNT_ID,"keyName":"valid","capabilities":["listBuckets"]});
+    for (field, value, message) in [
+        ("bucketIds", json!([]), "bucketIds must be a nonempty array"),
+        ("bucketIds", json!([42]), "invalid bucketId"),
+        ("validDurationInSeconds", json!(0), "invalid key duration"),
+        (
+            "validDurationInSeconds",
+            json!(86_400_000),
+            "invalid key duration",
+        ),
+    ] {
+        let mut request = payload.clone();
+        request[field] = value;
+        let result = api(&sim, "b2_create_key", request).await;
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_of(&result)["message"], message);
+    }
+    let listed = api(&sim, "b2_list_keys", json!({"accountId":"unrelated"})).await;
+    assert_eq!(listed.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_of(&api(&sim, "b2_list_keys", json!({"accountId":ACCOUNT_ID})).await)["keys"],
+        json!([])
+    );
+    let mut request = payload;
+    request["bucketId"] = json!(bucket);
+    let response = raw(
+        &sim,
+        "POST",
+        "/b2api/v3/b2_create_key",
+        &[("authorization", TOKEN)],
+        request.to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listed = api(
+        &sim,
+        "b2_list_keys",
+        json!({"accountId":ACCOUNT_ID,"maxKeyCount":1}),
+    )
+    .await;
+    assert_eq!(json_of(&listed)["keys"][0]["bucketIds"], json!([bucket]));
+    assert!(json_of(&listed)["keys"][0].get("applicationKey").is_none());
+}
+
+#[tokio::test]
+async fn simulator_copy_installs_destination_key_and_checks_key_modes() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("copy-destination-key");
+    let original = upload(&sim, &bucket, "plain", b"content").await;
+    let source = json_of(&original)["fileId"].clone();
+    let raw_key = [8u8; 32];
+    let key = STANDARD.encode(raw_key);
+    let md5 = STANDARD.encode(Md5::digest(raw_key));
+    let encryption =
+        json!({"mode":"SSE-C","algorithm":"AES256","customerKey":key,"customerKeyMd5":md5});
+    let base = json!({"sourceFileId":source,"fileName":"encrypted","destinationBucketId":bucket});
+    for (field, value, status, message) in [
+        (
+            "sourceServerSideEncryption",
+            encryption.clone(),
+            StatusCode::BAD_REQUEST,
+            "source does not use customer encryption",
+        ),
+        (
+            "destinationServerSideEncryption",
+            json!({"mode":"unknown"}),
+            StatusCode::BAD_REQUEST,
+            "invalid destination encryption",
+        ),
+        (
+            "range",
+            json!(1),
+            StatusCode::BAD_REQUEST,
+            "range must be a string",
+        ),
+    ] {
+        let mut payload = base.clone();
+        payload[field] = value;
+        let response = api(&sim, "b2_copy_file", payload).await;
+        assert_eq!(response.status(), status);
+        assert_eq!(json_of(&response)["message"], message);
+    }
+    let mut payload = base;
+    payload["destinationServerSideEncryption"] = encryption;
+    let output = api(&sim, "b2_copy_file", payload).await;
+    assert_eq!(output.status(), StatusCode::OK);
+    assert_eq!(json_of(&output)["serverSideEncryption"]["mode"], "SSE-C");
+    let denied = download(&sim, "copy-destination-key", "encrypted", "GET", None).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let read = raw(
+        &sim,
+        "GET",
+        "/file/copy-destination-key/encrypted",
+        &[
+            ("authorization", TOKEN),
+            ("x-bz-server-side-encryption-customer-algorithm", "AES256"),
+            ("x-bz-server-side-encryption-customer-key", &key),
+            ("x-bz-server-side-encryption-customer-key-md5", &md5),
+        ],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(read.status(), StatusCode::OK);
+    assert_eq!(read.body(), &Bytes::from_static(b"content"));
+}
+
+#[tokio::test]
+async fn malformed_retention_requests_cannot_change_an_existing_version() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("malformed-retention");
+    {
+        let mut st = sim.lock();
+        let i = st.bucket_by_id(bucket.as_str()).unwrap();
+        st.buckets[i]
+            .file_lock_configuration
+            .as_mut()
+            .unwrap()
+            .value
+            .as_mut()
+            .unwrap()["isFileLockEnabled"] = json!(true);
+    }
+    let response = upload_with(
+        &sim,
+        &bucket,
+        "object",
+        b"content",
+        &hex_sha1(b"content"),
+        &[
+            ("x-bz-file-retention-mode", "governance"),
+            (
+                "x-bz-file-retention-retain-until-timestamp",
+                "4102444800000",
+            ),
+            ("x-bz-file-legal-hold", "off"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let original = json_of(&response);
+    let id = original["fileId"].clone();
+    for (file_id, setting, status, message) in [
+        (
+            json!("unknown"),
+            json!({}),
+            StatusCode::NOT_FOUND,
+            "file not found",
+        ),
+        (
+            id.clone(),
+            json!(false),
+            StatusCode::BAD_REQUEST,
+            "invalid fileRetention",
+        ),
+        (
+            id.clone(),
+            json!({}),
+            StatusCode::BAD_REQUEST,
+            "missing retention mode",
+        ),
+        (
+            id.clone(),
+            json!({"mode":"governance"}),
+            StatusCode::BAD_REQUEST,
+            "missing retention timestamp",
+        ),
+        (
+            id.clone(),
+            json!({"mode":"wrong","retainUntilTimestamp":4102444800000i64}),
+            StatusCode::BAD_REQUEST,
+            "invalid retention mode",
+        ),
+    ] {
+        let response = api(
+            &sim,
+            "b2_update_file_retention",
+            json!({
+                "fileId":file_id,"fileName":"object","fileRetention":setting
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+        assert_eq!(json_of(&response)["message"], message);
+    }
+    let metadata = api(&sim, "b2_get_file_info", json!({"fileId":id})).await;
+    assert_eq!(
+        json_of(&metadata)["fileRetention"],
+        original["fileRetention"]
+    );
+    assert_eq!(json_of(&metadata)["legalHold"], original["legalHold"]);
+}
+
+#[tokio::test]
+async fn notification_event_overlap_is_rejected_within_a_single_rule() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("event-overlap");
+    let payload = json!({"bucketId":bucket,"eventNotificationRules":[]});
+    let wrong_method = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_set_bucket_notification_rules",
+        &[("authorization", TOKEN)],
+        payload.to_string(),
+    )
+    .await;
+    assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    let mut invalid_flag = notification_rule("flag", "docs/");
+    invalid_flag["isEnabled"] = json!("true");
+    let mut overlap = notification_rule("overlap", "docs/");
+    overlap["eventTypes"] = json!(["b2:ObjectCreated:Upload", "b2:ObjectCreated:*"]);
+    for (id, rule, error) in [
+        (bucket.as_str(), overlap, "event_type_overlap"),
+        (bucket.as_str(), invalid_flag, "invalid isEnabled"),
+        (
+            "unknown-bucket",
+            notification_rule("valid", "docs/"),
+            "invalid bucketId",
+        ),
+    ] {
+        let response = api(
+            &sim,
+            "b2_set_bucket_notification_rules",
+            json!({"bucketId":id,"eventNotificationRules":[rule]}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = json_of(&response);
+        assert!(body["code"] == error || body["message"] == error, "{body}");
+    }
+    let fetched = raw(
+        &sim,
+        "GET",
+        &format!("/b2api/v4/b2_get_bucket_notification_rules?bucketId={bucket}"),
+        &[("authorization", TOKEN)],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(json_of(&fetched)["eventNotificationRules"], json!([]));
+}
+
+#[tokio::test]
+async fn simulator_refuses_uploads_when_bucket_retention_defaults_are_invalid() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("retention-defaults-invalid");
+    for (default, diagnostic) in [
+        (json!({"mode":"unknown"}), "invalid default retention mode"),
+        (
+            json!({"mode":"governance"}),
+            "invalid default retention period",
+        ),
+        (
+            json!({"mode":"governance","period":{"duration":0,"unit":"days"}}),
+            "invalid default retention duration",
+        ),
+        (
+            json!({"mode":"governance","period":{"duration":1,"unit":"hours"}}),
+            "invalid default retention unit",
+        ),
+        (
+            json!({"mode":"governance","period":{"duration":i64::MAX,"unit":"years"}}),
+            "default retention overflow",
+        ),
+        (
+            json!({"mode":"governance","period":{"duration":i64::MAX,"unit":"days"}}),
+            "default retention overflow",
+        ),
+    ] {
+        {
+            let mut st = sim.lock();
+            let i = st.bucket_by_id(bucket.as_str()).unwrap();
+            st.buckets[i]
+                .file_lock_configuration
+                .as_mut()
+                .unwrap()
+                .value = Some(json!({
+                "isFileLockEnabled":true,"defaultRetention":default
+            }));
+        }
+        let response = upload(&sim, &bucket, "object", b"content").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_of(&response)["message"], diagnostic);
+        let response = api(&sim, "b2_list_file_versions", json!({"bucketId":bucket})).await;
+        assert_eq!(json_of(&response)["files"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn simulator_missing_download_and_copy_sources_return_not_found() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("missing-sources");
+    for path in ["/file/missing/object", "/file/missing-sources"] {
+        let response = raw(&sim, "GET", path, &[("authorization", TOKEN)], Bytes::new()).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(code(&response), "not_found");
+    }
+    let response = api(
+        &sim,
+        "b2_copy_file",
+        json!({
+            "sourceFileId":"unknown","destinationBucketId":bucket,"fileName":"copy"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = api(
+        &sim,
+        "b2_delete_file_version",
+        json!({
+            "fileId":"unknown","fileName":"copy"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let listing = api(&sim, "b2_list_file_versions", json!({"bucketId":bucket})).await;
+    assert_eq!(json_of(&listing)["files"], json!([]));
+}
+
+#[tokio::test]
+async fn simulator_refuses_invalid_start_metadata_without_leaving_an_upload() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("invalid-multipart-start-fields");
+    for (field, value, error) in [
+        (
+            "customUploadTimestamp",
+            json!(4),
+            "invalid custom upload timestamp",
+        ),
+        (
+            "fileInfo",
+            json!({"name":4}),
+            "fileInfo must map strings to strings",
+        ),
+        (
+            "serverSideEncryption",
+            json!({"mode":"SSE-C","algorithm":"AES256"}),
+            "invalid customer encryption key",
+        ),
+    ] {
+        let mut payload = json!({"bucketId":bucket,"fileName":"object","contentType":"b2/x-auto"});
+        payload[field] = value;
+        let response = api(&sim, "b2_start_large_file", payload).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_of(&response)["message"], error);
+    }
+    let listed = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket}),
+    )
+    .await;
+    assert_eq!(json_of(&listed)["files"], json!([]));
+}
+
+#[tokio::test]
+async fn simulator_list_filters_bucket_type_and_rejects_invalid_key_pagination() {
+    let sim = Simulator::new();
+    let private = sim.seed("typed-private");
+    let public = sim.seed("typed-public");
+    let update = api(
+        &sim,
+        "b2_update_bucket",
+        json!({"accountId":ACCOUNT_ID,"bucketId":public,"bucketType":"allPublic"}),
+    )
+    .await;
+    assert_eq!(update.status(), StatusCode::OK);
+    for (kind, expected) in [("allPrivate", &private), ("allPublic", &public)] {
+        let response = api(
+            &sim,
+            "b2_list_buckets",
+            json!({"accountId":ACCOUNT_ID,"bucketTypes":[kind]}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let listed = json_of(&response);
+        let [only] = listed["buckets"].as_array().unwrap().as_slice() else {
+            panic!("one bucket must match")
+        };
+        assert_eq!(only["bucketId"], json!(expected));
+    }
+
+    for (field, value, diagnostic) in [
+        ("maxKeyCount", json!(10_001), "invalid maxKeyCount"),
+        (
+            "startApplicationKeyId",
+            json!(3),
+            "invalid startApplicationKeyId",
+        ),
+    ] {
+        let mut request = json!({"accountId":ACCOUNT_ID});
+        request[field] = value;
+        let response = api(&sim, "b2_list_keys", request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_of(&response)["message"], diagnostic);
+    }
+}

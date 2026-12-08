@@ -1,9 +1,8 @@
-#![cfg(feature = "unstable-data-plane")]
-use b2_sdk::files::delete::BypassGovernance;
-use b2_sdk::files::retention::{FileRetentionState, UpdateRetentionOptions};
-use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
-use b2_sdk::types::FileId;
-use b2_sdk::{Client, ClientOptions};
+use crate::files::delete::BypassGovernance;
+use crate::files::retention::{FileRetentionState, UpdateRetentionOptions};
+use crate::transport::{BoxFuture, HttpTransport, TransportError};
+use crate::types::FileId;
+use crate::{Client, ClientOptions};
 use bytes::Bytes;
 use http::{Request, Response};
 use serde_json::{Value, json};
@@ -25,7 +24,7 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             });
         }
@@ -174,14 +173,14 @@ async fn bypass_retry_keeps_flag() {
 
 #[test]
 fn governance_audit_contract_is_explicit_and_has_no_logging_dependency() {
-    let spec = include_str!("../docs/product-specs/features/lock-bypass-governance/spec.md");
+    let spec = include_str!("../../docs/product-specs/features/lock-bypass-governance/spec.md");
     assert!(spec.contains("The SDK emits no log output"));
     assert!(spec.contains("the application owns audit logging"));
     assert!(!spec.contains("Bypass requests MUST be logged at `debug`"));
-    let public_docs = include_str!("../src/files/delete.rs");
+    let public_docs = include_str!("delete.rs");
     assert!(public_docs.contains("The SDK emits no"));
     assert!(public_docs.contains("applications are responsible for recording bypass requests"));
-    let manifest = include_str!("../Cargo.toml");
+    let manifest = include_str!("../../Cargo.toml");
     let direct_dependencies = manifest
         .split("[dependencies]")
         .nth(1)

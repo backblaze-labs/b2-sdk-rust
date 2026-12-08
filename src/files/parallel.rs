@@ -614,3 +614,7 @@ mod tests {
         assert_eq!(chunk_range(2, total, size), None);
     }
 }
+
+#[cfg(test)]
+#[path = "large_parallel_download_tests.rs"]
+mod large_parallel_download_tests;

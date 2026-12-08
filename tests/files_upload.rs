@@ -4231,3 +4231,629 @@ async fn lost_small_upload_response_can_leave_two_versions() {
     assert_eq!(files[1]["fileId"], first_id);
     assert_eq!(sim.calls().get("b2_upload_file"), Some(&2));
 }
+
+#[tokio::test]
+async fn declared_upload_length_must_match_source_in_both_directions() {
+    struct DeclaredLength(u64);
+    impl b2_sdk::UploadBody for DeclaredLength {
+        fn len(&self) -> Option<u64> {
+            Some(self.0)
+        }
+
+        fn replayable(&self) -> bool {
+            true
+        }
+
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            Box::pin(async {
+                let stream: RequestBody =
+                    Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(b"abc"))]));
+                Ok(stream)
+            })
+        }
+    }
+
+    for (length, kind) in [
+        (2, std::io::ErrorKind::InvalidData),
+        (4, std::io::ErrorKind::UnexpectedEof),
+    ] {
+        let mock = Arc::new(UploadMock::default());
+        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+            .await
+            .unwrap();
+        let err = client
+            .files()
+            .upload(
+                &BucketId::new("4a48fe8875c6214145260818").unwrap(),
+                "wrong-length.txt",
+                DeclaredLength(length),
+                UploadOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), b2_sdk::ErrorKind::StreamIo);
+        let cause = std::error::Error::source(&err).unwrap();
+        assert_eq!(cause.downcast_ref::<std::io::Error>().unwrap().kind(), kind);
+        assert!(mock.uploads.lock().unwrap().is_empty());
+        assert_eq!(*mock.upload_attempts.lock().unwrap(), 1);
+    }
+}
+
+#[tokio::test]
+async fn invalid_upload_metadata_fails_before_getting_an_upload_url() {
+    use b2_sdk::files::retention::FileRetention;
+    use b2_sdk::types::{LegalHold, RetentionMode};
+
+    let mock = Arc::new(UploadMock::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    for (options, diagnostic) in [
+        (
+            UploadOptions::default().file_info("", "value"),
+            "empty file information name",
+        ),
+        (
+            UploadOptions::default()
+                .file_info("Tag", "one")
+                .file_info("tag", "two"),
+            "duplicate file information name",
+        ),
+        (
+            UploadOptions::default().content_type("text/plain\n"),
+            "invalid upload content type",
+        ),
+        (
+            UploadOptions::default().legal_hold(LegalHold::Unknown("future".into())),
+            "unknown legal hold",
+        ),
+        (
+            UploadOptions::default().retention(FileRetention::new(
+                RetentionMode::Governance,
+                std::time::UNIX_EPOCH - std::time::Duration::from_secs(1),
+            )),
+            "retention precedes Unix epoch",
+        ),
+    ] {
+        let err = client
+            .files()
+            .upload(&bucket, "valid.txt", Bytes::from_static(b"abc"), options)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), b2_sdk::ErrorKind::InvalidConfig);
+        assert!(err.to_string().contains(diagnostic), "{err}");
+    }
+    assert!(mock.api.lock().unwrap().is_empty());
+    assert_eq!(*mock.upload_attempts.lock().unwrap(), 0);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn unknown_length_checksum_mismatch_never_finalizes_the_object() {
+    use b2_sdk::transport::Simulator;
+    use b2_sdk::types::Sha1Digest;
+    let expected = Sha1Digest::from_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    for size in [3, 5_000_000, 5_000_001] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("unknown-checksum");
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(Arc::new(sim.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let body = b2_sdk::UploadStream::new(futures_util::stream::iter([
+            Ok(Bytes::new()),
+            Ok(Bytes::from(vec![b'x'; size])),
+            Ok(Bytes::new()),
+        ]));
+        assert_eq!(b2_sdk::UploadBody::is_empty(&body), None);
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "object",
+                body,
+                UploadOptions::default()
+                    .part_size(5_000_000)
+                    .whole_file_sha1(expected),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+        assert!(
+            error
+                .to_string()
+                .contains("upload source checksum did not match")
+        );
+        let calls = sim.calls();
+        assert_eq!(
+            calls.get("b2_start_large_file"),
+            (size > 5_000_000).then_some(&1)
+        );
+        assert_eq!(
+            calls.get("b2_cancel_large_file"),
+            (size > 5_000_000).then_some(&1)
+        );
+        assert_eq!(calls.get("b2_upload_file"), None);
+        assert_eq!(calls.get("b2_finish_large_file"), None);
+    }
+}
+
+#[tokio::test]
+async fn opening_upload_file_requires_a_regular_file_and_reports_disappearance() {
+    use b2_sdk::{UploadBody, UploadFile};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source");
+    let error = UploadFile::open(dir.path()).await.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    std::fs::write(&path, b"").unwrap();
+    let file = UploadFile::open(&path).await.unwrap();
+    assert_eq!(file.is_empty(), Some(true));
+    std::fs::remove_file(&path).unwrap();
+    let mock = Arc::new(UploadMock::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let err = client
+        .files()
+        .upload(
+            &BucketId::new("4a48fe8875c6214145260818").unwrap(),
+            "gone",
+            file,
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), b2_sdk::ErrorKind::StreamIo);
+    let cause = std::error::Error::source(&err)
+        .unwrap()
+        .downcast_ref::<std::io::Error>()
+        .unwrap();
+    assert_eq!(cause.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(*mock.upload_attempts.lock().unwrap(), 0);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn malformed_part_endpoints_cause_cleanup_before_uploading_parts() {
+    use b2_sdk::ErrorKind;
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+
+    for (status, body, kind, diagnostic) in [
+        (
+            403,
+            r#"{"code":"access_denied","message":"denied"}"#,
+            ErrorKind::Api,
+            "access_denied",
+        ),
+        (
+            200,
+            "not json",
+            ErrorKind::Serialization,
+            "invalid part endpoint response",
+        ),
+        (
+            200,
+            r#"{"authorizationToken":"token"}"#,
+            ErrorKind::Serialization,
+            "missing part upload URL",
+        ),
+        (
+            200,
+            r#"{"uploadUrl":"http://b2sim.invalid/upload/part"}"#,
+            ErrorKind::Serialization,
+            "missing part upload token",
+        ),
+        (
+            200,
+            r#"{"uploadUrl":"http://b2sim.invalid/upload/part","authorizationToken":"bad\ntoken"}"#,
+            ErrorKind::InvalidConfig,
+            "invalid part token",
+        ),
+    ] {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure {
+            endpoint: "b2_get_upload_part_url".into(),
+            nth: 1,
+            status,
+            body: body.into(),
+        }]);
+        let bucket = simulator.seed("bad-part-endpoint");
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(Arc::new(simulator.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "multipart",
+                Bytes::from(vec![1; 5_000_001]),
+                UploadOptions::default()
+                    .part_size(5_000_000)
+                    .concurrency(1)
+                    .resume(false),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert!(error.orphaned_file_id().is_none());
+        assert_eq!(simulator.calls().get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(simulator.calls().get("b2_upload_part"), None);
+        assert_eq!(simulator.calls().get("b2_finish_large_file"), None);
+    }
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn unknown_length_resume_reports_all_conflicting_unfinished_ids() {
+    use b2_sdk::transport::Simulator;
+    let sim = Simulator::new();
+    let bucket = sim.seed("unknown-resume-conflict");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let mut existing = Vec::new();
+    for _ in 0..2 {
+        let payload =
+            serde_json::json!({"bucketId":bucket,"fileName":"object","contentType":"b2/x-auto"});
+        let reply = client
+            .send_api("b2_start_large_file", Bytes::from(payload.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), http::StatusCode::OK);
+        let metadata: serde_json::Value = serde_json::from_slice(reply.body()).unwrap();
+        existing.push(metadata["fileId"].as_str().unwrap().to_owned());
+    }
+    let body = b2_sdk::UploadStream::new(futures_util::stream::iter([Ok(Bytes::from(vec![
+            1;
+            5_000_001
+        ]))]));
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "object",
+            body,
+            UploadOptions::default().part_size(5_000_000).resume(true),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    for id in existing {
+        assert!(error.to_string().contains(&id));
+    }
+    assert_eq!(sim.calls().get("b2_start_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    assert_eq!(sim.calls().get("b2_get_upload_part_url"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn invalid_whole_file_upload_url_replies_are_never_used() {
+    use b2_sdk::ErrorKind;
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+
+    for (status, body, kind, diagnostic) in [
+        (
+            403,
+            r#"{"code":"access_denied","message":"denied"}"#,
+            ErrorKind::Api,
+            "access_denied",
+        ),
+        (
+            200,
+            "not json",
+            ErrorKind::Serialization,
+            "invalid upload endpoint response",
+        ),
+        (
+            200,
+            r#"{"bucketId":"bucket","uploadUrl":"http://b2sim.invalid/upload","authorizationToken":"bad\nvalue"}"#,
+            ErrorKind::InvalidConfig,
+            "invalid upload authorization token",
+        ),
+    ] {
+        let sim = Simulator::new().with_failures(vec![ScriptedFailure {
+            endpoint: "b2_get_upload_url".into(),
+            nth: 1,
+            status,
+            body: body.into(),
+        }]);
+        let bucket = sim.seed("invalid-whole-file-upload-url");
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(Arc::new(sim.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "file",
+                Bytes::from_static(b"abc"),
+                UploadOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(sim.calls().get("b2_get_upload_url"), Some(&1));
+        assert_eq!(sim.calls().get("b2_upload_file"), None);
+    }
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn multipart_preserves_malformed_start_and_finish_diagnostics() {
+    use b2_sdk::ErrorKind;
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+
+    for (endpoint, status, body, kind, message, cancels) in [
+        (
+            "b2_start_large_file",
+            200,
+            r#"["no-named-id"]"#,
+            ErrorKind::Serialization,
+            "invalid start large file response",
+            false,
+        ),
+        (
+            "b2_finish_large_file",
+            200,
+            r#"{"fileId":"only-id"}"#,
+            ErrorKind::Serialization,
+            "invalid finish response",
+            true,
+        ),
+        (
+            "b2_finish_large_file",
+            403,
+            r#"{"code":"access_denied","message":"denied"}"#,
+            ErrorKind::Api,
+            "access_denied",
+            true,
+        ),
+    ] {
+        let sim = Simulator::new().with_failures(vec![ScriptedFailure {
+            endpoint: endpoint.into(),
+            nth: 1,
+            status,
+            body: body.into(),
+        }]);
+        let bucket = sim.seed("multipart-invalid-response");
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(Arc::new(sim.clone()))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "object",
+                Bytes::from(vec![1; 5_000_001]),
+                UploadOptions::default().part_size(5_000_000).resume(false),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(error.to_string().contains(message), "{error}");
+        assert_eq!(sim.calls().get(endpoint), Some(&1));
+        assert_eq!(
+            sim.calls().get("b2_cancel_large_file"),
+            cancels.then_some(&1)
+        );
+        assert_eq!(sim.calls().get("b2_upload_part"), cancels.then_some(&2));
+    }
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn multipart_checks_for_trailing_bytes_before_finish() {
+    struct TrailingBody {
+        separate: bool,
+    }
+    impl b2_sdk::UploadBody for TrailingBody {
+        fn len(&self) -> Option<u64> {
+            Some(5_000_001)
+        }
+        fn replayable(&self) -> bool {
+            false
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            let chunks = if self.separate {
+                vec![
+                    Ok(Bytes::new()),
+                    Ok(Bytes::from(vec![1; 5_000_001])),
+                    Ok(Bytes::from_static(b"x")),
+                ]
+            } else {
+                vec![Ok(Bytes::from(vec![1; 5_000_002]))]
+            };
+            Box::pin(async move {
+                let stream: RequestBody = Box::pin(futures_util::stream::iter(chunks));
+                Ok(stream)
+            })
+        }
+    }
+
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("multipart-trailing");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    for separate in [false, true] {
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "object",
+                TrailingBody { separate },
+                UploadOptions::default().part_size(5_000_000).resume(false),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+        assert!(
+            error
+                .to_string()
+                .contains("upload body exceeds declared length")
+        );
+    }
+    assert_eq!(sim.calls().get("b2_start_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn unknown_length_lookahead_propagates_failure_without_starting_a_file() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("failed-lookahead");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(Bytes::from(vec![1; 5_000_000])),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "lookahead failed",
+        )),
+    ]));
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            stream,
+            UploadOptions::default().part_size(5_000_000),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    let io = std::error::Error::source(&error)
+        .unwrap()
+        .downcast_ref::<std::io::Error>()
+        .unwrap();
+    assert_eq!(io.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(io.to_string(), "lookahead failed");
+    assert_eq!(sim.calls().get("b2_start_large_file"), None);
+    assert_eq!(sim.calls().get("b2_upload_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn multipart_stream_reserves_checksum_metadata_and_finishes_at_an_exact_boundary() {
+    use b2_sdk::files::upload::UploadVerification;
+    use b2_sdk::transport::Simulator;
+    use b2_sdk::{UploadBody, UploadStream};
+    use sha1::{Digest, Sha1};
+
+    let sim = Simulator::new();
+    let bucket = sim.seed("unknown-exact-boundary");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let slab = Bytes::from(vec![1; 5_000_000]);
+    let tail = Bytes::from(vec![2; 5_000_000]);
+    let mut hasher = Sha1::new();
+    hasher.update(&slab);
+    hasher.update(&tail);
+    let digest = b2_sdk::types::Sha1Digest(hasher.finalize().into());
+    let options = UploadOptions::default()
+        .part_size(5_000_000)
+        .whole_file_sha1(digest);
+    let full_info = (0..10).fold(options.clone(), |options, i| {
+        options.file_info(format!("field-{i}"), "value")
+    });
+    let body = || {
+        UploadStream::new(futures_util::stream::iter([
+            Ok(slab.clone()),
+            Ok(tail.clone()),
+        ]))
+    };
+    let unavailable = body();
+    assert_eq!(unavailable.is_empty(), None);
+    assert_eq!(format!("{unavailable:?}"), "UploadStream(<stream>)");
+    let error = client
+        .files()
+        .upload(&bucket, "object", unavailable, full_info)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert!(
+        error
+            .to_string()
+            .contains("large upload needs one file information slot for SHA-1")
+    );
+    assert_eq!(sim.calls().get("b2_start_large_file"), None);
+
+    let result = client
+        .files()
+        .upload(&bucket, "object", body(), options)
+        .await
+        .unwrap();
+    assert_eq!(
+        result.whole_file_verification(),
+        UploadVerification::Verified
+    );
+    assert_eq!(result.version().content_length, 10_000_000);
+    assert_eq!(
+        result.version().file_info["large_file_sha1"],
+        digest.to_string()
+    );
+    assert_eq!(result.into_version().file_name, "object");
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&2));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+}

@@ -147,3 +147,7 @@ pub trait HttpTransport: Send + Sync + std::fmt::Debug + 'static {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod tests;

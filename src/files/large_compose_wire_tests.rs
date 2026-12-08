@@ -1,9 +1,8 @@
-#![cfg(feature = "unstable-data-plane")]
-use b2_sdk::files::compose::{ComposeOptions, ComposePart};
-use b2_sdk::files::copy::CopyRange;
-use b2_sdk::transport::{BoxFuture, HttpTransport, RequestBody, TransportError};
-use b2_sdk::types::{BucketId, FileId};
-use b2_sdk::{Client, ClientOptions};
+use crate::files::compose::{ComposeOptions, ComposePart};
+use crate::files::copy::CopyRange;
+use crate::transport::{BoxFuture, HttpTransport, RequestBody, TransportError};
+use crate::types::{BucketId, FileId};
+use crate::{Client, ClientOptions};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{Request, Response};
@@ -22,14 +21,22 @@ impl HttpTransport for FixtureTransport {
         let body = serde_json::from_slice(request.body()).unwrap_or(serde_json::Value::Null);
         self.calls.lock().unwrap().push((name.clone(), body));
         let response = match name.as_str() {
-            "b2_authorize_account" => include_str!("fixtures/v4/authorize_account_master.json"),
-            "b2_start_large_file" => include_str!("fixtures/synthetic/compose/start.json"),
-            "b2_copy_part" => include_str!("fixtures/synthetic/compose/copy_part.json"),
+            "b2_authorize_account" => {
+                include_str!("../../tests/fixtures/v4/authorize_account_master.json")
+            }
+            "b2_start_large_file" => {
+                include_str!("../../tests/fixtures/synthetic/compose/start.json")
+            }
+            "b2_copy_part" => include_str!("../../tests/fixtures/synthetic/compose/copy_part.json"),
             "b2_get_upload_part_url" => {
                 r#"{"fileId":"fixture-large","uploadUrl":"https://pod-000-1000-00.backblaze.com/upload/part/fixture-large","authorizationToken":"fixture-upload-token"}"#
             }
-            "b2_finish_large_file" => include_str!("fixtures/synthetic/compose/finish.json"),
-            "b2_cancel_large_file" => include_str!("fixtures/synthetic/compose/cancel.json"),
+            "b2_finish_large_file" => {
+                include_str!("../../tests/fixtures/synthetic/compose/finish.json")
+            }
+            "b2_cancel_large_file" => {
+                include_str!("../../tests/fixtures/synthetic/compose/cancel.json")
+            }
             _ => panic!("unexpected endpoint {name}"),
         };
         Box::pin(async move { Ok(Response::new(Bytes::from_static(response.as_bytes()))) })
@@ -55,7 +62,7 @@ impl HttpTransport for FixtureTransport {
             }
             assert_eq!(bytes, b"abc");
             Ok(Response::new(Bytes::from_static(include_bytes!(
-                "fixtures/synthetic/compose/upload_part.json"
+                "../../tests/fixtures/synthetic/compose/upload_part.json"
             ))))
         })
     }
@@ -80,15 +87,14 @@ async fn documented_compose_wire_fixtures_decode_and_send_ordered_hashes() {
     ];
     let options = ComposeOptions::default()
         .whole_file_sha1(
-            b2_sdk::types::Sha1Digest::from_hex("0123456789012345678901234567890123456789")
-                .unwrap(),
+            crate::types::Sha1Digest::from_hex("0123456789012345678901234567890123456789").unwrap(),
         )
         .last_modified_millis(1234)
-        .retention(b2_sdk::files::retention::FileRetention::new(
-            b2_sdk::types::RetentionMode::Governance,
+        .retention(crate::files::retention::FileRetention::new(
+            crate::types::RetentionMode::Governance,
             std::time::UNIX_EPOCH + std::time::Duration::from_millis(2_000_000_000_000),
         ))
-        .legal_hold(b2_sdk::types::LegalHold::On);
+        .legal_hold(crate::types::LegalHold::On);
     let file = client
         .files()
         .compose(&bucket, "output", parts, options)

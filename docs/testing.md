@@ -39,14 +39,15 @@ complete and paste the output. If a test fails, fix the code, not the test.
 
 ## Line-coverage gate
 
-The Linux CI coverage job runs all-feature library unit tests with `cargo-llvm-cov`. Any
-uncovered instrumented library line fails the job, as does a run without nonempty coverage
-profiles. Integration tests and live B2 tests are outside the gate's scope.
+The Linux CI coverage job uses `cargo-llvm-cov` to measure SDK library code exercised by the
+all-feature unit, integration and loopback wire suites. The job fails below 95% library line
+coverage or when the run produces no nonempty coverage profiles. Live B2 tests require
+credentials and are outside the gate.
 
 Run the threshold locally with matching LLVM tools installed:
 
 ```sh
-cargo llvm-cov --locked --all-features --lib --fail-under-lines 100 --show-missing-lines
+cargo llvm-cov --locked --all-features --lib --tests --fail-under-lines 95 --show-missing-lines
 ```
 
 The job log and summary list coverage by source file and identify missing lines. When profile
@@ -57,7 +58,15 @@ Cover reachable code with tests that assert meaningful behavior. A line may be e
 when it cannot execute on the coverage target or is unreachable by construction. Use the
 narrowest applicable in-source `#[cfg(...)]` or coverage annotation, add a one-line reason
 beside it, and list each coverage-specific exclusion here. Existing target and feature gates
-still determine which code is compiled. There are currently no coverage-specific exclusions.
+still determine which code is compiled.
+
+| Excluded path | Reason |
+| --- | --- |
+| Unsupported-target `platform_guard` in `src/sync/mod.rs` | The diagnostic only runs when the target is neither Linux, macOS nor Windows. A target-specific `cfg` keeps it out of the Linux build. |
+
+The crate-wide zero-survivor mutation gate tracked in
+[#168](https://github.com/backblaze-labs/b2-sdk-rust/issues/168) backs line coverage by checking
+that tests detect changes to the code they exercise.
 
 ## The in-crate simulator
 

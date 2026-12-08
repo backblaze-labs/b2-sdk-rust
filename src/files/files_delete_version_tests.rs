@@ -23,10 +23,7 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/tests/fixtures/v4/authorize_account_master.json"
-                    )
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             });
         }

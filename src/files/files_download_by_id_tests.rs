@@ -1,9 +1,8 @@
-#![cfg(feature = "unstable-data-plane")]
 //! Exact-version download contracts through the public client.
-use b2_sdk::files::download::{DownloadOptions, Verification};
-use b2_sdk::transport::{BoxFuture, HttpTransport, ResponseBody, TransportError};
-use b2_sdk::types::FileId;
-use b2_sdk::{Client, ClientOptions};
+use crate::files::download::{DownloadOptions, Verification};
+use crate::transport::{BoxFuture, HttpTransport, ResponseBody, TransportError};
+use crate::types::FileId;
+use crate::{Client, ClientOptions};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{Request, Response};
@@ -19,7 +18,7 @@ impl HttpTransport for Mock {
     fn execute(&self, _: Request<Bytes>) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         Box::pin(async {
             Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                "fixtures/v4/authorize_account_master.json"
+                "../../tests/fixtures/v4/authorize_account_master.json"
             ))))
         })
     }
@@ -88,13 +87,13 @@ async fn download_by_id_returns_stream_and_metadata() {
 fn file_id_constructor_rejects_empty() {
     assert!(matches!(
         FileId::new(""),
-        Err(b2_sdk::types::CoreError::InvalidConfig(_))
+        Err(crate::types::CoreError::InvalidConfig(_))
     ));
 }
 
 #[tokio::test]
 async fn sse_c_headers_sent_on_download() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     let mock = Arc::new(Mock::default());
     let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
         .await
@@ -124,17 +123,17 @@ async fn sse_c_headers_sent_on_download() {
 
 #[test]
 fn sse_c_key_wrong_length_rejected() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     for length in [0, 31, 33] {
         let error = SseCustomerKey::try_from(vec![0x42; length].as_slice()).unwrap_err();
-        assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+        assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
     }
     assert!(SseCustomerKey::try_from(&[0x42u8; 32][..]).is_ok());
 }
 
 #[tokio::test(start_paused = true)]
 async fn by_id_refreshes_once_on_401() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     #[derive(Debug, Default)]
     struct Interrupted {
         requests: Mutex<Vec<(String, Option<String>, http::HeaderMap)>>,
@@ -148,7 +147,7 @@ async fn by_id_refreshes_once_on_401() {
             *self.authorizations.lock().unwrap() += 1;
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -244,7 +243,7 @@ async fn by_id_refreshes_once_on_401() {
 
 #[tokio::test(start_paused = true)]
 async fn sse_c_key_canary_not_leaked() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     #[derive(Debug)]
     struct Rejected {
         json: bool,
@@ -258,7 +257,7 @@ async fn sse_c_key_canary_not_leaked() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -282,7 +281,7 @@ async fn sse_c_key_canary_not_leaked() {
             let digest_bytes = STANDARD.decode(&digest).unwrap();
             let key_hex: String = key_bytes.iter().map(|b| format!("{b:02x}")).collect();
             let digest_hex: String = digest_bytes.iter().map(|b| format!("{b:02X}")).collect();
-            let encoded_key = b2_sdk::codec::encode_info(&key);
+            let encoded_key = crate::codec::encode_info(&key);
             let raw_key = String::from_utf8(key_bytes).unwrap();
             *self.canaries.lock().unwrap() = vec![
                 id.into(),
@@ -330,7 +329,7 @@ async fn sse_c_key_canary_not_leaked() {
             Err(error) => error,
             Ok(_) => panic!("expected error"),
         };
-        assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
+        assert_eq!(error.kind(), crate::ErrorKind::Api);
         assert_eq!(error.status(), Some(403));
         assert_eq!(error.request_id(), Some("request-123"));
         if json {
@@ -358,7 +357,7 @@ async fn sse_c_required_but_missing_errors() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -401,7 +400,7 @@ async fn sse_c_required_but_missing_errors() {
 
 #[tokio::test]
 async fn encoded_key_fingerprint_is_not_exposed_in_request_id() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     #[derive(Debug)]
     struct Rejected;
     impl HttpTransport for Rejected {
@@ -411,7 +410,7 @@ async fn encoded_key_fingerprint_is_not_exposed_in_request_id() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -422,7 +421,7 @@ async fn encoded_key_fingerprint_is_not_exposed_in_request_id() {
             let value = req.headers()["x-bz-server-side-encryption-customer-key-md5"]
                 .to_str()
                 .unwrap();
-            let request_id = format!("request-{}", b2_sdk::codec::encode_info(value));
+            let request_id = format!("request-{}", crate::codec::encode_info(value));
             let body: ResponseBody = Box::pin(futures_util::stream::iter(vec![Ok(
                 Bytes::from_static(br#"{"status":403,"code":"access_denied","message":"denied"}"#),
             )]));
@@ -465,7 +464,7 @@ async fn safe_json_download_error_message_is_preserved() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -503,7 +502,7 @@ async fn safe_json_download_error_message_is_preserved() {
 
 #[tokio::test]
 async fn by_id_shares_range_and_sha1_behavior() {
-    use b2_sdk::files::download::InvalidRangeResponse;
+    use crate::files::download::InvalidRangeResponse;
     #[derive(Debug)]
     struct Ranged {
         status: u16,
@@ -519,7 +518,7 @@ async fn by_id_shares_range_and_sha1_behavior() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -601,7 +600,7 @@ async fn by_id_shares_range_and_sha1_behavior() {
         Err(error) => error,
         Ok(_) => panic!("bad range accepted"),
     };
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
     assert!(
         std::error::Error::source(&error)
             .unwrap()
@@ -612,7 +611,7 @@ async fn by_id_shares_range_and_sha1_behavior() {
 
 #[tokio::test(start_paused = true)]
 async fn by_id_error_redacts_file_id() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     #[derive(Debug, Default)]
     struct Broken(Mutex<usize>);
     impl HttpTransport for Broken {
@@ -622,7 +621,7 @@ async fn by_id_error_redacts_file_id() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -654,7 +653,7 @@ async fn by_id_error_redacts_file_id() {
         Err(error) => error,
         Ok(_) => panic!("expected error"),
     };
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Transport);
+    assert_eq!(error.kind(), crate::ErrorKind::Transport);
     assert!(!format!("{error} {error:?}").contains("sensitive-file-id"));
     assert!(!format!("{error} {error:?}").contains("QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="));
     assert_eq!(*mock.0.lock().unwrap(), 20);
@@ -662,8 +661,8 @@ async fn by_id_error_redacts_file_id() {
 
 #[tokio::test]
 async fn sse_c_headers_are_used_for_by_name_downloads() {
-    use b2_sdk::encryption::SseCustomerKey;
-    use b2_sdk::types::BucketName;
+    use crate::encryption::SseCustomerKey;
+    use crate::types::BucketName;
     let mock = Arc::new(Mock::default());
     let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
         .await
@@ -684,7 +683,7 @@ async fn sse_c_headers_are_used_for_by_name_downloads() {
 
 #[tokio::test(start_paused = true)]
 async fn by_id_resume_preserves_api_code_and_redacts_echo() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     #[derive(Debug, Default)]
     struct Broken(Mutex<usize>);
     impl HttpTransport for Broken {
@@ -694,7 +693,7 @@ async fn by_id_resume_preserves_api_code_and_redacts_echo() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -746,7 +745,7 @@ async fn by_id_resume_preserves_api_code_and_redacts_echo() {
     let error = reader.next().await.unwrap().unwrap_err();
     assert_eq!(
         (error.kind(), error.status(), error.b2_code()),
-        (b2_sdk::ErrorKind::Api, Some(403), Some("access_denied"))
+        (crate::ErrorKind::Api, Some(403), Some("access_denied"))
     );
     assert!(!format!("{error} {error:?}").contains("sensitive-file-id"));
     assert!(!format!("{error} {error:?}").contains("QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="));
@@ -765,7 +764,7 @@ async fn by_id_404_is_not_found() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -821,7 +820,7 @@ async fn by_id_zero_length_sends_no_request() {
 
 #[tokio::test]
 async fn by_id_pinned_across_name_change() {
-    use b2_sdk::types::BucketName;
+    use crate::types::BucketName;
     #[derive(Debug, Default)]
     struct Versions {
         current: Mutex<bool>,
@@ -834,7 +833,7 @@ async fn by_id_pinned_across_name_change() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -915,7 +914,7 @@ async fn by_id_pinned_across_name_change() {
 
 #[tokio::test]
 async fn download_metadata_debug_does_not_echo_customer_key() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     #[derive(Debug)]
     struct Echo;
     impl HttpTransport for Echo {
@@ -925,7 +924,7 @@ async fn download_metadata_debug_does_not_echo_customer_key() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -966,7 +965,7 @@ async fn download_metadata_debug_does_not_echo_customer_key() {
 
 #[tokio::test(start_paused = true)]
 async fn retryable_download_error_remains_redacted_when_exhausted() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     #[derive(Debug, Default)]
     struct Busy(Mutex<usize>);
     impl HttpTransport for Busy {
@@ -976,7 +975,7 @@ async fn retryable_download_error_remains_redacted_when_exhausted() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -1037,7 +1036,7 @@ async fn download_by_id_sends_exact_id() {
 
 #[tokio::test(start_paused = true)]
 async fn sse_c_wrong_key_403_is_not_retried() {
-    use b2_sdk::encryption::SseCustomerKey;
+    use crate::encryption::SseCustomerKey;
     #[derive(Debug, Default)]
     struct Wrong(Mutex<usize>);
     impl HttpTransport for Wrong {
@@ -1047,7 +1046,7 @@ async fn sse_c_wrong_key_403_is_not_retried() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -1097,7 +1096,7 @@ async fn invalid_adopted_download_url_does_not_leak_canaries() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 let mut response: serde_json::Value = serde_json::from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))
                 .unwrap();
                 response["apiInfo"]["storageApi"]["downloadUrl"] =
@@ -1116,7 +1115,7 @@ async fn invalid_adopted_download_url_does_not_leak_canaries() {
         Ok(_) => panic!("invalid download endpoint accepted"),
         Err(error) => error,
     };
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidUrlHost);
+    assert_eq!(error.kind(), crate::ErrorKind::InvalidUrlHost);
     let rendered = format!("{error} {error:?}");
     assert!(!rendered.contains("file-id-canary"));
     assert!(!rendered.contains("token-canary"));
@@ -1133,7 +1132,7 @@ async fn missing_sse_key_400_preserves_error_and_hint() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             })
         }
@@ -1163,7 +1162,7 @@ async fn missing_sse_key_400_preserves_error_and_hint() {
         Err(error) => error,
         Ok(_) => panic!("expected error"),
     };
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
+    assert_eq!(error.kind(), crate::ErrorKind::Api);
     assert_eq!(error.status(), Some(400));
     assert_eq!(error.b2_code(), Some("bad_request"));
     assert!(
@@ -1201,10 +1200,10 @@ async fn exact_length_read_withholds_corrupt_final_chunk() {
     assert_eq!(
         err.get_ref()
             .unwrap()
-            .downcast_ref::<b2_sdk::Error>()
+            .downcast_ref::<crate::Error>()
             .unwrap()
             .kind(),
-        b2_sdk::ErrorKind::ChecksumMismatch
+        crate::ErrorKind::ChecksumMismatch
     );
     assert_eq!(buf, [0; 3], "corrupt final chunk reached the caller");
     assert_eq!(reader.verification(), Verification::Failed);
@@ -1239,7 +1238,7 @@ async fn empty_object_checksum_resolves_during_setup() {
         } else {
             assert_eq!(
                 result.err().expect("accepted corrupt empty object").kind(),
-                b2_sdk::ErrorKind::ChecksumMismatch
+                crate::ErrorKind::ChecksumMismatch
             );
         }
     }
@@ -1247,7 +1246,7 @@ async fn empty_object_checksum_resolves_during_setup() {
 
 #[tokio::test]
 async fn by_id_range_table_rejects_bad_replies() {
-    use b2_sdk::files::download::InvalidRangeResponse;
+    use crate::files::download::InvalidRangeResponse;
     use std::error::Error as _;
     #[derive(Debug)]
     struct Reply {
@@ -1263,7 +1262,7 @@ async fn by_id_range_table_rejects_bad_replies() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if req.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 )))
             } else {
                 *self.calls.lock().unwrap() += 1;
@@ -1281,12 +1280,12 @@ async fn by_id_range_table_rejects_bad_replies() {
         fn execute_stream(
             &self,
             req: Request<Bytes>,
-        ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
+        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
         {
             let future = self.execute(req);
             Box::pin(async move {
                 let (parts, body) = future.await?.into_parts();
-                let stream: b2_sdk::transport::ResponseBody =
+                let stream: crate::transport::ResponseBody =
                     Box::pin(futures_util::stream::once(async move { Ok(body) }));
                 Ok(Response::from_parts(parts, stream))
             })
@@ -1327,7 +1326,7 @@ async fn by_id_range_table_rejects_bad_replies() {
             Ok(_) => panic!("accepted bad reply {status} {content_range:?} {content_length:?}"),
             Err(e) => e,
         };
-        assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+        assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
         assert_eq!(*mock.calls.lock().unwrap(), 1);
         if content_range == Some("bytes 2-4/1") {
             assert!(error.to_string().contains("invalid Content-Range bounds"));

@@ -25,10 +25,7 @@ impl HttpTransport for Mock {
         let response = if path.ends_with("b2_authorize_account") {
             let mut count = self.auth_count.lock().unwrap();
             *count += 1;
-            let fixture = include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/v4/authorize_account_master.json"
-            ));
+            let fixture = include_str!("../tests/fixtures/v4/authorize_account_master.json");
             let fixture = if *count > 1 {
                 fixture.replace("f000.backblazeb2.com", "f001.backblazeb2.com")
             } else {
@@ -86,6 +83,23 @@ async fn native_url_encoding_and_host() {
         "https://f000.backblazeb2.com/file/test-bucket/a%20b%2Bc/%C3%A9.txt"
     );
     assert!(mock.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn malformed_authorization_success_is_rejected_without_echoing_the_payload() {
+    let (client, mock) = setup().await;
+    mock.replies.lock().unwrap().push_back((
+        200,
+        r#"{"authorizationToken":["download-token-canary"]}"#.into(),
+    ));
+    let error = client
+        .urls()
+        .auth_token(&bucket_id(), "photo.png", Duration::from_secs(60))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Serialization);
+    assert!(!format!("{error:?}").contains("download-token-canary"));
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
 }
 #[tokio::test]
 async fn native_url_by_id_and_empty_rejection() {
@@ -256,8 +270,7 @@ async fn download_token_and_authorized_url_canary_not_leaked() {
 }
 #[test]
 fn rustdoc_mentions_prefix_scope_and_bearer() {
-    let docs =
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/urls.rs")).to_ascii_lowercase();
+    let docs = include_str!("urls.rs").to_ascii_lowercase();
     assert!(docs.contains("prefix-scoped"));
     assert!(docs.contains("bearer credential"));
 }
@@ -342,10 +355,7 @@ async fn authorized_url_uses_host_from_refreshed_session() {
 
 #[test]
 fn authorized_url_spec_describes_both_bucket_identifiers() {
-    let spec = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/docs/product-specs/features/urls-native-download/spec.md"
-    ));
+    let spec = include_str!("../docs/product-specs/features/urls-native-download/spec.md");
     assert!(spec.contains("urls().auth_url(bucket, name, ttl, disposition)"));
     assert!(spec.contains("matched ID and name of the same bucket"));
 }

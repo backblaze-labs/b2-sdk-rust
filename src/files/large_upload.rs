@@ -2185,6 +2185,84 @@ mod size_tests {
         assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
         assert_eq!(sim.calls().get("b2_finish_large_file"), None);
     }
+    #[tokio::test]
+    async fn cancelled_part_task_is_reported_as_a_multipart_io_failure() {
+        let task = tokio::spawn(std::future::pending::<Result<(), crate::Error>>());
+        task.abort();
+        let error = super::check_part_task(task.await).unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
+        assert!(error.to_string().contains("multipart upload task failed"));
+    }
+
+    #[tokio::test]
+    async fn multipart_hash_rejects_source_length_mismatches() {
+        use crate::ErrorKind;
+        let source = bytes::Bytes::from_static(b"abc");
+        for (length, message) in [
+            (2, "upload body exceeds declared length"),
+            (4, "upload body shorter than declared length"),
+        ] {
+            let error = super::hash_source(&source, Some(length)).await.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::StreamIo);
+            assert!(error.to_string().contains(message));
+        }
+        assert_eq!(
+            super::hash_source(&source, Some(3))
+                .await
+                .unwrap()
+                .to_string(),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+    }
+
+    #[tokio::test]
+    async fn multipart_hash_preserves_the_io_cause_for_open_and_read_failures() {
+        use crate::files::upload::UploadBody as _;
+        use crate::transport::{BoxFuture, RequestBody};
+        use std::io::{Error, ErrorKind};
+
+        struct FailedOpen;
+        impl crate::files::upload::UploadBody for FailedOpen {
+            fn len(&self) -> Option<u64> {
+                Some(1)
+            }
+            fn replayable(&self) -> bool {
+                true
+            }
+            fn open(&self) -> BoxFuture<'_, Result<RequestBody, Error>> {
+                Box::pin(async { Err(Error::new(ErrorKind::NotFound, "source removed")) })
+            }
+        }
+
+        let open = super::hash_source(&FailedOpen, Some(1)).await.unwrap_err();
+        assert_eq!(open.kind(), crate::ErrorKind::StreamIo);
+        assert!(open.to_string().contains("opening upload body"));
+        let read_failure = crate::UploadStream::new(futures_util::stream::iter([Err(Error::new(
+            ErrorKind::BrokenPipe,
+            "source closed",
+        ))]));
+        assert!(!read_failure.replayable());
+        let read = super::hash_source(&read_failure, None).await.unwrap_err();
+        assert_eq!(read.kind(), crate::ErrorKind::StreamIo);
+        assert!(read.to_string().contains("reading upload body"));
+        for (diagnostic, kind) in [(open, ErrorKind::NotFound), (read, ErrorKind::BrokenPipe)] {
+            let source = std::error::Error::source(&diagnostic).unwrap();
+            assert_eq!(source.downcast_ref::<Error>().unwrap().kind(), kind);
+        }
+    }
+
+    #[test]
+    fn multipart_layout_rejects_zero_size_and_a_single_part() {
+        for (length, size, diagnostic) in [
+            (10, 0, "part size must not be zero"),
+            (10, 10, "large upload requires at least two parts"),
+        ] {
+            let error = validate_large_layout(length, size).unwrap_err();
+            assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+            assert!(error.to_string().contains(diagnostic));
+        }
+    }
+
     #[test]
     fn unknown_stream_part_limit_rejects_part_10001() {
         assert!(super::validate_unknown_part_count(9_999, 10_000).is_ok());

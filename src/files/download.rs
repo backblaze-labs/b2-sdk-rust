@@ -981,3 +981,11 @@ mod tests {
         assert_eq!(reader.verification(), Verification::Unavailable);
     }
 }
+
+#[cfg(test)]
+#[path = "files_download_by_id_tests.rs"]
+mod files_download_by_id_tests;
+
+#[cfg(test)]
+#[path = "files_download_content_tests.rs"]
+mod files_download_content_tests;

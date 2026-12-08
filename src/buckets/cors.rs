@@ -228,6 +228,71 @@ mod response_regressions {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn cors_operation_names_round_trip_including_future_service_values() {
+        for (wire, operation) in [
+            ("b2_download_file_by_name", CorsOperation::DownloadByName),
+            ("b2_download_file_by_id", CorsOperation::DownloadById),
+            ("b2_upload_file", CorsOperation::UploadFile),
+            ("b2_upload_part", CorsOperation::UploadPart),
+            ("s3_delete", CorsOperation::S3DeleteObject),
+            ("s3_get", CorsOperation::S3GetObject),
+            ("s3_head", CorsOperation::S3HeadObject),
+            ("s3_put", CorsOperation::S3PutObject),
+            ("future", CorsOperation::Other("future".into())),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<CorsOperation>(json!(wire)).unwrap(),
+                operation
+            );
+            assert_eq!(serde_json::to_value(operation).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn cors_rules_use_the_same_wire_shape_on_create_and_update() {
+        let rule = CorsRule::new(
+            "web",
+            vec!["https://example.invalid".into()],
+            vec![CorsOperation::DownloadByName],
+            60,
+        )
+        .allowed_headers(vec!["X-Bz-File-Name".into()])
+        .expose_headers(vec!["X-Bz-File-Id".into()]);
+        assert_eq!(rule.name(), "web");
+        assert_eq!(rule.origins(), ["https://example.invalid"]);
+        assert_eq!(rule.operations(), [CorsOperation::DownloadByName]);
+        assert_eq!(rule.allowed_header_names(), ["X-Bz-File-Name"]);
+        assert_eq!(rule.exposed_header_names(), ["X-Bz-File-Id"]);
+        assert_eq!(rule.max_age_seconds(), Some(60));
+        let create = BucketCreate::default()
+            .with_cors_rules(vec![rule.clone()])
+            .unwrap()
+            .cors_rules
+            .unwrap();
+        let update = BucketUpdate::default()
+            .with_cors_rules(vec![rule])
+            .unwrap()
+            .cors_rules
+            .unwrap();
+        assert_eq!(
+            create,
+            [json!({
+                "corsRuleName":"web", "allowedOrigins":["https://example.invalid"],
+                "allowedOperations":["b2_download_file_by_name"], "allowedHeaders":["X-Bz-File-Name"],
+                "exposeHeaders":["X-Bz-File-Id"], "maxAgeSeconds":60,
+            })]
+        );
+        assert_eq!(update, create);
+        assert!(validate_rules(Some(&update)).is_ok());
+        let mut duplicate = update.clone();
+        duplicate.extend(update);
+        assert_eq!(
+            validate_rules(Some(&duplicate)).unwrap_err().kind(),
+            crate::ErrorKind::InvalidConfig
+        );
+    }
+
     fn rule() -> Value {
         json!({"corsRuleName":"example", "allowedOrigins":["https://example.com"],
             "allowedOperations":["b2_download_file_by_name"], "maxAgeSeconds":0})

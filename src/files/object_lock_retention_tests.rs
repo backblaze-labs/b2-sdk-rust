@@ -25,10 +25,7 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/tests/fixtures/v4/authorize_account_master.json"
-                    )
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             });
         }
@@ -197,11 +194,8 @@ async fn empty_identifiers_rejected_without_request() {
 }
 #[test]
 fn retention_read_states_preserve_unreadable_unset_and_missing() {
-    let mut base: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/v4/upload_file.json"
-    )))
-    .unwrap();
+    let mut base: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
     for (wire, expected) in [
         (
             json!({"isClientAuthorizedToRead":false,"value":null}),
@@ -227,11 +221,8 @@ fn retention_read_states_preserve_unreadable_unset_and_missing() {
 }
 #[test]
 fn retention_read_set_preserves_unknown_mode() {
-    let mut base: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/v4/upload_file.json"
-    )))
-    .unwrap();
+    let mut base: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
     base["fileRetention"] = json!({"isClientAuthorizedToRead":true,"value":{"mode":"future","retainUntilTimestamp":123}});
     let version: crate::types::file::FileVersion = serde_json::from_value(base).unwrap();
     let Some(FileRetentionState::Set(value)) = version.retention_state().unwrap() else {
@@ -315,11 +306,8 @@ async fn update_retention_rejects_wrong_identity_and_incomplete_response() {
 }
 #[test]
 fn malformed_retention_read_does_not_look_unset() {
-    let mut base: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/v4/upload_file.json"
-    )))
-    .unwrap();
+    let mut base: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
     base["fileRetention"] = json!({"isClientAuthorizedToRead":true,"value":{"mode":"governance","retainUntilTimestamp":null}});
     let info: crate::files::FileInfo = serde_json::from_value(base).unwrap();
     assert!(info.retention_state().is_err());
@@ -343,11 +331,8 @@ fn retention_mode_wire_strings_and_unknown_roundtrip() {
 #[tokio::test]
 async fn list_versions_retains_read_authorization_state() {
     use futures_util::StreamExt;
-    let mut file: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/v4/upload_file.json"
-    )))
-    .unwrap();
+    let mut file: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
     file["fileRetention"] = json!({"isClientAuthorizedToRead":false,"value":null});
     let (client, _) = setup(vec![(
         200,
@@ -425,10 +410,7 @@ async fn retention_timestamp_overflow_is_rejected_locally() {
 
 #[tokio::test]
 async fn service_validates_retention_timestamp_range() {
-    let docs = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/files/retention.rs"
-    ));
+    let docs = include_str!("retention.rs");
     assert!(docs.contains("B2 validates the accepted timestamp range"));
     let (client, mock) = setup(vec![(
         400,
@@ -454,4 +436,38 @@ async fn service_validates_retention_timestamp_range() {
         mock.calls.lock().unwrap()[0].1["fileRetention"]["retainUntilTimestamp"],
         4_102_444_800_000_i64
     );
+}
+
+#[tokio::test]
+async fn retention_update_rejects_malformed_success_payloads() {
+    for (body, diagnostic) in [
+        (json!({}), "retention response identity mismatch"),
+        (reply(json!("invalid")), "invalid retention value"),
+        (
+            reply(json!({"retainUntilTimestamp":123})),
+            "retention mode missing",
+        ),
+        (
+            reply(json!({"mode":7,"retainUntilTimestamp":123})),
+            "invalid retention mode",
+        ),
+        (
+            reply(json!({"mode":"governance","retainUntilTimestamp":9223372036854775808u64})),
+            "retention timestamp overflows",
+        ),
+        (
+            reply(json!({"isClientAuthorizedToRead":7})),
+            "invalid retention authorization envelope",
+        ),
+    ] {
+        let (client, mock) = setup(vec![(200, body)]).await;
+        let error = client
+            .files()
+            .update_retention(&id(), "name", None, UpdateRetentionOptions::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(mock.calls.lock().unwrap().len(), 1);
+    }
 }

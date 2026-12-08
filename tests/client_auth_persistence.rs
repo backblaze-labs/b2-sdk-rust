@@ -800,3 +800,117 @@ fn file_store_mode_migration_is_explicit() {
     assert!(docs.contains("Client::new or the first direct store operation"));
     assert!(docs.contains("cc4052204b1728ced3f93c9e512083383f984058"));
 }
+
+#[test]
+fn memory_cache_matches_keys_and_clears_only_the_selected_entry() {
+    let cache = InMemoryStore::new();
+    let first = session();
+    let mut second = first.clone();
+    second.application_key_id = "second".into();
+    second.authorization_token = "second-token".into();
+    assert!(cache.load(&first.application_key_id).unwrap().is_none());
+    cache.save(&first).unwrap();
+    cache.save(&second).unwrap();
+    assert_eq!(
+        cache
+            .load(&first.application_key_id)
+            .unwrap()
+            .unwrap()
+            .authorization_token,
+        first.authorization_token
+    );
+    cache.clear(&first.application_key_id).unwrap();
+    assert!(cache.load(&first.application_key_id).unwrap().is_none());
+    assert_eq!(
+        cache
+            .load(&second.application_key_id)
+            .unwrap()
+            .unwrap()
+            .authorization_token,
+        second.authorization_token
+    );
+}
+
+#[test]
+fn cache_error_formatting_and_sources_distinguish_invalid_data_from_io() {
+    use std::error::Error as _;
+    let invalid = SessionStoreError::Invalid("internal error detail".into());
+    assert_eq!(invalid.to_string(), "invalid stored session");
+    assert!(invalid.source().is_none());
+    let io = SessionStoreError::from(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "cache unreadable",
+    ));
+    assert_eq!(io.to_string(), "session store I/O: cache unreadable");
+    assert_eq!(
+        io.source()
+            .unwrap()
+            .downcast_ref::<std::io::Error>()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn file_store_fails_when_target_or_parent_is_not_a_regular_cache_path() {
+    use std::error::Error as _;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = private_tempdir();
+    let target = dir.path().join("directory");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let store = FileStore::new(&target);
+    let load = store.load("synthetic-id").unwrap_err();
+    let save = store.save(&session()).unwrap_err();
+    for error in [load, save] {
+        assert_eq!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let regular = dir.path().join("regular");
+    std::fs::write(&regular, b"contents remain unchanged").unwrap();
+    let invalid_parent = FileStore::new(regular.join("cache"));
+    let load = invalid_parent.load("synthetic-id").unwrap_err();
+    assert_eq!(
+        load.source()
+            .unwrap()
+            .downcast_ref::<std::io::Error>()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::InvalidInput,
+    );
+    let child = FileStore::new(regular.join("nested/cache"));
+    assert!(child.save(&session()).is_err());
+    assert_eq!(
+        std::fs::read(&regular).unwrap(),
+        b"contents remain unchanged"
+    );
+
+    let loop_path = dir.path().join("loop");
+    symlink("loop", &loop_path).unwrap();
+    let loop_store = FileStore::new(loop_path.join("cache"));
+    let expected = std::fs::metadata(loop_path).unwrap_err().kind();
+    for error in [
+        loop_store.load("synthetic-id").unwrap_err(),
+        loop_store.save(&session()).unwrap_err(),
+    ] {
+        assert_eq!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .kind(),
+            expected
+        );
+    }
+}

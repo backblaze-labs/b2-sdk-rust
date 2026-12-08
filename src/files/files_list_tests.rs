@@ -1,9 +1,8 @@
-#![cfg(feature = "unstable-data-plane")]
 //! File listing contracts using scripted transport responses.
-use b2_sdk::files::{FileEntry, ListOptions};
-use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
-use b2_sdk::types::BucketId;
-use b2_sdk::{Client, ClientOptions};
+use crate::files::{FileEntry, ListOptions};
+use crate::transport::{BoxFuture, HttpTransport, TransportError};
+use crate::types::BucketId;
+use crate::{Client, ClientOptions};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{Request, Response};
@@ -20,13 +19,13 @@ impl HttpTransport for Mock {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         let path = request.uri().path().to_owned();
         let body = if path.ends_with("b2_authorize_account") {
-            include_str!("fixtures/v4/authorize_account_master.json")
+            include_str!("../../tests/fixtures/v4/authorize_account_master.json")
         } else {
             self.calls
                 .lock()
                 .unwrap()
                 .push((path, serde_json::from_slice(request.body()).unwrap()));
-            include_str!("fixtures/v4/list_file_names.json")
+            include_str!("../../tests/fixtures/v4/list_file_names.json")
         };
         Box::pin(async move { Ok(Response::new(Bytes::copy_from_slice(body.as_bytes()))) })
     }
@@ -84,7 +83,7 @@ impl HttpTransport for Scripted {
             self.authorizes.fetch_add(1, Ordering::SeqCst);
             (
                 200,
-                include_str!("fixtures/v4/authorize_account_master.json").to_owned(),
+                include_str!("../../tests/fixtures/v4/authorize_account_master.json").to_owned(),
             )
         } else {
             self.calls
@@ -124,7 +123,7 @@ async fn scripted(pages: Vec<(u16, serde_json::Value)>) -> (Client, Arc<Scripted
 }
 fn row(name: &str, id: &str, action: &str) -> serde_json::Value {
     let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/v4/list_file_names.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/fixtures/v4/list_file_names.json")).unwrap();
     let mut row = fixture["files"][0].clone();
     row["fileName"] = name.into();
     row["fileId"] = id.into();
@@ -298,7 +297,7 @@ async fn non_advancing_empty_page_errors() {
         .unwrap();
     futures_util::pin_mut!(stream);
     let error = stream.next().await.unwrap().unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
     assert!(format!("{error}").contains("did not advance"));
     assert!(stream.next().await.is_none());
     assert_eq!(mock.calls.lock().unwrap().len(), 2);
@@ -328,7 +327,7 @@ async fn non_advancing_nonempty_name_page_errors_without_repeating_entries() {
         .expect("listing must finish polling")
         .unwrap()
         .unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
     assert!(format!("{error}").contains("did not advance"));
     assert!(stream.next().await.is_none());
     let calls = mock.calls.lock().unwrap();
@@ -368,7 +367,7 @@ async fn non_advancing_nonempty_version_page_errors_without_repeating_entries() 
         .expect("listing must finish polling")
         .unwrap()
         .unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
     assert!(format!("{error}").contains("did not advance"));
     assert!(stream.next().await.is_none());
     let calls = mock.calls.lock().unwrap();
@@ -482,7 +481,7 @@ async fn cycle_of_three_file_cursors_returns_error() {
         assert!(stream.next().await.unwrap().is_ok());
     }
     let error = stream.next().await.unwrap().unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
     assert!(format!("{error}").contains("did not advance"));
     assert!(stream.next().await.is_none());
     assert_eq!(mock.calls.lock().unwrap().len(), 4);
@@ -508,7 +507,7 @@ async fn cycle_through_empty_file_pages_returns_error() {
         .await
         .unwrap();
     let error = result.unwrap().unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
     assert!(format!("{error}").contains("did not advance"));
     assert!(stream.next().await.is_none());
     assert_eq!(mock.calls.lock().unwrap().len(), 4);
@@ -539,6 +538,6 @@ async fn version_listing_distinguishes_same_name_with_different_ids() {
     assert!(stream.next().await.unwrap().is_ok());
     assert!(stream.next().await.unwrap().is_ok());
     let error = stream.next().await.unwrap().unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
     assert_eq!(mock.calls.lock().unwrap().len(), 3);
 }

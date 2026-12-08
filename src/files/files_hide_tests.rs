@@ -23,10 +23,7 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/tests/fixtures/v4/authorize_account_master.json"
-                    )
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             });
         }
@@ -70,6 +67,34 @@ async fn hide_sends_expected_body_and_parses_marker() {
     assert_eq!(calls.len(), 1);
     assert!(calls[0].0.ends_with("b2_hide_file"));
     assert_eq!(calls[0].1, json!({"bucketId":"bucket","fileName":"name"}));
+}
+
+#[tokio::test]
+async fn malformed_hide_marker_is_a_serialization_error() {
+    let (client, mock, bucket) = setup(vec![(
+        200,
+        json!({"fileId":"marker-id","action":"hide","uploadTimestamp":"yesterday"}),
+    )])
+    .await;
+    let error = client.files().hide(&bucket, "name").await.unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+    assert!(error.to_string().contains("parsing hide response"));
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn reveal_stops_after_a_listing_error_or_malformed_page() {
+    for (status, page, kind) in [
+        (403, json!({"code":"unauthorized"}), crate::ErrorKind::Api),
+        (200, json!({"files":null}), crate::ErrorKind::Serialization),
+    ] {
+        let (client, mock, bucket) = setup(vec![(status, page)]).await;
+        let error = client.files().reveal(&bucket, "name").await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+        let calls = mock.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("b2_list_file_versions"));
+    }
 }
 #[tokio::test]
 async fn hide_uses_request_name_when_response_omits_it() {
@@ -120,11 +145,8 @@ async fn reveal_deletes_newest_marker_only() {
 }
 #[tokio::test]
 async fn reveal_noop_when_newest_is_upload() {
-    let mut upload: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/v4/upload_file.json"
-    )))
-    .unwrap();
+    let mut upload: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
     upload["fileName"] = json!("name");
     let (client, mock, bucket) = setup(vec![(200, page(vec![upload]))]).await;
     assert_eq!(

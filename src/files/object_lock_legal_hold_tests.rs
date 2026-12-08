@@ -23,10 +23,7 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/tests/fixtures/v4/authorize_account_master.json"
-                    )
+                    "../../tests/fixtures/v4/authorize_account_master.json"
                 ))))
             });
         }
@@ -125,11 +122,8 @@ fn hold_wire_and_unknown_roundtrip() {
 }
 #[test]
 fn hold_read_states_preserve_unreadable_unset_and_missing() {
-    let mut base: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/v4/upload_file.json"
-    )))
-    .unwrap();
+    let mut base: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
     for (wire, expected) in [
         (
             json!({"isClientAuthorizedToRead":false,"value":null}),
@@ -160,11 +154,8 @@ fn hold_read_states_preserve_unreadable_unset_and_missing() {
 #[tokio::test]
 async fn listing_preserves_unreadable_hold() {
     use futures_util::StreamExt;
-    let mut file: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/v4/upload_file.json"
-    )))
-    .unwrap();
+    let mut file: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
     file["legalHold"] = json!({"isClientAuthorizedToRead":false,"value":null});
     let (client, _) = setup(vec![(
         200,
@@ -278,11 +269,8 @@ async fn transient_hold_error_retries_same_body() {
 }
 #[test]
 fn malformed_legal_hold_is_not_unset() {
-    let mut file: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/v4/upload_file.json"
-    )))
-    .unwrap();
+    let mut file: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v4/upload_file.json")).unwrap();
     file["legalHold"] = json!({"isClientAuthorizedToRead":true,"value":7});
     let info: crate::files::FileInfo = serde_json::from_value(file).unwrap();
     assert!(info.legal_hold_state().is_err());

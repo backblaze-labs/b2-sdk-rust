@@ -379,3 +379,7 @@ impl std::fmt::Debug for CopyMetadata {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "files_server_side_copy_tests.rs"]
+mod files_server_side_copy_tests;

@@ -140,10 +140,9 @@ fn parse_rejects_missing_or_null_events_and_bad_types() {
 #[test]
 fn parse_verbatim_fixture() {
     // Same payload as the B2 Java SDK's B2EventNotificationTest fixture.
-    let events = parse_events(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/v4/event_notification.json"
-    )))
+    let events = parse_events(include_bytes!(
+        "../tests/fixtures/v4/event_notification.json"
+    ))
     .unwrap();
     let event = &events[0];
     assert_eq!(
@@ -211,7 +210,7 @@ fn verify_and_parse_returns_authenticated_events() {
 
 #[test]
 fn verify_uses_constant_time_compare() {
-    let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/notifications.rs"));
+    let source = include_str!("notifications.rs");
     let start = source.find("pub fn verify_signature(").unwrap();
     let end = source[start..].find("pub fn parse_events(").unwrap() + start;
     let verification = &source[start..end];
@@ -257,5 +256,22 @@ fn parse_rejects_non_object_event_entries() {
         br#"{"events":["wrong"]}"#,
     ] {
         assert_eq!(parse_events(body), Err(WebhookError::InvalidPayload));
+    }
+}
+
+#[test]
+fn event_types_round_trip_known_and_future_wire_names() {
+    for name in [
+        "b2:ObjectCreated:Upload",
+        "b2:ObjectDeleted:Delete",
+        "b2:HideMarkerCreated:Hide",
+        "b2:future",
+    ] {
+        let input = serde_json::json!({"events":[{"eventType":name,"eventId":"message-id"}]});
+        let events = crate::notifications::parse_events(input.to_string().as_bytes()).unwrap();
+        let event = &events[0];
+        assert_eq!(event.event_id, "message-id");
+        assert_eq!(event.event_type.as_str(), name);
+        assert_eq!(serde_json::to_value(event).unwrap()["eventType"], name);
     }
 }

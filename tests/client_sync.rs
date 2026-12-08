@@ -1995,3 +1995,238 @@ async fn cancellation_reports_unknown_single_upload_outcome() {
         4
     );
 }
+
+#[tokio::test]
+async fn invalid_sync_sources_are_reported_without_uploads() {
+    let simulator = Simulator::new();
+    let bucket = simulator.seed("sync-invalid-sources");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(simulator.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let error = sync(
+        &client,
+        &bucket,
+        "prefix",
+        &root.path().join("missing"),
+        SyncOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert_eq!(error.error().kind(), b2_sdk::ErrorKind::StreamIo);
+    assert!(std::error::Error::source(&error).is_some());
+    assert!(error.into_result().uploaded().is_empty());
+    assert_eq!(simulator.calls().get("b2_list_file_names"), None);
+
+    let file = root.path().join("pre-epoch");
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_secs(86_400))
+        .unwrap();
+    let long_prefix = "x".repeat(1_020);
+    let invalid_name = sync(
+        &client,
+        &bucket,
+        &long_prefix,
+        root.path(),
+        SyncOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(invalid_name.kind(), b2_sdk::ErrorKind::PartialFailure);
+    let invalid_name = invalid_name.into_result();
+    assert_eq!(invalid_name.failed().len(), 1);
+    assert_eq!(
+        invalid_name.failed()[0].error().kind(),
+        b2_sdk::ErrorKind::InvalidConfig
+    );
+    assert!(
+        invalid_name.failed()[0]
+            .error()
+            .to_string()
+            .contains("invalid remote sync name")
+    );
+    let invalid_time = sync(
+        &client,
+        &bucket,
+        "prefix",
+        root.path(),
+        SyncOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(invalid_time.kind(), b2_sdk::ErrorKind::PartialFailure);
+    let invalid_time = invalid_time.into_result();
+    assert_eq!(invalid_time.failed().len(), 1);
+    assert_eq!(
+        invalid_time.failed()[0].path(),
+        std::path::Path::new("pre-epoch")
+    );
+    assert!(
+        invalid_time.failed()[0]
+            .error()
+            .to_string()
+            .contains("modification time")
+    );
+    assert_eq!(simulator.calls().get("b2_upload_file"), None);
+}
+
+#[tokio::test]
+async fn pre_cancelled_sync_has_no_filesystem_or_service_side_effects() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("cancelled-preflight");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let cancellation = b2_sdk::sync::SyncCancellation::new();
+    cancellation.cancel();
+    let missing = tempfile::tempdir().unwrap().path().join("missing");
+    let error = sync(
+        &client,
+        &bucket,
+        "",
+        &missing,
+        SyncOptions::default().cancellation(cancellation),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Cancelled);
+    assert!(error.result().failed().is_empty());
+    assert!(error.result().uploaded().is_empty());
+    assert_eq!(sim.calls().get("b2_list_file_names"), None);
+    assert_eq!(sim.calls().get("b2_upload_file"), None);
+}
+
+#[tokio::test]
+async fn sync_reports_panicking_upload_task_with_completed_results() {
+    #[derive(Debug)]
+    struct PanicUpload(Simulator);
+    impl b2_sdk::transport::HttpTransport for PanicUpload {
+        fn execute(
+            &self,
+            req: http::Request<bytes::Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<bytes::Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            self.0.execute(req)
+        }
+
+        fn execute_upload(
+            &self,
+            req: http::Request<b2_sdk::transport::RequestBody>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<bytes::Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            if req.headers()["x-bz-file-name"] == "prefix/b" {
+                return Box::pin(async { panic!("synthetic upload task panic") });
+            }
+            self.0.execute_upload(req)
+        }
+    }
+    let sim = Simulator::new();
+    let bucket = sim.seed("upload-task-failure");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(PanicUpload(sim.clone())))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a"), b"complete").unwrap();
+    std::fs::write(root.path().join("b"), b"fails").unwrap();
+    let error = sync(
+        &client,
+        &bucket,
+        "prefix",
+        root.path(),
+        SyncOptions::default().concurrency(1),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert!(error.to_string().contains("sync upload task failed"));
+    assert_eq!(error.result().uploaded(), &["a"]);
+    assert_eq!(error.result().bytes_uploaded(), 8);
+    assert_eq!(sim.calls().get("b2_upload_file"), Some(&1));
+}
+
+#[tokio::test]
+async fn cancellation_during_destination_listing_returns_without_uploading() {
+    #[derive(Debug)]
+    struct PendingListing {
+        sim: Simulator,
+        entered: tokio::sync::Notify,
+    }
+    impl b2_sdk::transport::HttpTransport for PendingListing {
+        fn execute(
+            &self,
+            request: http::Request<bytes::Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<bytes::Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            if request.uri().path().ends_with("b2_list_file_names") {
+                return Box::pin(async {
+                    self.entered.notify_one();
+                    std::future::pending().await
+                });
+            }
+            self.sim.execute(request)
+        }
+    }
+    let sim = Simulator::new();
+    let bucket = sim.seed("sync-listing-cancel");
+    let transport = Arc::new(PendingListing {
+        sim: sim.clone(),
+        entered: tokio::sync::Notify::new(),
+    });
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(transport.clone())
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("would-upload"), b"content").unwrap();
+    let token = b2_sdk::sync::SyncCancellation::new();
+    let options = SyncOptions::default().cancellation(token.clone());
+    let result = sync(&client, &bucket, "", dir.path(), options);
+    tokio::pin!(result);
+    tokio::select! {
+        early = &mut result => panic!("listing ended early: {early:?}"),
+        signal = tokio::time::timeout(std::time::Duration::from_secs(5), transport.entered.notified()) => signal.unwrap(),
+    }
+    token.cancel();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), result)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Cancelled);
+    assert!(error.result().uploaded().is_empty());
+    assert_eq!(sim.calls().get("b2_upload_file"), None);
+}

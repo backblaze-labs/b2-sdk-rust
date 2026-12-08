@@ -666,3 +666,7 @@ mod layout_tests {
         assert!(super::checked_total(u64::MAX, u64::MAX).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "large_compose_wire_tests.rs"]
+mod large_compose_wire_tests;

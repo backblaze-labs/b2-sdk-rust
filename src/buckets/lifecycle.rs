@@ -183,3 +183,7 @@ pub(super) fn validate_rules(rules: Option<&[Value]>) -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "lifecycle_tests.rs"]
+mod tests;

@@ -112,30 +112,5 @@ pub fn decode_info(encoded: &str) -> Result<String, CoreError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn header_decoding_accepts_lowercase_escapes_and_rejects_invalid_bytes() {
-        assert_eq!(decode_info("%c3%a9+%2f").unwrap(), "é /");
-        for (encoded, expected) in [
-            ("%G0", "malformed percent escape"),
-            ("%c", "malformed percent escape"),
-            ("%FF", "decoded value is not UTF-8"),
-        ] {
-            assert!(matches!(
-                decode_info(encoded),
-                Err(CoreError::InvalidConfig(message)) if message == expected
-            ));
-        }
-    }
-
-    #[test]
-    fn decoded_file_name_cannot_be_empty_but_file_info_can() {
-        assert_eq!(decode_info("").unwrap(), "");
-        assert!(matches!(
-            decode_file_name(""),
-            Err(CoreError::InvalidConfig(message)) if message == "file name must not be empty"
-        ));
-    }
-}
+#[path = "codec_tests.rs"]
+mod tests;
