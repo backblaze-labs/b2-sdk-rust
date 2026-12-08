@@ -53,6 +53,27 @@ publishes or is otherwise irreversible**. The permanent runbook is
       notes. They are currently curated out; the trade-off is changelog/fragment
       traceability vs. a user-focused changelog.
 
+## Security findings and advisories
+
+The pre-release audits found four security-class issues — credentials echoed in
+log/`Debug` output (`ClientOptions` URL credentials and bucket-error token
+reflection) and untrusted-response denial of service (unbounded response
+buffering and unbounded pagination). All four are fixed in the commits batched
+into 0.1.0 and are disclosed as hardening in the `[0.1.0]` **Security** changelog
+entries.
+
+No GitHub/RUSTSEC security advisory is filed for them, by design:
+
+- The crate was never published to crates.io — every pre-release commit carried
+  `version = 0.0.0` and `publish = false` — so no released version is affected,
+  and 0.1.0, the first published version, already contains the fixes.
+- A GHSA/RUSTSEC advisory requires an affected *published* version range, which
+  does not exist here. The changelog is the accurate public record.
+
+The only third-party advisories in scope are **RUSTSEC-2026-0649/0650** in
+`serde_json`, resolved by the 1.0.157 bump (#114); they are the dependency's, not
+this crate's.
+
 ## STOP POINT — we pause here for the audit
 
 Everything above is safe: **nothing has been released.** None of the steps in the
