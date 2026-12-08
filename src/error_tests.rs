@@ -648,7 +648,7 @@ fn upload_and_download_ingress_redact_request_credentials() {
 
 #[test]
 fn repeated_credentials_are_deduplicated_before_redaction() {
-    let mut credentials = Vec::new();
+    let mut credentials = std::collections::HashSet::new();
     // This directly checks storage before searching, independent of timing and allocator behavior.
     for _ in 0..10_000 {
         super::add_credential("abc", &mut credentials);
@@ -656,6 +656,7 @@ fn repeated_credentials_are_deduplicated_before_redaction() {
         super::add_credential("", &mut credentials);
     }
     assert_eq!(credentials.len(), 2);
+    let credentials: Vec<_> = credentials.into_iter().map(|value| value.0).collect();
     let text = "abcX!".repeat(10_000);
     assert_eq!(
         super::redact_response_message(&text, &credentials),
@@ -681,4 +682,30 @@ fn empty_credential_value_preserves_existing_output() {
         super::redact_response_message("token=", &[]),
         "token=[REDACTED]"
     );
+}
+
+#[test]
+fn redaction_bitset_uses_one_word_per_64_bits() {
+    for len in [0_usize, 1, 63, 64, 65, 129] {
+        let mut bits = super::RedactionBits::new(len);
+        assert_eq!(bits.words.len(), len.div_ceil(64));
+        for index in 0..len {
+            assert!(!bits.get(index));
+        }
+        if len > 0 {
+            bits.set_range(0..len);
+            for index in 0..len {
+                assert!(bits.get(index));
+            }
+        }
+    }
+    let mut bits = super::RedactionBits::new(130);
+    bits.set_range(63..66);
+    assert!(!bits.get(62));
+    assert!(bits.get(63) && bits.get(64) && bits.get(65));
+    assert!(!bits.get(66));
+    for _ in 0..10_000 {
+        bits.set_range(63..66);
+    }
+    assert_eq!(bits.words.len(), 130_usize.div_ceil(64));
 }
