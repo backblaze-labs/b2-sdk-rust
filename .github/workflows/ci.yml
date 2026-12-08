@@ -39,3 +39,41 @@ jobs:
         with:
           toolchain: 1.88.0
       - run: cargo check --locked --all-features --all-targets
+
+  coverage:
+    name: coverage report (informational)
+    if: ${{ github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install coverage tools
+        run: |
+          rustup toolchain install stable --profile minimal -c llvm-tools-preview
+          rustup default stable
+          cargo install cargo-llvm-cov --version 0.9.4 --locked
+      - name: Run instrumented tests
+        run: cargo llvm-cov --all-features --lib --no-report
+      - name: Generate per-file report
+        run: |
+          # A permissions test changes its subprocess umask, which can make its profile unreadable.
+          find target/llvm-cov-target -name '*.profraw' -exec chmod u+r {} +
+          mkdir -p coverage
+          cargo llvm-cov report --ignore-filename-regex '(^|/)(tests|examples)/' | tee coverage/summary.txt
+          cargo llvm-cov report --html --output-dir coverage/html
+          {
+            echo '## Library test coverage by source file (informational)'
+            echo '```text'
+            cat coverage/summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-report
+          path: coverage/
+          if-no-files-found: warn

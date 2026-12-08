@@ -37,6 +37,14 @@ make verify   # the one gate: fmt check, clippy -D warnings, tests, docs, review
 `make verify` ends with `verify: OK` when it is healthy. It mirrors CI. Run it before you report a task
 complete and paste the output. If a test fails, fix the code, not the test.
 
+## Coverage reporting
+
+CI publishes an informational per-source-file coverage summary and HTML artifact from
+`cargo-llvm-cov` for library tests with all features enabled. Integration and live tests are not included. Use it to find modules with little or no test
+execution. Coverage is a blind-spot finder, not a percentage target or proof of assertion
+quality. Mutation checks and undoing a fix remain the evidence that a regression test pins
+behavior. The coverage job does not gate the build or enforce a percentage threshold.
+
 ## The in-crate simulator
 
 The `client-simulator` module in `src/transport/` is an offline B2 simulator that implements the
