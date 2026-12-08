@@ -645,13 +645,13 @@ impl FilesClient {
                 result
             };
             return result
-                .map(|version| UploadResult::new(version, UploadVerification::Unavailable));
+                .map(|(version, _)| UploadResult::new(version, UploadVerification::Unavailable));
         }
         guard.id = None;
-        result.map(|version| {
+        result.map(|(version, evidence_verified)| {
             UploadResult::new(
                 version,
-                if whole_file_verified {
+                if whole_file_verified && evidence_verified {
                     UploadVerification::Verified
                 } else {
                     UploadVerification::Unavailable
@@ -1050,13 +1050,15 @@ impl FilesClient {
         result
     }
 
+    // The boolean records whether reconciliation established content identity with a service digest.
+    // A normal successful finish retains the caller’s existing verification decision.
     pub(super) async fn finish_large(
         &self,
         id: &FileId,
         hashes: Vec<String>,
         identity: FinishIdentity,
         cleanup_id: &mut Option<FileId>,
-    ) -> Result<FileVersion, Error> {
+    ) -> Result<(FileVersion, bool), Error> {
         let finish = serde_json::json!({"fileId":id,"partSha1Array":hashes}).to_string();
         let (policy, sleeper, seed) = self.client.upload_retry_settings();
         // Once finish is in flight, dropping this future must not cancel a file
@@ -1079,6 +1081,7 @@ impl FilesClient {
                         .upload_response_error(&response, &[], None, false));
                 }
                 serde_json::from_slice(response.body())
+                    .map(|file| (file, true))
                     .map_err(|_| Error::serialization("invalid finish response"))
             },
             || async {
@@ -1111,7 +1114,8 @@ impl FilesClient {
                             }
                             _ => false,
                         });
-                Ok(matches.then_some(file))
+                let verified = matches!(file.content_sha1, crate::types::ContentSha1::Digest(_));
+                Ok(matches.then_some((file, verified)))
             },
         )
         .await;
@@ -1342,10 +1346,10 @@ impl FilesClient {
             }
         }
         guard.id = None;
-        result.map(|version| {
+        result.map(|(version, evidence_verified)| {
             UploadResult::new(
                 version,
-                if expected_digest.is_some() {
+                if expected_digest.is_some() && evidence_verified {
                     UploadVerification::Verified
                 } else {
                     UploadVerification::Unavailable

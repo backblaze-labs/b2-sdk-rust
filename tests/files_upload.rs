@@ -3332,6 +3332,10 @@ async fn multipart_finish_reconciles_matching_service_verified_digest() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::files::upload::UploadVerification::Verified
+    );
     assert_eq!(result.file_name, "finished");
     assert_eq!(result.content_length, 5_000_001);
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
@@ -3355,10 +3359,38 @@ async fn multipart_finish_fresh_reconciles_with_start_digest_and_length() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::files::upload::UploadVerification::Unavailable
+    );
     assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
     assert_eq!(result.content_length, 5_000_001);
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
     assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_fresh_competing_writer_verification_unavailable() {
+    let sim = b2_sdk::transport::Simulator::new();
+    let bucket = sim.seed("finish-reconcile-competing-fresh");
+    let client = lost_finish_client(&sim, FirstFinish::CompetingWriter).await;
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "finished",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::files::upload::UploadVerification::Unavailable
+    );
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
 

@@ -295,7 +295,7 @@ impl FilesClient {
             work.await
         };
         match work {
-            Ok(file) => {
+            Ok((file, _)) => {
                 guard.id = None;
                 Ok(file)
             }

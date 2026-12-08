@@ -88,7 +88,7 @@ blazer is silent or differs: default part size from authorize (blazer fixes 1e8)
 - **R9.** Follow `foundation/errors-retries` R9 on a finish timeout. Retry the same ordered part
   SHA-1s, then look up the file on HTTP 400. A matching ID, finalized action, and expected length
   are required. For a self-started upload with `contentSha1: "none"`, matching stored
-  `large_file_sha1` establishes identity. For a resumed upload, the lookup requires a matching
+  `large_file_sha1` permits reconciliation but reports whole-file verification as Unavailable. For a resumed upload, the lookup requires a matching
   service-verified digest. A 404 or inconclusive lookup preserves the original timeout. Other
   lookup errors propagate. — Verify: the `multipart_finish_*` tests.
 - **R10.** When cleanup is enabled, on an unrecoverable error or caller cancellation the SDK MUST

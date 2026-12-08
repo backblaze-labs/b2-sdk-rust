@@ -134,7 +134,7 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
   matching the expected digest is sufficient. For a self-started ID with `contentSha1: "none"`, a
   matching `fileInfo.large_file_sha1` is also sufficient. For a resumed ID, start metadata can
   survive another writer replacing parts, so only the service-verified digest can confirm identity
-  via file info. HTTP 404 or inconclusive identity MUST preserve the original timeout. Other lookup
+  via file info. Metadata-only reconciliation reports whole-file verification as Unavailable. HTTP 404 or inconclusive identity MUST preserve the original timeout. Other lookup
   errors MUST propagate. An unresolved finish MUST NOT trigger cancellation or an unfinished-file
   ID annotation. An initial HTTP 500, 502, or 504 is ambiguous under R8. Return that error
   without a finish retry or cleanup. — Verify: `multipart_finish_gateway_errors_preserve_status_without_cleanup`,
