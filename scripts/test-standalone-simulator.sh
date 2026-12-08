@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 
 if [ "$#" -eq 1 ]; then
     # The pinned simulator and sdkharness share these lifecycle helpers.
+    # shellcheck disable=SC1091
     source "$1/bin/lib/simulator.sh"
     log=$(mktemp)
     trap 'sim_stop; rm -f "$log"' EXIT
@@ -20,5 +21,5 @@ fi
 # The tests supply their own fixed simulator credentials. Avoid sending loopback
 # traffic through the caller's HTTP proxy.
 export B2SIM_URL
-export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
+export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 cargo test --locked --features unstable-data-plane,reqwest-backend --test standalone_simulator -- --ignored --nocapture

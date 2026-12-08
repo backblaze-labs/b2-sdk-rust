@@ -7,22 +7,22 @@ use b2_sdk::keys::CreateKeyOptions;
 use b2_sdk::types::{BucketId, BucketName, Capability};
 use b2_sdk::{Client, ClientOptions, UploadOptions};
 use bytes::Bytes;
-use futures_util::TryStreamExt;
+use futures_util::{FutureExt, TryStreamExt};
+use std::panic::AssertUnwindSafe;
 
 async fn client() -> Client {
     let base = std::env::var("B2SIM_URL")
         .expect("set B2SIM_URL to the standalone simulator's HTTP origin");
-    let port = base
-        .strip_prefix("http://127.0.0.1:")
-        .and_then(|port| port.parse::<u16>().ok());
-    assert!(
-        port.is_some_and(|port| port != 0),
-        "B2SIM_URL must be an HTTP origin on 127.0.0.1 with an explicit port"
-    );
+    client_at(&base).await
+}
+
+async fn client_at(base: &str) -> Client {
     Client::new(
         "sim-test-id",
         "sim-test-secret",
-        ClientOptions::new().api_base(base).danger_accept_any_host(),
+        ClientOptions::new()
+            .api_base(base.to_owned())
+            .danger_accept_any_host(),
     )
     .await
     .expect("authorize with the standalone simulator's test credential")
@@ -35,162 +35,315 @@ fn unique_name() -> String {
     format!("rust-sdk-{}-{time}-{sequence}", std::process::id())
 }
 
-async fn create_bucket(client: &Client, name: &str) -> BucketId {
-    client
-        .buckets()
-        .create(name, BucketCreate::default())
-        .await
-        .unwrap()
-        .bucket
-        .bucket_id
+struct Fixture {
+    client: Client,
+    buckets: Vec<BucketId>,
+    keys: Vec<b2_sdk::types::ApplicationKeyId>,
+}
+
+impl Fixture {
+    fn new(client: Client) -> Self {
+        Self {
+            client,
+            buckets: Vec::new(),
+            keys: Vec::new(),
+        }
+    }
+
+    async fn create_bucket(&mut self, name: &str, attrs: BucketCreate) -> BucketId {
+        let bucket = self
+            .client
+            .buckets()
+            .create(name, attrs)
+            .await
+            .unwrap()
+            .bucket
+            .bucket_id;
+        self.buckets.push(bucket.clone());
+        bucket
+    }
+
+    async fn create_key(&mut self, name: &str, options: CreateKeyOptions) -> b2_sdk::keys::Key {
+        let key = self.client.keys().create(name, options).await.unwrap().key;
+        self.keys.push(key.application_key_id.clone());
+        key
+    }
+
+    async fn upload(&self, bucket: &BucketId, name: &str, body: Bytes, options: UploadOptions) {
+        self.client
+            .files()
+            .upload(bucket, name, body, options)
+            .await
+            .unwrap();
+    }
+
+    async fn run<T>(
+        &mut self,
+        body: impl for<'a> FnOnce(
+            &'a mut Self,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>,
+    ) -> std::thread::Result<T> {
+        let result = AssertUnwindSafe(body(self)).catch_unwind().await;
+        self.cleanup().await;
+        result
+    }
+
+    async fn cleanup(&mut self) {
+        for key in self.keys.drain(..) {
+            if let Err(error) = self.client.keys().delete(&key).await {
+                eprintln!("cleanup key: {error}");
+            }
+        }
+        for bucket in self.buckets.drain(..) {
+            let body = serde_json::json!({"bucketId": bucket}).to_string();
+            match self
+                .client
+                .send_api("b2_list_unfinished_large_files", Bytes::from(body))
+                .await
+            {
+                Ok(response) if response.status().is_success() => {
+                    match serde_json::from_slice::<serde_json::Value>(response.body()) {
+                        Ok(page) => {
+                            if let Some(uploads) = page["files"].as_array() {
+                                for upload in uploads {
+                                    let body =
+                                        serde_json::json!({"fileId": upload["fileId"]}).to_string();
+                                    match self
+                                        .client
+                                        .send_api("b2_cancel_large_file", Bytes::from(body))
+                                        .await
+                                    {
+                                        Ok(response) if response.status().is_success() => {}
+                                        Ok(response) => eprintln!(
+                                            "cleanup unfinished upload: HTTP {}",
+                                            response.status()
+                                        ),
+                                        Err(error) => {
+                                            eprintln!("cleanup unfinished upload: {error}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => eprintln!("cleanup unfinished listing: {error}"),
+                    }
+                }
+                Ok(response) => eprintln!("cleanup unfinished listing: HTTP {}", response.status()),
+                Err(error) => eprintln!("cleanup unfinished listing: {error}"),
+            }
+            let files = self.client.files();
+            if let Ok(stream) = files.list_versions(&bucket, ListOptions::default())
+                && let Ok(entries) = stream.try_collect::<Vec<_>>().await
+            {
+                for entry in entries {
+                    let (id, name) = match entry {
+                        b2_sdk::files::FileEntry::File(file) => (file.file_id, file.file_name),
+                        b2_sdk::files::FileEntry::HideMarker(marker)
+                        | b2_sdk::files::FileEntry::Started(marker) => {
+                            (marker.file_id, marker.file_name)
+                        }
+                        _ => continue,
+                    };
+                    let _ = files
+                        .update_legal_hold(&id, &name, b2_sdk::types::LegalHold::Off)
+                        .await;
+                    if let Err(error) = files.delete_version(&id, &name, Default::default()).await {
+                        eprintln!("cleanup file: {error}");
+                    }
+                }
+            }
+            if let Err(error) = self.client.buckets().delete(&bucket).await {
+                eprintln!("cleanup bucket: {error}");
+            }
+        }
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires a running standalone simulator (B2SIM_URL)"]
 async fn bucket_and_key_lifecycle() {
     let client = client().await;
-    let name = unique_name();
-    let bucket = create_bucket(&client, &name).await;
-    let mut update = BucketUpdate::default();
-    update.bucket_info = Some([("runner".into(), "rust".into())].into());
-    client.buckets().update(&bucket, update).await.unwrap();
-    let read = client.buckets().get(&name).await.unwrap();
-    assert_eq!(read.bucket_id, bucket);
-    assert_eq!(read.bucket_info["runner"], "rust");
+    let mut fixture = Fixture::new(client.clone());
+    let result = fixture
+        .run(|fixture| {
+            Box::pin(async move {
+                let name = unique_name();
+                let bucket = fixture.create_bucket(&name, BucketCreate::default()).await;
+                let mut update = BucketUpdate::default();
+                update.bucket_info = Some([("runner".into(), "rust".into())].into());
+                client.buckets().update(&bucket, update).await.unwrap();
+                let read = client.buckets().get(&name).await.unwrap();
+                assert_eq!(read.bucket_id, bucket);
+                assert_eq!(read.bucket_info["runner"], "rust");
 
-    let keys = client.keys();
-    let options = CreateKeyOptions::builder(vec![Capability::ListFiles])
-        .build()
-        .unwrap();
-    let key = keys.create(&name, options).await.unwrap().key;
-    let listed: Vec<_> = keys.list(Some(1)).unwrap().try_collect().await.unwrap();
-    assert!(
-        listed
-            .iter()
-            .any(|entry| entry.application_key_id == key.application_key_id)
-    );
-    assert_eq!(
-        keys.delete(&key.application_key_id).await.unwrap().key_name,
-        name
-    );
-    client.buckets().delete(&bucket).await.unwrap();
-    assert!(
-        client
-            .buckets()
-            .get(&name)
-            .await
-            .unwrap_err()
-            .is_not_found()
-    );
+                let keys = client.keys();
+                let options = CreateKeyOptions::builder(vec![Capability::ListFiles])
+                    .build()
+                    .unwrap();
+                let key = fixture.create_key(&name, options).await;
+                let listed: Vec<_> = keys.list(Some(1)).unwrap().try_collect().await.unwrap();
+                assert!(
+                    listed
+                        .iter()
+                        .any(|entry| entry.application_key_id == key.application_key_id)
+                );
+                assert_eq!(
+                    keys.delete(&key.application_key_id).await.unwrap().key_name,
+                    name
+                );
+                fixture.keys.retain(|id| id != &key.application_key_id);
+                client.buckets().delete(&bucket).await.unwrap();
+                fixture.buckets.retain(|id| id != &bucket);
+                assert!(
+                    client
+                        .buckets()
+                        .get(&name)
+                        .await
+                        .unwrap_err()
+                        .is_not_found()
+                );
+            })
+        })
+        .await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires a running standalone simulator (B2SIM_URL)"]
 async fn file_lifecycle_over_http() {
     let client = client().await;
-    let name = unique_name();
-    let bucket = create_bucket(&client, &name).await;
-    let bucket_name = BucketName::new(name).unwrap();
-    let files = client.files();
-    let file = files
-        .upload(
-            &bucket,
-            "source.txt",
-            Bytes::from_static(b"standalone"),
-            UploadOptions::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        files
-            .info_by_id(&file.file_id)
-            .await
-            .unwrap()
-            .version
-            .file_name,
-        "source.txt"
-    );
-    let names: Vec<_> = files
-        .list_names(&bucket, ListOptions::default())
-        .unwrap()
-        .try_collect()
-        .await
-        .unwrap();
-    assert_eq!(names.len(), 1);
+    let mut fixture = Fixture::new(client.clone());
+    let result = fixture
+        .run(|fixture| {
+            Box::pin(async move {
+                let name = unique_name();
+                let bucket = fixture.create_bucket(&name, BucketCreate::default()).await;
+                let bucket_name = BucketName::new(name).unwrap();
+                let files = client.files();
+                let file = files
+                    .upload(
+                        &bucket,
+                        "source.txt",
+                        Bytes::from_static(b"standalone"),
+                        UploadOptions::default(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    files
+                        .info_by_id(&file.file_id)
+                        .await
+                        .unwrap()
+                        .version
+                        .file_name,
+                    "source.txt"
+                );
+                let names: Vec<_> = files
+                    .list_names(&bucket, ListOptions::default())
+                    .unwrap()
+                    .try_collect()
+                    .await
+                    .unwrap();
+                assert_eq!(names.len(), 1);
 
-    let by_name = files
-        .download_content(&bucket_name, "source.txt", DownloadOptions::default())
-        .await
-        .unwrap();
-    let body: Vec<Bytes> = by_name.try_collect().await.unwrap();
-    assert_eq!(body.concat(), b"standalone");
-    let copy = files
-        .copy(&file.file_id, &bucket, "copy.txt", CopyOptions::default())
-        .await
-        .unwrap();
-    let range = files
-        .download_by_id(&copy.file_id, DownloadOptions::default().range(1, 3))
-        .await
-        .unwrap();
-    let body: Vec<Bytes> = range.try_collect().await.unwrap();
-    assert_eq!(body.concat(), b"tan");
+                let by_name = files
+                    .download_content(&bucket_name, "source.txt", DownloadOptions::default())
+                    .await
+                    .unwrap();
+                let body: Vec<Bytes> = by_name.try_collect().await.unwrap();
+                assert_eq!(body.concat(), b"standalone");
+                let copy = files
+                    .copy(&file.file_id, &bucket, "copy.txt", CopyOptions::default())
+                    .await
+                    .unwrap();
+                let range = files
+                    .download_by_id(&copy.file_id, DownloadOptions::default().range(1, 3))
+                    .await
+                    .unwrap();
+                let body: Vec<Bytes> = range.try_collect().await.unwrap();
+                assert_eq!(body.concat(), b"tan");
 
-    let hidden = files.hide(&bucket, "source.txt").await.unwrap();
-    let versions: Vec<_> = files
-        .list_versions(&bucket, ListOptions::default())
-        .unwrap()
-        .try_collect()
-        .await
-        .unwrap();
-    assert_eq!(versions.len(), 3);
-    for (file_name, id) in [
-        ("source.txt", hidden.file_id),
-        ("source.txt", file.file_id.clone()),
-        ("copy.txt", copy.file_id),
-    ] {
-        files
-            .delete_version(&id, file_name, Default::default())
-            .await
-            .unwrap();
+                let hidden = files.hide(&bucket, "source.txt").await.unwrap();
+                let versions: Vec<_> = files
+                    .list_versions(&bucket, ListOptions::default())
+                    .unwrap()
+                    .try_collect()
+                    .await
+                    .unwrap();
+                assert_eq!(versions.len(), 3);
+                for (file_name, id) in [
+                    ("source.txt", hidden.file_id),
+                    ("source.txt", file.file_id.clone()),
+                    ("copy.txt", copy.file_id),
+                ] {
+                    files
+                        .delete_version(&id, file_name, Default::default())
+                        .await
+                        .unwrap();
+                }
+                client.buckets().delete(&bucket).await.unwrap();
+                fixture.buckets.retain(|id| id != &bucket);
+            })
+        })
+        .await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
     }
-    client.buckets().delete(&bucket).await.unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires a running standalone simulator (B2SIM_URL)"]
 async fn multipart_upload_over_http() {
     let client = client().await;
-    let bucket = create_bucket(&client, &unique_name()).await;
-    let files = client.files();
-    let expected = Bytes::from(vec![42; 5_000_001]);
-    let uploaded = files
-        .upload(
-            &bucket,
-            "large",
-            expected.clone(),
-            UploadOptions::default().part_size(5_000_000),
-        )
-        .await
-        .unwrap();
-    assert_eq!(uploaded.content_length, expected.len() as u64);
-    let reader = files
-        .download_by_id(&uploaded.file_id, DownloadOptions::default())
-        .await
-        .unwrap();
-    let body: Vec<Bytes> = reader.try_collect().await.unwrap();
-    assert_eq!(&body.concat()[..], &expected[..]);
-    files
-        .delete_version(&uploaded.file_id, "large", Default::default())
-        .await
-        .unwrap();
-    client.buckets().delete(&bucket).await.unwrap();
+    let mut fixture = Fixture::new(client.clone());
+    let result = fixture
+        .run(|fixture| {
+            Box::pin(async move {
+                let bucket = fixture
+                    .create_bucket(&unique_name(), BucketCreate::default())
+                    .await;
+                let files = client.files();
+                let expected = Bytes::from(vec![42; 5_000_001]);
+                let uploaded = files
+                    .upload(
+                        &bucket,
+                        "large",
+                        expected.clone(),
+                        UploadOptions::default().part_size(5_000_000),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(uploaded.content_length, expected.len() as u64);
+                let reader = files
+                    .download_by_id(&uploaded.file_id, DownloadOptions::default())
+                    .await
+                    .unwrap();
+                let body: Vec<Bytes> = reader.try_collect().await.unwrap();
+                assert_eq!(&body.concat()[..], &expected[..]);
+                files
+                    .delete_version(&uploaded.file_id, "large", Default::default())
+                    .await
+                    .unwrap();
+                client.buckets().delete(&bucket).await.unwrap();
+                fixture.buckets.retain(|id| id != &bucket);
+            })
+        })
+        .await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires a running standalone simulator (B2SIM_URL)"]
 async fn repeat_hide_contract() {
     let client = client().await;
-    let bucket = create_bucket(&client, &unique_name()).await;
+    let mut fixture = Fixture::new(client.clone());
+    let result = fixture.run(|fixture| Box::pin(async move {
+    let bucket = fixture.create_bucket(&unique_name(), BucketCreate::default()).await;
     let files = client.files();
     let name = "repeat-hide";
     let original = files
@@ -228,6 +381,11 @@ async fn repeat_hide_contract() {
         .await
         .unwrap();
     client.buckets().delete(&bucket).await.unwrap();
+    fixture.buckets.retain(|id| id != &bucket);
+    })).await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 #[tokio::test]
@@ -237,58 +395,137 @@ async fn customer_encryption_and_legal_hold() {
     use b2_sdk::types::LegalHold;
 
     let client = client().await;
-    let bucket = client
-        .buckets()
-        .create(
-            &unique_name(),
-            BucketCreate {
-                file_lock_enabled: Some(true),
-                ..BucketCreate::default()
-            },
-        )
-        .await
+    let mut fixture = Fixture::new(client.clone());
+    let result = fixture
+        .run(|fixture| {
+            Box::pin(async move {
+                let bucket = fixture
+                    .create_bucket(
+                        &unique_name(),
+                        BucketCreate {
+                            file_lock_enabled: Some(true),
+                            ..BucketCreate::default()
+                        },
+                    )
+                    .await;
+                let files = client.files();
+                let name = "protected.txt";
+                let key = SseCustomerKey::new([42; 32]);
+                let file = files
+                    .upload(
+                        &bucket,
+                        name,
+                        Bytes::from_static(b"protected"),
+                        UploadOptions::default().customer_key(key.clone()),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    file.server_side_encryption.as_deref(),
+                    Some(&b2_sdk::types::Encryption::SseC(
+                        b2_sdk::types::EncryptionAlgorithm::Aes256
+                    ))
+                );
+                let keyless = files
+                    .download_by_id(&file.file_id, DownloadOptions::default())
+                    .await;
+                let error = match keyless {
+                    Ok(_) => panic!("SSE-C download without a key must fail"),
+                    Err(error) => error,
+                };
+                assert_eq!(error.status(), Some(400), "{error}");
+                let reader = files
+                    .download_by_id(
+                        &file.file_id,
+                        DownloadOptions::default().sse_customer_key(key),
+                    )
+                    .await
+                    .unwrap();
+                let body: Vec<Bytes> = reader.try_collect().await.unwrap();
+                assert_eq!(body.concat(), b"protected");
+                let on = files
+                    .update_legal_hold(&file.file_id, name, LegalHold::On)
+                    .await
+                    .unwrap();
+                assert_eq!(on.legal_hold, LegalHold::On);
+                let refusal = files
+                    .delete_version(&file.file_id, name, Default::default())
+                    .await
+                    .unwrap_err();
+                assert!(refusal.is_lock_refusal(), "{refusal}");
+                let off = files
+                    .update_legal_hold(&file.file_id, name, LegalHold::Off)
+                    .await
+                    .unwrap();
+                assert_eq!(off.legal_hold, LegalHold::Off);
+                files
+                    .delete_version(&file.file_id, name, Default::default())
+                    .await
+                    .unwrap();
+                client.buckets().delete(&bucket).await.unwrap();
+                fixture.buckets.retain(|id| id != &bucket);
+            })
+        })
+        .await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a running standalone simulator (B2SIM_URL)"]
+async fn cleanup_after_panic_removes_resources() {
+    let client = client().await;
+    let name = unique_name();
+    let test_name = name.clone();
+    let mut fixture = Fixture::new(client.clone());
+    let outcome = fixture
+        .run(|fixture| {
+            Box::pin(async move {
+                let bucket = fixture
+                    .create_bucket(&test_name, BucketCreate::default())
+                    .await;
+                let options = CreateKeyOptions::builder(vec![Capability::ListFiles])
+                    .build()
+                    .unwrap();
+                fixture.create_key(&test_name, options).await;
+                fixture
+                    .upload(
+                        &bucket,
+                        "test",
+                        Bytes::from_static(b"x"),
+                        UploadOptions::default(),
+                    )
+                    .await;
+                panic!("intentional failure");
+            })
+        })
+        .await;
+    assert!(outcome.is_err());
+    assert!(
+        client
+            .buckets()
+            .get(&name)
+            .await
+            .unwrap_err()
+            .is_not_found()
+    );
+    let keys: Vec<_> = client
+        .keys()
+        .list(None)
         .unwrap()
-        .bucket
-        .bucket_id;
-    let files = client.files();
-    let name = "protected.txt";
-    let key = SseCustomerKey::new([42; 32]);
-    let file = files
-        .upload(
-            &bucket,
-            name,
-            Bytes::from_static(b"protected"),
-            UploadOptions::default().customer_key(key.clone()),
-        )
+        .try_collect()
         .await
         .unwrap();
-    let reader = files
-        .download_by_id(
-            &file.file_id,
-            DownloadOptions::default().sse_customer_key(key),
-        )
-        .await
-        .unwrap();
-    let body: Vec<Bytes> = reader.try_collect().await.unwrap();
-    assert_eq!(body.concat(), b"protected");
-    let on = files
-        .update_legal_hold(&file.file_id, name, LegalHold::On)
-        .await
-        .unwrap();
-    assert_eq!(on.legal_hold, LegalHold::On);
-    let refusal = files
-        .delete_version(&file.file_id, name, Default::default())
-        .await
-        .unwrap_err();
-    assert!(refusal.is_lock_refusal(), "{refusal}");
-    let off = files
-        .update_legal_hold(&file.file_id, name, LegalHold::Off)
-        .await
-        .unwrap();
-    assert_eq!(off.legal_hold, LegalHold::Off);
-    files
-        .delete_version(&file.file_id, name, Default::default())
-        .await
-        .unwrap();
-    client.buckets().delete(&bucket).await.unwrap();
+    assert!(!keys.iter().any(|key| key.key_name == name));
+}
+
+#[tokio::test]
+#[ignore = "requires a running standalone simulator (B2SIM_URL)"]
+async fn localhost_origin_is_accepted() {
+    let origin = std::env::var("B2SIM_URL")
+        .unwrap()
+        .replace("127.0.0.1", "localhost");
+    let client = client_at(&origin).await;
+    assert!(!client.account_id().as_str().is_empty());
 }
