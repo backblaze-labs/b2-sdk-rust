@@ -1,0 +1,3 @@
+kind: Fixed
+body: >-
+  Return an error when a parallel by-name download receives a 416 response for a nonempty object.

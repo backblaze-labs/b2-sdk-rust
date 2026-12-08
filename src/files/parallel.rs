@@ -440,6 +440,12 @@ impl FilesClient {
                 let mut reader = self.download_content(&bucket, &name, opts).await?;
                 let mut metadata = reader.metadata().clone();
                 let total = reader.object_total().unwrap_or(0);
+                if total > 0 && reader.metadata().content_length == 0 {
+                    return Err(crate::files::download::range_error(
+                        0,
+                        "416 for nonempty object",
+                    ));
+                }
                 let id = metadata.file_id.clone();
                 if total > 0 && id.is_none() {
                     return Err(Error::stream_io("download response has no file ID to pin"));

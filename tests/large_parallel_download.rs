@@ -23,6 +23,7 @@ struct Mock {
     short_once: Mutex<bool>,
     fail_first: Mutex<bool>,
     empty_200: Mutex<bool>,
+    contradictory_416: Mutex<bool>,
 }
 impl HttpTransport for Mock {
     fn execute(&self, _: Request<Bytes>) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
@@ -87,14 +88,17 @@ impl HttpTransport for Mock {
             builder = builder.header("x-bz-info-large_file_sha1", value);
         }
         let is_empty = *self.empty.lock().unwrap();
-        let bytes = if is_empty {
+        let bytes = if *self.contradictory_416.lock().unwrap() {
+            builder = builder.status(416).header("content-range", "bytes */5");
+            Bytes::new()
+        } else if is_empty {
             builder = if method == Method::HEAD {
                 builder.status(200).header("content-length", "0")
             } else {
                 if *self.empty_200.lock().unwrap() {
                     builder.status(200).header("content-length", "0")
                 } else {
-                    builder.status(416)
+                    builder.status(416).header("content-range", "bytes */0")
                 }
             };
             Bytes::new()
@@ -624,6 +628,23 @@ async fn parallel_sends_sse_c_on_all_requests() {
     let values = mock.sse.lock().unwrap();
     assert_eq!(values.len(), 7);
     assert!(values.iter().all(|present| *present));
+}
+
+#[tokio::test]
+async fn nonempty_object_with_416_is_an_error() {
+    let (client, mock) = setup().await;
+    *mock.contradictory_416.lock().unwrap() = true;
+    let result = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Name {
+                bucket: BucketName::new("bucket").unwrap(),
+                name: "name".into(),
+            },
+            ParallelDownloadOptions::default(),
+        )
+        .await;
+    assert!(result.is_err(), "416 for a nonempty object must fail");
 }
 
 #[tokio::test]
