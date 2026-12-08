@@ -709,3 +709,38 @@ fn redaction_bitset_uses_one_word_per_64_bits() {
     }
     assert_eq!(bits.words.len(), 130_usize.div_ceil(64));
 }
+
+#[test]
+fn api_error_redacts_secret_wire_fields() {
+    for name in [
+        "hmacSha256SigningSecret",
+        "applicationKey",
+        "authorizationToken",
+        "x-bz-server-side-encryption-customer-key",
+        "x-bz-server-side-encryption-customer-key-md5",
+    ] {
+        let body = serde_json::json!({
+            "code": "access_denied",
+            "message": format!("request rejected: {CANARY}"),
+            "details": {name: CANARY},
+        });
+        let error = Error::from_api_response(&resp(403, &body.to_string(), &[]));
+        assert!(!error.to_string().contains(CANARY), "Display leaked {name}");
+        assert!(
+            !format!("{error:?}").contains(CANARY),
+            "Debug leaked {name}"
+        );
+        assert_eq!(error.b2_code(), Some("access_denied"));
+    }
+}
+
+#[test]
+fn api_error_preserves_ordinary_signing_suffix() {
+    let body = serde_json::json!({
+        "code": "bad_request",
+        "message": "designingSecret=blue",
+    });
+    let error = Error::from_api_response(&resp(400, &body.to_string(), &[]));
+    assert_eq!(error.message(), "designingSecret=blue");
+    assert_eq!(error.b2_code(), Some("bad_request"));
+}

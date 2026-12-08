@@ -77,6 +77,7 @@ pub(crate) fn credential_field(name: &str) -> Option<CredentialField> {
             | "secretaccesskey"
             | "clientsecret"
             | "signingsecret"
+            | "hmacsha256signingsecret"
             | "customerkey"
             | "customerkeymd5"
             | "xamzsecuritytoken"
