@@ -77,13 +77,13 @@ pub(crate) fn credential_field(name: &str) -> Option<CredentialField> {
             | "secretaccesskey"
             | "clientsecret"
             | "signingsecret"
+            | "hmacsha256signingsecret"
             | "customerkey"
             | "customerkeymd5"
             | "xamzsecuritytoken"
             | "xamzsignature"
             | "signature"
-    ) || name.ends_with("signingsecret")
-        || name.ends_with("serversideencryptioncustomerkey")
+    ) || name.ends_with("serversideencryptioncustomerkey")
         || name.ends_with("serversideencryptioncustomerkeymd5"))
     .then_some(CredentialField::Scalar)
 }
