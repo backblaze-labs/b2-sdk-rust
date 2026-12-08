@@ -1,5 +1,4 @@
-#![cfg(feature = "unstable-data-plane")]
-use b2_sdk::buckets::notifications::{
+use crate::buckets::notifications::{
     CustomHeader, NotificationEvent, NotificationRule, NotificationTarget, WebhookTarget,
 };
 use serde_json::json;
@@ -38,9 +37,9 @@ fn notifications_r4_serialization_shape() {
     assert!(encoded.get("maxEventsPerBatch").is_none());
 }
 
-use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
-use b2_sdk::types::BucketId;
-use b2_sdk::{Client, ClientOptions};
+use crate::transport::{BoxFuture, HttpTransport, TransportError};
+use crate::types::BucketId;
+use crate::{Client, ClientOptions};
 use bytes::Bytes;
 use http::{Request, Response};
 use serde_json::Value;
@@ -62,7 +61,10 @@ impl HttpTransport for Mock {
             *self.auth_count.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/tests/fixtures/v4/authorize_account_master.json"
+                    )
                 ))))
             });
         }
@@ -215,7 +217,7 @@ async fn notifications_r5_invalid_names_rejected_no_calls() {
             .set_notification_rules(&BucketId::new("bucket").unwrap(), rules)
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+        assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
     }
     assert!(mock.calls.lock().unwrap().is_empty());
 }
@@ -302,7 +304,10 @@ impl HttpTransport for RaceMock {
         if req.uri().path().ends_with("b2_authorize_account") {
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/tests/fixtures/v4/authorize_account_master.json"
+                    )
                 ))))
             });
         }
@@ -462,7 +467,7 @@ async fn notifications_callback_error_aborts_before_write() {
         .await;
     assert!(matches!(
         result,
-        Err(b2_sdk::buckets::notifications::NotificationUpdateError::Callback("refuse update"))
+        Err(crate::buckets::notifications::NotificationUpdateError::Callback("refuse update"))
     ));
     assert!(mock.rules.lock().unwrap().is_empty());
 }

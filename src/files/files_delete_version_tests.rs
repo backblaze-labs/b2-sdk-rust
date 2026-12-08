@@ -1,8 +1,7 @@
-#![cfg(feature = "unstable-data-plane")]
-use b2_sdk::files::delete::{BypassGovernance, DeleteVersionOptions};
-use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
-use b2_sdk::types::FileId;
-use b2_sdk::{Client, ClientOptions};
+use crate::files::delete::{BypassGovernance, DeleteVersionOptions};
+use crate::transport::{BoxFuture, HttpTransport, TransportError};
+use crate::types::FileId;
+use crate::{Client, ClientOptions};
 use bytes::Bytes;
 use http::{Request, Response};
 use serde_json::{Value, json};
@@ -24,7 +23,10 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/tests/fixtures/v4/authorize_account_master.json"
+                    )
                 ))))
             });
         }
@@ -112,7 +114,7 @@ async fn governance_refusal_classified_not_retried() {
         .delete_version(&id(), "name", DeleteVersionOptions::default())
         .await
         .unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Api);
+    assert_eq!(error.kind(), crate::ErrorKind::Api);
     assert_eq!(error.status(), Some(401));
     assert_eq!(error.b2_code(), Some("access_denied"));
     assert!(error.is_lock_refusal());
@@ -179,11 +181,11 @@ async fn empty_name_or_id_rejected_sends_nothing() {
             .await
             .unwrap_err()
             .kind(),
-        b2_sdk::ErrorKind::InvalidConfig
+        crate::ErrorKind::InvalidConfig
     );
     assert!(matches!(
         FileId::new(""),
-        Err(b2_sdk::types::CoreError::InvalidConfig(_))
+        Err(crate::types::CoreError::InvalidConfig(_))
     ));
     assert!(mock.calls.lock().unwrap().is_empty());
 }
@@ -225,7 +227,7 @@ async fn delete_refusal_does_not_classify_unrelated_operations() {
     .await;
     let error = client
         .files()
-        .hide(&b2_sdk::types::BucketId::new("bucket").unwrap(), "name")
+        .hide(&crate::types::BucketId::new("bucket").unwrap(), "name")
         .await
         .unwrap_err();
     assert!(!error.is_lock_refusal());
@@ -256,7 +258,7 @@ async fn delete_rejects_mismatched_response_identity() {
             .delete_version(&id(), "name", DeleteVersionOptions::default())
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert_eq!(error.kind(), crate::ErrorKind::Serialization);
         assert_eq!(mock.calls.lock().unwrap().len(), 1);
     }
 }

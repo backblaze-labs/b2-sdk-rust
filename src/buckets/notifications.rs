@@ -502,3 +502,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "notifications_rules_tests.rs"]
+mod notifications_rules_tests;

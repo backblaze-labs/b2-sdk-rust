@@ -214,3 +214,7 @@ pub fn verify_and_parse(
     verify_signature(body, header, secret)?;
     parse_events(body)
 }
+
+#[cfg(test)]
+#[path = "webhook_tests.rs"]
+mod webhook_tests;

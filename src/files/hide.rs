@@ -109,3 +109,7 @@ impl FilesClient {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "files_hide_tests.rs"]
+mod files_hide_tests;

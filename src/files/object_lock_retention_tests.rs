@@ -1,9 +1,8 @@
-#![cfg(feature = "unstable-data-plane")]
-use b2_sdk::files::retention::{FileRetention, FileRetentionState, UpdateRetentionOptions};
-use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
-use b2_sdk::types::FileId;
-use b2_sdk::types::RetentionMode;
-use b2_sdk::{Client, ClientOptions};
+use crate::files::retention::{FileRetention, FileRetentionState, UpdateRetentionOptions};
+use crate::transport::{BoxFuture, HttpTransport, TransportError};
+use crate::types::FileId;
+use crate::types::RetentionMode;
+use crate::{Client, ClientOptions};
 use bytes::Bytes;
 use http::{Request, Response};
 use serde_json::{Value, json};
@@ -26,7 +25,10 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/tests/fixtures/v4/authorize_account_master.json"
+                    )
                 ))))
             });
         }
@@ -174,7 +176,7 @@ async fn unknown_mode_and_pre_epoch_rejected_without_request() {
             )
             .await
             .unwrap_err();
-        assert_eq!(err.kind(), b2_sdk::ErrorKind::InvalidConfig);
+        assert_eq!(err.kind(), crate::ErrorKind::InvalidConfig);
     }
     assert!(mock.calls.lock().unwrap().is_empty());
 }
@@ -188,15 +190,18 @@ async fn empty_identifiers_rejected_without_request() {
             .await
             .unwrap_err()
             .kind(),
-        b2_sdk::ErrorKind::InvalidConfig
+        crate::ErrorKind::InvalidConfig
     );
     assert!(FileId::new("").is_err());
     assert!(mock.calls.lock().unwrap().is_empty());
 }
 #[test]
 fn retention_read_states_preserve_unreadable_unset_and_missing() {
-    let mut base: Value =
-        serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
+    let mut base: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/v4/upload_file.json"
+    )))
+    .unwrap();
     for (wire, expected) in [
         (
             json!({"isClientAuthorizedToRead":false,"value":null}),
@@ -212,20 +217,23 @@ fn retention_read_states_preserve_unreadable_unset_and_missing() {
         ),
     ] {
         base["fileRetention"] = wire;
-        let info: b2_sdk::files::FileInfo = serde_json::from_value(base.clone()).unwrap();
+        let info: crate::files::FileInfo = serde_json::from_value(base.clone()).unwrap();
         assert_eq!(info.retention_state().unwrap(), expected);
         assert_eq!(info.version.retention_state().unwrap(), expected);
     }
     base.as_object_mut().unwrap().remove("fileRetention");
-    let info: b2_sdk::files::FileInfo = serde_json::from_value(base).unwrap();
+    let info: crate::files::FileInfo = serde_json::from_value(base).unwrap();
     assert_eq!(info.retention_state().unwrap(), None);
 }
 #[test]
 fn retention_read_set_preserves_unknown_mode() {
-    let mut base: Value =
-        serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
+    let mut base: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/v4/upload_file.json"
+    )))
+    .unwrap();
     base["fileRetention"] = json!({"isClientAuthorizedToRead":true,"value":{"mode":"future","retainUntilTimestamp":123}});
-    let version: b2_sdk::types::file::FileVersion = serde_json::from_value(base).unwrap();
+    let version: crate::types::file::FileVersion = serde_json::from_value(base).unwrap();
     let Some(FileRetentionState::Set(value)) = version.retention_state().unwrap() else {
         panic!("expected set")
     };
@@ -301,16 +309,19 @@ async fn update_retention_rejects_wrong_identity_and_incomplete_response() {
             .update_retention(&id(), "name", None, UpdateRetentionOptions::default())
             .await
             .unwrap_err();
-        assert_eq!(err.kind(), b2_sdk::ErrorKind::Serialization);
+        assert_eq!(err.kind(), crate::ErrorKind::Serialization);
         assert_eq!(mock.calls.lock().unwrap().len(), 1);
     }
 }
 #[test]
 fn malformed_retention_read_does_not_look_unset() {
-    let mut base: Value =
-        serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
+    let mut base: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/v4/upload_file.json"
+    )))
+    .unwrap();
     base["fileRetention"] = json!({"isClientAuthorizedToRead":true,"value":{"mode":"governance","retainUntilTimestamp":null}});
-    let info: b2_sdk::files::FileInfo = serde_json::from_value(base).unwrap();
+    let info: crate::files::FileInfo = serde_json::from_value(base).unwrap();
     assert!(info.retention_state().is_err());
 }
 #[test]
@@ -332,23 +343,26 @@ fn retention_mode_wire_strings_and_unknown_roundtrip() {
 #[tokio::test]
 async fn list_versions_retains_read_authorization_state() {
     use futures_util::StreamExt;
-    let mut file: Value =
-        serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
+    let mut file: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/v4/upload_file.json"
+    )))
+    .unwrap();
     file["fileRetention"] = json!({"isClientAuthorizedToRead":false,"value":null});
     let (client, _) = setup(vec![(
         200,
         json!({"files":[file],"nextFileName":null,"nextFileId":null}),
     )])
     .await;
-    let bucket = b2_sdk::types::BucketId::new("bucket").unwrap();
+    let bucket = crate::types::BucketId::new("bucket").unwrap();
     let mut stream = Box::pin(
         client
             .files()
-            .list_versions(&bucket, b2_sdk::files::ListOptions::default())
+            .list_versions(&bucket, crate::files::ListOptions::default())
             .unwrap(),
     );
     match stream.next().await.unwrap().unwrap() {
-        b2_sdk::files::FileEntry::File(version) => assert_eq!(
+        crate::files::FileEntry::File(version) => assert_eq!(
             version.retention_state().unwrap(),
             Some(FileRetentionState::Unauthorized)
         ),
@@ -404,14 +418,17 @@ async fn retention_timestamp_overflow_is_rejected_locally() {
             )
             .await
             .unwrap_err();
-        assert_eq!(err.kind(), b2_sdk::ErrorKind::InvalidConfig);
+        assert_eq!(err.kind(), crate::ErrorKind::InvalidConfig);
         assert!(mock.calls.lock().unwrap().is_empty());
     }
 }
 
 #[tokio::test]
 async fn service_validates_retention_timestamp_range() {
-    let docs = include_str!("../src/files/retention.rs");
+    let docs = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/files/retention.rs"
+    ));
     assert!(docs.contains("B2 validates the accepted timestamp range"));
     let (client, mock) = setup(vec![(
         400,

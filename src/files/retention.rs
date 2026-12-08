@@ -175,3 +175,7 @@ impl FilesClient {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "object_lock_retention_tests.rs"]
+mod object_lock_retention_tests;

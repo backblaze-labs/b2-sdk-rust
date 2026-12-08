@@ -1,7 +1,6 @@
-#![cfg(feature = "unstable-data-plane")]
-use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
-use b2_sdk::types::{BucketId, FileAction};
-use b2_sdk::{Client, ClientOptions};
+use crate::transport::{BoxFuture, HttpTransport, TransportError};
+use crate::types::{BucketId, FileAction};
+use crate::{Client, ClientOptions};
 use bytes::Bytes;
 use http::{Request, Response};
 use serde_json::{Value, json};
@@ -24,7 +23,10 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/tests/fixtures/v4/authorize_account_master.json"
+                    )
                 ))))
             });
         }
@@ -87,7 +89,7 @@ async fn hide_uses_request_name_when_response_omits_it() {
     );
 }
 
-use b2_sdk::files::hide::Revealed;
+use crate::files::hide::Revealed;
 fn marker(name: &str, id: &str) -> Value {
     json!({"fileName":name,"fileId":id,"action":"hide","uploadTimestamp":123})
 }
@@ -118,8 +120,11 @@ async fn reveal_deletes_newest_marker_only() {
 }
 #[tokio::test]
 async fn reveal_noop_when_newest_is_upload() {
-    let mut upload: Value =
-        serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
+    let mut upload: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/v4/upload_file.json"
+    )))
+    .unwrap();
     upload["fileName"] = json!("name");
     let (client, mock, bucket) = setup(vec![(200, page(vec![upload]))]).await;
     assert_eq!(
@@ -259,7 +264,7 @@ async fn hide_rejects_non_marker_response() {
             .await
             .unwrap_err()
             .kind(),
-        b2_sdk::ErrorKind::Serialization
+        crate::ErrorKind::Serialization
     );
 }
 
@@ -279,7 +284,7 @@ async fn reveal_unknown_newest_action_never_deletes() {
             .await
             .unwrap_err()
             .kind(),
-        b2_sdk::ErrorKind::Serialization
+        crate::ErrorKind::Serialization
     );
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
 }

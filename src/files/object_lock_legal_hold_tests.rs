@@ -1,8 +1,7 @@
-#![cfg(feature = "unstable-data-plane")]
-use b2_sdk::files::legal_hold::{LegalHold, LegalHoldState};
-use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
-use b2_sdk::types::FileId;
-use b2_sdk::{Client, ClientOptions};
+use crate::files::legal_hold::{LegalHold, LegalHoldState};
+use crate::transport::{BoxFuture, HttpTransport, TransportError};
+use crate::types::FileId;
+use crate::{Client, ClientOptions};
 use bytes::Bytes;
 use http::{Request, Response};
 use serde_json::{Value, json};
@@ -24,7 +23,10 @@ impl HttpTransport for Mock {
             *self.auth.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/tests/fixtures/v4/authorize_account_master.json"
+                    )
                 ))))
             });
         }
@@ -107,7 +109,7 @@ async fn unknown_hold_and_empty_name_rejected() {
             .update_legal_hold(&id(), name, hold)
             .await
             .unwrap_err();
-        assert_eq!(err.kind(), b2_sdk::ErrorKind::InvalidConfig);
+        assert_eq!(err.kind(), crate::ErrorKind::InvalidConfig);
     }
     assert!(FileId::new("").is_err());
     assert!(mock.calls.lock().unwrap().is_empty());
@@ -123,8 +125,11 @@ fn hold_wire_and_unknown_roundtrip() {
 }
 #[test]
 fn hold_read_states_preserve_unreadable_unset_and_missing() {
-    let mut base: Value =
-        serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
+    let mut base: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/v4/upload_file.json"
+    )))
+    .unwrap();
     for (wire, expected) in [
         (
             json!({"isClientAuthorizedToRead":false,"value":null}),
@@ -144,34 +149,37 @@ fn hold_read_states_preserve_unreadable_unset_and_missing() {
         ),
     ] {
         base["legalHold"] = wire;
-        let info: b2_sdk::files::FileInfo = serde_json::from_value(base.clone()).unwrap();
+        let info: crate::files::FileInfo = serde_json::from_value(base.clone()).unwrap();
         assert_eq!(info.legal_hold_state().unwrap(), expected);
         assert_eq!(info.version.legal_hold_state().unwrap(), expected);
     }
     base.as_object_mut().unwrap().remove("legalHold");
-    let info: b2_sdk::files::FileInfo = serde_json::from_value(base).unwrap();
+    let info: crate::files::FileInfo = serde_json::from_value(base).unwrap();
     assert_eq!(info.legal_hold_state().unwrap(), None);
 }
 #[tokio::test]
 async fn listing_preserves_unreadable_hold() {
     use futures_util::StreamExt;
-    let mut file: Value =
-        serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
+    let mut file: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/v4/upload_file.json"
+    )))
+    .unwrap();
     file["legalHold"] = json!({"isClientAuthorizedToRead":false,"value":null});
     let (client, _) = setup(vec![(
         200,
         json!({"files":[file],"nextFileName":null,"nextFileId":null}),
     )])
     .await;
-    let bucket = b2_sdk::types::BucketId::new("bucket").unwrap();
+    let bucket = crate::types::BucketId::new("bucket").unwrap();
     let mut stream = Box::pin(
         client
             .files()
-            .list_versions(&bucket, b2_sdk::files::ListOptions::default())
+            .list_versions(&bucket, crate::files::ListOptions::default())
             .unwrap(),
     );
     match stream.next().await.unwrap().unwrap() {
-        b2_sdk::files::FileEntry::File(version) => assert_eq!(
+        crate::files::FileEntry::File(version) => assert_eq!(
             version.legal_hold_state().unwrap(),
             Some(LegalHoldState::Unauthorized)
         ),
@@ -230,7 +238,7 @@ async fn hold_rejects_malformed_or_wrong_identity_response() {
                 .await
                 .unwrap_err()
                 .kind(),
-            b2_sdk::ErrorKind::Serialization
+            crate::ErrorKind::Serialization
         );
     }
 }
@@ -270,10 +278,13 @@ async fn transient_hold_error_retries_same_body() {
 }
 #[test]
 fn malformed_legal_hold_is_not_unset() {
-    let mut file: Value =
-        serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
+    let mut file: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/v4/upload_file.json"
+    )))
+    .unwrap();
     file["legalHold"] = json!({"isClientAuthorizedToRead":true,"value":7});
-    let info: b2_sdk::files::FileInfo = serde_json::from_value(file).unwrap();
+    let info: crate::files::FileInfo = serde_json::from_value(file).unwrap();
     assert!(info.legal_hold_state().is_err());
 }
 

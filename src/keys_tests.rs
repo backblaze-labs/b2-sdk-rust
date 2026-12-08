@@ -1,10 +1,9 @@
-#![cfg(feature = "unstable-data-plane")]
 //! Key creation contract, driven through the public client and a scripted transport.
-use b2_sdk::Client;
-use b2_sdk::client::ClientOptions;
-use b2_sdk::keys::CreateKeyOptions;
-use b2_sdk::transport::{BoxFuture, HttpTransport, TransportError};
-use b2_sdk::types::Capability;
+use crate::Client;
+use crate::client::ClientOptions;
+use crate::keys::CreateKeyOptions;
+use crate::transport::{BoxFuture, HttpTransport, TransportError};
+use crate::types::Capability;
 use bytes::Bytes;
 use http::{Request, Response};
 use std::sync::{Arc, Mutex};
@@ -21,7 +20,10 @@ impl HttpTransport for Mock {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         let path = request.uri().path().to_owned();
         let body = if path.ends_with("b2_authorize_account") {
-            include_str!("fixtures/v4/authorize_account_master.json")
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/v4/authorize_account_master.json"
+            ))
         } else {
             self.calls
                 .lock()
@@ -106,13 +108,13 @@ async fn lifetime_valid_bounds_and_invalid_options_send_nothing() {
             .lifetime(duration)
             .build()
             .unwrap_err();
-        assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+        assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
     }
     let error = CreateKeyOptions::builder(vec![])
         .name_prefix("x/")
         .build()
         .unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
     assert_eq!(mock.calls.lock().unwrap().len(), count);
 }
 
@@ -131,7 +133,10 @@ async fn list_follows_cursor_until_null_and_yields_last_batch() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if request.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/v4/authorize_account_master.json"
+                ))
             } else {
                 self.requests
                     .lock()
@@ -188,7 +193,10 @@ async fn repeated_key_cursor_errors_for_nonempty_and_empty_pages() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if request.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/v4/authorize_account_master.json"
+                ))
             } else {
                 let mut requests = self.requests.lock().unwrap();
                 requests.push(serde_json::from_slice(request.body()).unwrap());
@@ -223,7 +231,7 @@ async fn repeated_key_cursor_errors_for_nonempty_and_empty_pages() {
             .expect("listing must finish polling")
             .unwrap()
             .unwrap_err();
-        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert_eq!(error.kind(), crate::ErrorKind::Serialization);
         assert!(format!("{error}").contains("did not advance"));
         assert!(stream.next().await.is_none());
         let requests = mock.requests.lock().unwrap();
@@ -234,7 +242,7 @@ async fn repeated_key_cursor_errors_for_nonempty_and_empty_pages() {
 
 #[tokio::test]
 async fn delete_by_id_and_not_found() {
-    use b2_sdk::types::ApplicationKeyId;
+    use crate::types::ApplicationKeyId;
     #[derive(Debug, Default)]
     struct DeleteMock {
         requests: Mutex<Vec<serde_json::Value>>,
@@ -248,7 +256,10 @@ async fn delete_by_id_and_not_found() {
             let (status, body) = if path.ends_with("b2_authorize_account") {
                 (
                     200,
-                    include_str!("fixtures/v4/authorize_account_master.json"),
+                    include_str!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/tests/fixtures/v4/authorize_account_master.json"
+                    )),
                 )
             } else {
                 assert_eq!(path, "/b2api/v4/b2_delete_key");
@@ -316,7 +327,7 @@ fn expiry_maps_null_absent_zero_and_millis() {
         if let Some(value) = field {
             data["expirationTimestamp"] = value;
         }
-        let key: b2_sdk::keys::Key = serde_json::from_value(data).unwrap();
+        let key: crate::keys::Key = serde_json::from_value(data).unwrap();
         assert_eq!(key.expiration_timestamp.map(|v| v.0), expected);
     }
 }
@@ -335,13 +346,13 @@ async fn list_page_size_zero_rejected_before_request() {
         Ok(_) => panic!("zero size accepted"),
         Err(e) => e,
     };
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
     assert!(mock.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn single_bucket_scope_and_prefix_are_encoded_for_v3() {
-    use b2_sdk::types::BucketId;
+    use crate::types::BucketId;
     let mock = Arc::new(Mock::default());
     let client = Client::new(
         "key-id",
@@ -377,7 +388,10 @@ async fn list_page_defaults_clamps_and_empty_cursor_terminates() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let path = req.uri().path().to_owned();
             let body = if path.ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/v4/authorize_account_master.json"
+                ))
             } else {
                 let mut calls = self.0.lock().unwrap();
                 assert!(calls.len() < 3, "empty cursor must stop pagination");
@@ -410,7 +424,7 @@ async fn list_page_defaults_clamps_and_empty_cursor_terminates() {
 
 #[tokio::test]
 async fn key_operations_are_send() {
-    use b2_sdk::types::ApplicationKeyId;
+    use crate::types::ApplicationKeyId;
     use futures_util::StreamExt;
     let client = Client::new(
         "key-id",
@@ -449,7 +463,7 @@ async fn key_operations_are_send() {
 
 #[test]
 fn listed_key_ignores_unexpected_secret_and_never_formats_it() {
-    let key: b2_sdk::keys::Key = serde_json::from_str(r#"{"applicationKeyId":"key-id","keyName":"robot","capabilities":["readFiles"],"applicationKey":"unexpected-secret-canary"}"#).unwrap();
+    let key: crate::keys::Key = serde_json::from_str(r#"{"applicationKeyId":"key-id","keyName":"robot","capabilities":["readFiles"],"applicationKey":"unexpected-secret-canary"}"#).unwrap();
     assert_eq!(key.application_key_id.as_str(), "key-id");
     assert!(!format!("{key:?}").contains("unexpected-secret-canary"));
 }
@@ -464,7 +478,10 @@ async fn malformed_creation_response_does_not_expose_secret() {
             req: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let body = if req.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/v4/authorize_account_master.json"
+                ))
             } else {
                 r#"{"applicationKey":"secret-canary", "keyName":42}"#
             };
@@ -483,15 +500,18 @@ async fn malformed_creation_response_does_not_expose_secret() {
         .create("robot", CreateKeyOptions::builder(vec![]).build().unwrap())
         .await
         .unwrap_err();
-    assert_eq!(err.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(err.kind(), crate::ErrorKind::Serialization);
     assert!(!format!("{err:?} {err}").contains("secret-canary"));
 }
 
 #[test]
 fn list_fixture_parses_metadata_without_exposing_secret() {
-    let value: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/v4/list_keys_b2.json")).unwrap();
-    let key: b2_sdk::keys::Key = serde_json::from_value(value["keys"][0].clone()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/v4/list_keys_b2.json"
+    )))
+    .unwrap();
+    let key: crate::keys::Key = serde_json::from_value(value["keys"][0].clone()).unwrap();
     assert_eq!(key.application_key_id.as_str(), "00512f95cf4dcf0000000004y");
     assert_eq!(key.key_name, "all-bucket-key");
     assert_eq!(key.expiration_timestamp, None);
@@ -515,9 +535,15 @@ async fn blazer_create_fixture_is_parsed() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let body = if request.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/v4/authorize_account_master.json"
+                ))
             } else {
-                include_str!("fixtures/v4/create_key_blazer.json")
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/v4/create_key_blazer.json"
+                ))
             };
             Box::pin(async move { Ok(Response::new(Bytes::copy_from_slice(body.as_bytes()))) })
         }
@@ -554,7 +580,10 @@ async fn key_listing_error_is_yielded_once_and_never_restarts() {
             let (status, body) = if path.ends_with("b2_authorize_account") {
                 (
                     200,
-                    include_str!("fixtures/v4/authorize_account_master.json"),
+                    include_str!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/tests/fixtures/v4/authorize_account_master.json"
+                    )),
                 )
             } else {
                 *self.0.lock().unwrap() += 1;
@@ -599,7 +628,10 @@ async fn key_listing_rejects_cycle_through_empty_pages() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if request.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/v4/authorize_account_master.json"
+                ))
             } else {
                 self.pages
                     .lock()
@@ -631,7 +663,7 @@ async fn key_listing_rejects_cycle_through_empty_pages() {
         .await
         .unwrap();
     let error = result.unwrap().unwrap_err();
-    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
     assert!(format!("{error}").contains("did not advance"));
     assert!(stream.next().await.is_none());
     assert!(mock.pages.lock().unwrap().is_empty());
