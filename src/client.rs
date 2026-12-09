@@ -652,12 +652,18 @@ impl Client {
             }
             data.extend_from_slice(&chunk);
         }
-        Error::from_download_response(
-            &Response::from_parts(parts, data.freeze()),
-            path,
-            extra_headers,
-            extra_headers.is_none(),
-        )
+        let mut buffered = Response::from_parts(parts, data.freeze());
+        // Redact the sent authorization token by value, matching the buffered API path
+        // (record_api_diagnostics): the streaming path otherwise never threads the request
+        // credential in, so an echoed download token could survive in Display/Debug.
+        let mut request_headers = http::HeaderMap::new();
+        let (session, _) = self.inner.current();
+        if let Ok(mut token) = HeaderValue::from_str(session.token()) {
+            token.set_sensitive(true);
+            request_headers.insert(header::AUTHORIZATION, token);
+        }
+        Error::record_api_diagnostics(&mut buffered, &request_headers, &[]);
+        Error::from_download_response(&buffered, path, extra_headers, extra_headers.is_none())
     }
 
     /// Sends an authorized JSON `POST` to the B2 Native API `endpoint` (for example
@@ -1275,5 +1281,77 @@ mod operation_tests {
                 assert_eq!(e.request_id(), Some("safe-request-id"));
             }
         }
+    }
+
+    /// The streaming download error path must redact the sent authorization token by value,
+    /// matching the buffered API path. Regression guard for the streaming/buffered parity gap.
+    #[cfg(feature = "unstable-data-plane")]
+    #[derive(Debug)]
+    struct EchoStreamingCredentials;
+
+    #[cfg(feature = "unstable-data-plane")]
+    impl HttpTransport for EchoStreamingCredentials {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            assert!(request.uri().path().ends_with("/b2_authorize_account"));
+            Box::pin(std::future::ready(Ok(Response::new(Bytes::from_static(
+                include_bytes!("../tests/fixtures/v4/authorize_account_master.json"),
+            )))))
+        }
+
+        fn execute_stream(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>>
+        {
+            let token = request.headers()[header::AUTHORIZATION]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let body = serde_json::json!({
+                "code": "service_unavailable",
+                "message": format!("download rejected {token} please retry"),
+            })
+            .to_string();
+            let stream: crate::transport::ResponseBody = Box::pin(futures_util::stream::once(
+                async move { Ok(Bytes::from(body)) },
+            ));
+            let response = Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .header(header::RETRY_AFTER, "2")
+                .body(stream)
+                .unwrap();
+            Box::pin(std::future::ready(Ok(response)))
+        }
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    #[tokio::test(start_paused = true)]
+    async fn streaming_download_errors_redact_sent_credentials() {
+        let client = Client::new(
+            "test-id",
+            "test-key",
+            ClientOptions::new().transport(Arc::new(EchoStreamingCredentials)),
+        )
+        .await
+        .unwrap();
+        let (result, _attempts) = client
+            .download_with_retry("/file/test-bucket/test-file", None, 3, None)
+            .await;
+        let e = match result {
+            Ok(_) => panic!("transient retries are exhausted"),
+            Err(e) => e,
+        };
+
+        let (session, _) = client.inner.current();
+        let printable = format!("{e} {e:?}");
+        assert!(
+            !printable.contains(session.token()),
+            "account credential leaked in streaming download diagnostic"
+        );
+        assert_eq!(e.status(), Some(503));
+        assert_eq!(e.message(), "download rejected [REDACTED] please retry");
     }
 }
