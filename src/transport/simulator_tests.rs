@@ -780,6 +780,7 @@ async fn application_keys_create_list_paginate_and_delete_without_secret_echo() 
     let sim = Simulator::new();
     let bucket = sim.seed("keys-test");
     let create = |name: &str| json!({"accountId": ACCOUNT_ID, "keyName": name, "capabilities": ["readFiles"], "bucketId": bucket, "validDurationInSeconds": 120});
+    let before_create = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
     let first = raw(
         &sim,
         "POST",
@@ -794,7 +795,9 @@ async fn application_keys_create_list_paginate_and_delete_without_secret_echo() 
     let secret = first_json["applicationKey"].as_str().unwrap();
     assert!(!secret.is_empty());
     assert_eq!(first_json["bucketId"], bucket.as_str());
-    assert!(first_json["expirationTimestamp"].as_i64().unwrap() > 0);
+    let expiration = u128::from(first_json["expirationTimestamp"].as_u64().unwrap());
+    let after_create = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
+    assert!((before_create + 120_000..=after_create + 120_000).contains(&expiration));
     let second = raw(
         &sim,
         "POST",
@@ -888,6 +891,40 @@ async fn application_key_creation_rejects_scope_fields_for_wrong_api_version() {
     assert_eq!(v3_multi.status(), 400);
     let page = api(&sim, "b2_list_keys", json!({"accountId": ACCOUNT_ID})).await;
     assert!(json_of(&page)["keys"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn application_key_name_accepts_exactly_one_to_one_hundred_characters() {
+    let sim = Simulator::new();
+    for (name, status) in [
+        (String::new(), StatusCode::BAD_REQUEST),
+        ("a".repeat(101), StatusCode::BAD_REQUEST),
+        ("a".repeat(100), StatusCode::OK),
+    ] {
+        let response = api(
+            &sim,
+            "b2_create_key",
+            json!({"accountId":ACCOUNT_ID, "keyName":name, "capabilities":["listFiles"]}),
+        )
+        .await;
+        assert_eq!(response.status(), status, "name length {}", name.len());
+        if status == StatusCode::OK {
+            assert_eq!(json_of(&response)["keyName"], name);
+        } else {
+            assert_eq!(json_of(&response)["message"], "invalid keyName");
+        }
+    }
+    let response = api(
+        &sim,
+        "b2_list_keys",
+        json!({"accountId":ACCOUNT_ID, "maxKeyCount":1}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let listed = json_of(&response);
+    assert_eq!(listed["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["keys"][0]["keyName"], "a".repeat(100));
+    assert!(listed["nextApplicationKeyId"].is_null());
 }
 
 #[tokio::test]
@@ -1506,7 +1543,9 @@ async fn simulator_debug_redacts_issued_download_tokens() {
     .await;
     let issued = json_of(&issued);
     let token = issued["authorizationToken"].as_str().unwrap();
-    assert!(!format!("{sim:?}").contains(token));
+    let debug = format!("{sim:?}");
+    assert!(debug.starts_with("Simulator"));
+    assert!(!debug.contains(token));
 }
 
 #[tokio::test]
@@ -1693,6 +1732,62 @@ async fn simulator_notification_validates_limits_secrets_and_wildcard_overlap() 
     )
     .await;
     assert_eq!(json_of(&read)["eventNotificationRules"], json!([]));
+}
+
+#[tokio::test]
+async fn simulator_accepts_notification_rule_and_header_limits() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("notification-limits");
+    let exact_headers: Vec<_> = (0..10)
+        .map(|index| json!({"name":format!("X-Flag-{index}"), "value":"x"}))
+        .collect();
+    let mut rules: Vec<_> = (0..25)
+        .map(|index| notification_rule(&format!("limit-{index:02}"), &format!("p{index}/")))
+        .collect();
+    rules[0]["eventTypes"] = json!(["b2:ObjectCreated:Upload", "b2:ObjectDeleted:Delete"]);
+    rules[0]["targetConfiguration"]["customHeaders"] = json!(exact_headers);
+    let response = api(
+        &sim,
+        "b2_set_bucket_notification_rules",
+        json!({"bucketId":bucket, "eventNotificationRules":rules}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved = json_of(&response);
+    assert_eq!(
+        saved["eventNotificationRules"].as_array().unwrap().len(),
+        25
+    );
+    assert_eq!(
+        saved["eventNotificationRules"][0]["eventTypes"],
+        rules[0]["eventTypes"]
+    );
+    assert_eq!(
+        saved["eventNotificationRules"][0]["targetConfiguration"]["customHeaders"],
+        json!(exact_headers)
+    );
+
+    // X-Flag contributes six bytes, a space encodes to three, and framing costs three.
+    for (length, status) in [(2036, StatusCode::OK), (2037, StatusCode::BAD_REQUEST)] {
+        let mut rule = notification_rule("header-bytes", "p/");
+        rule["targetConfiguration"]["customHeaders"] =
+            json!([{"name":"X-Flag", "value":format!("{} ", "x".repeat(length))}]);
+        let response = api(
+            &sim,
+            "b2_set_bucket_notification_rules",
+            json!({"bucketId":bucket, "eventNotificationRules":[rule]}),
+        )
+        .await;
+        assert_eq!(response.status(), status, "value length {length}");
+        if status == StatusCode::OK {
+            assert_eq!(
+                json_of(&response)["eventNotificationRules"][0]["targetConfiguration"]["customHeaders"],
+                rule["targetConfiguration"]["customHeaders"],
+            );
+        } else {
+            assert_eq!(code(&response), "custom_header_size_invalid");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1912,6 +2007,20 @@ async fn simulator_retention_rejects_past_time_and_requires_bypass_for_mode_conv
     assert_eq!(past.status(), 400);
     let first = api(&sim,"b2_update_file_retention",json!({"fileId":id,"fileName":"file","fileRetention":{"mode":"governance","retainUntilTimestamp":4102444800000_i64},"bypassGovernance":false})).await;
     assert_eq!(first.status(), 200);
+    let unchanged = api(
+        &sim,
+        "b2_update_file_retention",
+        json!({
+            "fileId": id, "fileName": "file", "bypassGovernance": false,
+            "fileRetention": {"mode": "governance", "retainUntilTimestamp": 4102444800000_i64}
+        }),
+    )
+    .await;
+    assert_eq!(unchanged.status(), StatusCode::OK);
+    assert_eq!(
+        json_of(&unchanged)["fileRetention"],
+        json_of(&first)["fileRetention"]
+    );
     let convert = json!({"mode":"compliance","retainUntilTimestamp":4102444900000_i64});
     let denied = api(
         &sim,
@@ -2258,8 +2367,35 @@ async fn simulator_upload_applies_explicit_retention_and_hold() {
         ),
         ("x-bz-file-legal-hold", "on"),
     ];
-    let denied = upload_with(&sim, &unlocked, "no-lock", b"x", &hex_sha1(b"x"), &headers).await;
-    assert_eq!(denied.status(), 400);
+    for requested in [&headers[..2], &headers[2..], &headers[..]] {
+        let denied =
+            upload_with(&sim, &unlocked, "no-lock", b"x", &hex_sha1(b"x"), requested).await;
+        assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_of(&denied)["message"], "Object Lock is not enabled");
+    }
+    assert_eq!(
+        download(&sim, "upload-unlocked", "no-lock", "GET", None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let invalid_retention = upload_with(
+        &sim,
+        &locked,
+        "invalid-retention",
+        b"x",
+        &hex_sha1(b"x"),
+        &[
+            ("x-bz-file-retention-mode", "governance"),
+            ("x-bz-file-retention-retain-until-timestamp", "-1"),
+        ],
+    )
+    .await;
+    assert_eq!(invalid_retention.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_of(&invalid_retention)["message"],
+        "retention timestamp must be in the future"
+    );
     let uploaded = upload_with(&sim, &locked, "locked", b"x", &hex_sha1(b"x"), &headers).await;
     assert_eq!(uploaded.status(), 200);
     let value = json_of(&uploaded);
@@ -2516,6 +2652,46 @@ async fn simulator_default_retention_is_preserved_through_multipart_finish() {
     assert_eq!(
         json_of(&finish)["uploadTimestamp"],
         start["uploadTimestamp"]
+    );
+}
+
+#[test]
+fn custom_upload_timestamp_accepts_current_but_rejects_future_time() {
+    let now = B2TimestampMillis(100);
+    assert_eq!(custom_upload_timestamp(Some("100"), now).unwrap(), now);
+    let rejected = custom_upload_timestamp(Some("101"), now).unwrap_err();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(code(&rejected), "custom_timestamp_invalid");
+}
+
+#[test]
+fn retention_timestamp_expires_at_its_exact_deadline() {
+    let now = 100;
+    assert!(!retention_is_active(99, now));
+    assert!(!retention_is_active(100, now));
+    assert!(retention_is_active(101, now));
+}
+
+#[tokio::test]
+async fn simulator_upload_buffer_accepts_the_limit_and_rejects_the_next_byte() {
+    const LIMIT: usize = 5;
+    let chunks = [Bytes::from_static(b"ab"), Bytes::from_static(b"cde")];
+    let body = Box::pin(futures_util::stream::iter(chunks.clone().map(Ok)));
+    assert_eq!(
+        buffer_simulated_upload(body, LIMIT).await.unwrap(),
+        Bytes::from_static(b"abcde")
+    );
+
+    let body = Box::pin(futures_util::stream::iter([
+        Ok(chunks[0].clone()),
+        Ok(chunks[1].clone()),
+        Ok(Bytes::from_static(b"f")),
+    ]));
+    let error = buffer_simulated_upload(body, LIMIT).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("simulator upload exceeds memory limit")
     );
 }
 
@@ -3219,6 +3395,16 @@ async fn simulator_copy_inherits_source_bucket_and_rejects_bad_replacements() {
     }
     for (patch, message) in [
         (json!({"fileName": ""}), "invalid fileName"),
+        (json!({"fileName": "x".repeat(1025)}), "invalid fileName"),
+        (
+            json!({"fileName": "", "metadataDirective": "unknown"}),
+            "invalid fileName",
+        ),
+        (
+            json!({"contentType": "text/plain"}),
+            "invalid metadata directive",
+        ),
+        (json!({"fileInfo": {}}), "invalid metadata directive"),
         (
             json!({"metadataDirective": "unknown"}),
             "invalid metadata directive",
@@ -3255,6 +3441,111 @@ async fn simulator_copy_inherits_source_bucket_and_rejects_bad_replacements() {
 }
 
 #[tokio::test]
+async fn simulator_hide_accepts_the_maximum_name_length() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("hide-name-limit");
+    let name = "x".repeat(1024);
+    assert_eq!(
+        upload(&sim, &bucket, &name, b"payload").await.status(),
+        StatusCode::OK
+    );
+    let response = api(
+        &sim,
+        "b2_hide_file",
+        json!({"bucketId":bucket, "fileName":name}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_of(&response)["fileName"], name);
+    assert_eq!(
+        download(&sim, "hide-name-limit", &name, "GET", None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn simulator_copy_accepts_exact_name_and_metadata_limits() {
+    let sim = Simulator::new();
+    let created = api(
+        &sim,
+        "b2_create_bucket",
+        json!({"accountId":ACCOUNT_ID, "bucketName":"copy-metadata-limits",
+            "bucketType":"allPrivate", "fileLockEnabled":true}),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let bucket = BucketId::new(json_of(&created)["bucketId"].as_str().unwrap()).unwrap();
+    let uploaded = upload(&sim, &bucket, "source", b"payload").await;
+    assert_eq!(uploaded.status(), StatusCode::OK);
+    let source = json_of(&uploaded)["fileId"].clone();
+    let name = "x".repeat(1024);
+    let response = api(
+        &sim,
+        "b2_copy_file",
+        json!({
+            "sourceFileId":source, "fileName":name, "metadataDirective":"REPLACE",
+            "contentType":"text/plain", "fileInfo":(0..10)
+                .map(|index| (format!("tag{index}"), "value"))
+                .collect::<BTreeMap<_,_>>(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_of(&response)["fileName"], name);
+    assert_eq!(
+        json_of(&response)["fileInfo"].as_object().unwrap().len(),
+        10
+    );
+    assert_eq!(
+        download(&sim, "copy-metadata-limits", &name, "GET", None)
+            .await
+            .body(),
+        &Bytes::from_static(b"payload")
+    );
+
+    // "copy" plus "tag" costs 31 header bytes, plus 8 framing bytes for plaintext.
+    // The space in the value contributes three percent-encoded bytes.
+    for (setting, available) in [
+        (None, 6958),
+        (
+            Some((
+                "destinationServerSideEncryption",
+                json!({"mode":"SSE-B2","algorithm":"AES256"}),
+            )),
+            2014,
+        ),
+        (Some(("legalHold", json!("on"))), 2014),
+    ] {
+        for (length, status) in [
+            (available, StatusCode::OK),
+            (available + 1, StatusCode::BAD_REQUEST),
+        ] {
+            let value = format!("{} ", "x".repeat(length));
+            let mut request = json!({
+                "sourceFileId":source, "fileName":"copy", "metadataDirective":"REPLACE",
+                "contentType":"text/plain", "fileInfo":{"tag":value},
+            });
+            if let Some((field, value)) = &setting {
+                request[*field] = value.clone();
+            }
+            let response = api(&sim, "b2_copy_file", request).await;
+            assert_eq!(
+                response.status(),
+                status,
+                "setting={setting:?}, length={length}"
+            );
+            if status == StatusCode::OK {
+                assert_eq!(json_of(&response)["fileInfo"]["tag"], value);
+            } else {
+                assert_eq!(json_of(&response)["message"], "file information too large");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn simulator_rejects_invalid_webhook_settings_without_replacing_rules() {
     let sim = Simulator::new();
     let bucket = sim.seed("webhook-wire-validation");
@@ -3269,6 +3560,36 @@ async fn simulator_rejects_invalid_webhook_settings_without_replacing_rules() {
 
     for (field, value, detail) in [
         ("url", json!(3), "target_url_invalid"),
+        (
+            "url",
+            json!("https://backblaze.com/hook"),
+            "target_url_domain_invalid",
+        ),
+        (
+            "url",
+            json!("https://docs.backblaze.com/hook"),
+            "target_url_domain_invalid",
+        ),
+        (
+            "url",
+            json!("https://backblazeb2.com/hook"),
+            "target_url_domain_invalid",
+        ),
+        (
+            "url",
+            json!("https://s3.backblazeb2.com/hook"),
+            "target_url_domain_invalid",
+        ),
+        (
+            "hmacSha256SigningSecret",
+            json!("a".repeat(31)),
+            "signing_secret_invalid",
+        ),
+        (
+            "hmacSha256SigningSecret",
+            json!(format!("{}!", "a".repeat(31))),
+            "signing_secret_invalid",
+        ),
         (
             "url",
             json!("https://invalid domain/hook"),
@@ -3435,6 +3756,15 @@ async fn simulator_download_supports_suffixes_and_rejects_hide_markers_by_id() {
     assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(&range.headers()["content-range"], "bytes 4-5/6");
     assert_eq!(range.body(), &Bytes::from_static(b"ef"));
+    for invalid in ["bytes=-0", "bytes=3-2", "bytes=6-"] {
+        let response = download(&sim, "suffix-and-hide", "object", "GET", Some(invalid)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "{invalid}"
+        );
+        assert_eq!(code(&response), "range_not_satisfiable");
+    }
     let hidden = api(
         &sim,
         "b2_hide_file",
@@ -3478,6 +3808,12 @@ async fn simulator_invalid_upload_headers_leave_no_file_versions() {
     for (extra, digest, code_expected, message) in [
         (
             vec![("x-bz-custom-upload-timestamp", "not-a-timestamp")],
+            expected.as_str(),
+            "custom_timestamp_invalid",
+            "invalid custom upload timestamp",
+        ),
+        (
+            vec![("x-bz-custom-upload-timestamp", "+0")],
             expected.as_str(),
             "custom_timestamp_invalid",
             "invalid custom upload timestamp",
@@ -3858,6 +4194,18 @@ async fn malformed_retention_requests_cannot_change_an_existing_version() {
             StatusCode::BAD_REQUEST,
             "invalid retention mode",
         ),
+        (
+            id.clone(),
+            json!({"mode":null,"retainUntilTimestamp":4102444800000i64}),
+            StatusCode::BAD_REQUEST,
+            "invalid retention mode",
+        ),
+        (
+            id.clone(),
+            json!({"mode":"governance","retainUntilTimestamp":null}),
+            StatusCode::BAD_REQUEST,
+            "retention timestamp must be in the future",
+        ),
     ] {
         let response = api(
             &sim,
@@ -4068,6 +4416,7 @@ async fn simulator_list_filters_bucket_type_and_rejects_invalid_key_pagination()
     }
 
     for (field, value, diagnostic) in [
+        ("maxKeyCount", json!(0), "invalid maxKeyCount"),
         ("maxKeyCount", json!(10_001), "invalid maxKeyCount"),
         (
             "startApplicationKeyId",

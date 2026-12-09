@@ -325,26 +325,33 @@ impl Simulator {
     }
 }
 
+async fn buffer_simulated_upload(
+    mut stream: crate::transport::RequestBody,
+    limit: usize,
+) -> Result<Bytes, TransportError> {
+    use futures_util::StreamExt;
+    let mut body = bytes::BytesMut::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| TransportError::new("simulator upload body failed"))?;
+        if chunk.len() > limit.saturating_sub(body.len()) {
+            return Err(TransportError::new("simulator upload exceeds memory limit"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
+}
+
 impl HttpTransport for Simulator {
     fn execute_upload(
         &self,
         request: Request<crate::transport::RequestBody>,
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
-        use futures_util::StreamExt;
         Box::pin(async move {
             // This offline backend stores file contents in memory; cap its fixture data.
             const MAX_SIMULATED_UPLOAD: usize = 256 * 1024 * 1024;
-            let (parts, mut stream) = request.into_parts();
-            let mut body = bytes::BytesMut::new();
-            while let Some(chunk) = stream.next().await {
-                let chunk =
-                    chunk.map_err(|_| TransportError::new("simulator upload body failed"))?;
-                if chunk.len() > MAX_SIMULATED_UPLOAD.saturating_sub(body.len()) {
-                    return Err(TransportError::new("simulator upload exceeds memory limit"));
-                }
-                body.extend_from_slice(&chunk);
-            }
-            Ok(self.handle(&Request::from_parts(parts, body.freeze())))
+            let (parts, stream) = request.into_parts();
+            let body = buffer_simulated_upload(stream, MAX_SIMULATED_UPLOAD).await?;
+            Ok(self.handle(&Request::from_parts(parts, body)))
         })
     }
 
@@ -1120,8 +1127,10 @@ fn timestamp(_seq: u64) -> B2TimestampMillis {
     B2TimestampMillis(i64::try_from(millis).unwrap_or(i64::MAX))
 }
 
-fn custom_upload_timestamp(value: Option<&str>) -> Result<B2TimestampMillis, Reply> {
-    let now = timestamp(0);
+fn custom_upload_timestamp(
+    value: Option<&str>,
+    now: B2TimestampMillis,
+) -> Result<B2TimestampMillis, Reply> {
     match value {
         None => Ok(now),
         Some(value) if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
@@ -1176,6 +1185,10 @@ type UploadLockSettings = (
     Option<Box<crate::types::bucket::ReadAuthorized>>,
 );
 
+fn retention_is_active(until: u128, now: u128) -> bool {
+    until > now
+}
+
 fn upload_lock_settings(
     bucket: &Bucket,
     retention: Option<&Value>,
@@ -1202,7 +1215,9 @@ fn upload_lock_settings(
         let until = value
             .get("retainUntilTimestamp")
             .and_then(Value::as_i64)
-            .filter(|value| *value >= 0 && (*value as u128) > now)
+            .filter(|value| {
+                u128::try_from(*value).is_ok_and(|until| retention_is_active(until, now))
+            })
             .ok_or_else(|| bad_request("retention timestamp must be in the future"))?;
         Some(json!({"mode":mode,"retainUntilTimestamp":until}))
     } else {
@@ -1275,8 +1290,10 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
             ));
         }
     };
-    let upload_timestamp =
-        custom_upload_timestamp(optional_ascii_header(req, "x-bz-custom-upload-timestamp")?)?;
+    let upload_timestamp = custom_upload_timestamp(
+        optional_ascii_header(req, "x-bz-custom-upload-timestamp")?,
+        timestamp(0),
+    )?;
     let (file_retention, legal_hold) = upload_lock_settings(
         &st.buckets[bucket_index],
         retention.as_ref(),
@@ -1355,7 +1372,7 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
             )
         })?),
     };
-    let upload_timestamp = custom_upload_timestamp(custom)?;
+    let upload_timestamp = custom_upload_timestamp(custom, timestamp(0))?;
     let (file_retention, legal_hold) = upload_lock_settings(
         &st.buckets[i],
         v.get("fileRetention"),
@@ -2060,7 +2077,7 @@ fn download_by_id(st: &mut State, req: &Request<Bytes>) -> Handled {
 fn parse_range(spec: &str, total: usize) -> Option<(usize, usize)> {
     let (a, b) = spec.strip_prefix("bytes=")?.split_once('-')?;
     let (start, end) = if a.is_empty() {
-        let n: usize = b.parse().ok().filter(|n| *n > 0)?;
+        let n: usize = b.parse().ok()?;
         (total.saturating_sub(n), total.checked_sub(1)?)
     } else {
         let start: usize = a.parse().ok()?;
@@ -2071,7 +2088,8 @@ fn parse_range(spec: &str, total: usize) -> Option<(usize, usize)> {
         };
         (start, end.min(total.checked_sub(1)?))
     };
-    (start <= end && start < total).then_some((start, end))
+    // The end is below total, so zero-byte suffixes (start == total) also fail.
+    (start <= end).then_some((start, end))
 }
 
 fn serve(file: &StoredFile, req: &Request<Bytes>) -> Handled {
@@ -2328,7 +2346,9 @@ fn update_file_retention(st: &mut State, req: &Request<Bytes>) -> Handled {
             .as_millis();
         let until = until
             .as_i64()
-            .filter(|n| *n >= 0 && (*n as u128) > now)
+            .filter(|value| {
+                u128::try_from(*value).is_ok_and(|until| retention_is_active(until, now))
+            })
             .ok_or_else(|| bad_request("retention timestamp must be in the future"))?;
         Some(json!({"mode":mode,"retainUntilTimestamp":until}))
     };
@@ -2429,7 +2449,7 @@ fn delete_file_version(st: &mut State, req: &Request<Bytes>) -> Handled {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis();
-                if u128::from(until) > now {
+                if retention_is_active(u128::from(until), now) {
                     if mode == Some("compliance") {
                         return Err(err(
                             401,
