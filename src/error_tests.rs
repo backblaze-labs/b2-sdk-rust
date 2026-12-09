@@ -646,6 +646,82 @@ fn upload_and_download_ingress_redact_request_credentials() {
     }
 }
 
+#[cfg(feature = "unstable-data-plane")]
+#[test]
+fn download_sse_hint_requires_an_access_denied_403() {
+    for (code, expected_hint) in [("access_denied", true), ("unauthorized", false)] {
+        let body = serde_json::json!({"code": code, "message": "download rejected"});
+        let response = resp(403, &body.to_string(), &[]);
+        let error = Error::from_download_response(&response, "/download", None, true);
+        assert_eq!(
+            error.message().contains("supply the key"),
+            expected_hint,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn quoted_credential_ending_in_backslash_preserves_following_diagnostic() {
+    let diagnostic = r#"token="synthetic\\"; permission denied"#;
+    assert_eq!(
+        super::redact_response_message(diagnostic, &[]),
+        r#"token="[REDACTED]"; permission denied"#
+    );
+}
+
+#[test]
+fn escaped_credential_container_preserves_following_diagnostic() {
+    for (container, layers) in [(r#"{"":""}"#, 1), (r#"{"\\":"\\"}"#, 2)] {
+        let mut escaped = container.to_owned();
+        for _ in 0..layers {
+            let json_string = serde_json::to_string(&escaped).unwrap();
+            escaped = json_string[1..json_string.len() - 1].to_owned();
+        }
+        assert_eq!(
+            super::redact_response_message(&format!("token={escaped}; permission denied"), &[]),
+            "token=[REDACTED]; permission denied"
+        );
+    }
+}
+
+#[test]
+fn escaped_credential_container_rejects_inconsistent_quote_escaping() {
+    let malformed = r#"{\"key\": "synthetic\"}; permission denied"#;
+    assert_eq!(super::escaped_container_end(malformed), None);
+}
+
+#[test]
+fn authorization_followed_by_a_separator_preserves_the_diagnostic() {
+    assert_eq!(
+        super::redact_response_message("Authorization=Custom, permission denied", &[]),
+        "Authorization=[REDACTED], permission denied"
+    );
+}
+
+#[test]
+fn credential_equality_compares_values() {
+    use super::Credential;
+    use zeroize::Zeroizing;
+
+    let credential = |value: &str| Credential(Zeroizing::new(value.to_owned()));
+    assert!(credential("synthetic-token-A") == credential("synthetic-token-A"));
+    assert!(credential("synthetic-token-A") != credential("synthetic-token-B"));
+}
+
+#[test]
+fn credential_hash_includes_the_value() {
+    use super::Credential;
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    use zeroize::Zeroizing;
+
+    let credential = |value: &str| Credential(Zeroizing::new(value.to_owned()));
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    let first = hasher.hash_one(credential("synthetic-token-A"));
+    assert_eq!(first, hasher.hash_one(credential("synthetic-token-A")));
+    assert_ne!(first, hasher.hash_one(credential("synthetic-token-B")));
+}
+
 #[test]
 fn repeated_credentials_are_deduplicated_before_redaction() {
     let mut credentials = std::collections::HashSet::new();
