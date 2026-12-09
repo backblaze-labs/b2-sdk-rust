@@ -84,6 +84,14 @@ struct ErrorImpl {
     source: Option<BoxError>,
 }
 
+/// Sanitized diagnostics attached to an API response that is returned to a caller for classification.
+#[derive(Clone)]
+struct ApiDiagnostics {
+    code: Option<String>,
+    message: String,
+    request_id: Option<String>,
+}
+
 /// The one error every B2 SDK operation returns.
 ///
 /// The inner data is boxed so the type is a single pointer wide (R1). Use [`Error::kind`] and the
@@ -245,14 +253,60 @@ impl Error {
     /// The raw response body is never stored.
     pub(crate) fn from_api_response(response: &Response<Bytes>) -> Self {
         let status = response.status().as_u16();
+        let ApiDiagnostics {
+            code,
+            message,
+            request_id,
+        } = response
+            .extensions()
+            .get::<ApiDiagnostics>()
+            .cloned()
+            .unwrap_or_else(|| Self::api_diagnostics(response, None));
+        let retry_after_secs = header_str(response, "retry-after").and_then(parse_retry_after_secs);
+        Error(Box::new(ErrorImpl {
+            kind: ErrorKind::Api,
+            status: Some(status),
+            code,
+            message,
+            request_id,
+            retry_after_secs,
+            #[cfg(feature = "unstable-data-plane")]
+            delete_lock_refusal: false,
+            #[cfg(feature = "unstable-data-plane")]
+            orphaned_file_id: None,
+            source: None,
+        }))
+    }
+
+    /// Keep sanitized diagnostics with the response without retaining the sent credentials.
+    pub(crate) fn record_api_diagnostics(
+        response: &mut Response<Bytes>,
+        request_headers: &http::HeaderMap,
+        request_body: &[u8],
+    ) {
+        let diagnostics = Self::api_diagnostics(response, Some((request_headers, request_body)));
+        response.extensions_mut().insert(diagnostics);
+    }
+
+    fn api_diagnostics(
+        response: &Response<Bytes>,
+        request: Option<(&http::HeaderMap, &[u8])>,
+    ) -> ApiDiagnostics {
+        let status = response.status().as_u16();
         let body = serde_json::from_slice::<Value>(response.body()).ok();
         let mut credentials = HashSet::new();
         if let Some(body) = &body {
             collect_credentials(body, false, &mut credentials);
         }
-        for (name, value) in response.headers() {
+        if let Some((_, request_body)) = request
+            && let Ok(body) = serde_json::from_slice::<Value>(request_body)
+        {
+            collect_credentials(&body, false, &mut credentials);
+        }
+        let request_headers = request.into_iter().flat_map(|(headers, _)| headers);
+        for (name, value) in response.headers().iter().chain(request_headers) {
             if (value.is_sensitive() || credential_field(name.as_str()).is_some())
-                && let Ok(value) = value.to_str()
+                && let Ok(value) = std::str::from_utf8(value.as_bytes())
             {
                 add_credential(value, &mut credentials);
                 if let Some((scheme, value)) = value.split_once(' ')
@@ -281,20 +335,11 @@ impl Error {
             .or_else(|| code.clone())
             .unwrap_or_else(|| format!("B2 returned HTTP {status}"));
         let request_id = header_str(response, "x-bz-request-id").and_then(sanitize);
-        let retry_after_secs = header_str(response, "retry-after").and_then(parse_retry_after_secs);
-        Error(Box::new(ErrorImpl {
-            kind: ErrorKind::Api,
-            status: Some(status),
+        ApiDiagnostics {
             code,
             message,
             request_id,
-            retry_after_secs,
-            #[cfg(feature = "unstable-data-plane")]
-            delete_lock_refusal: false,
-            #[cfg(feature = "unstable-data-plane")]
-            orphaned_file_id: None,
-            source: None,
-        }))
+        }
     }
 
     /// Remove server-provided message text from a credential-issuing API error.

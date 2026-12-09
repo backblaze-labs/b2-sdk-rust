@@ -11,7 +11,7 @@
 //! held with the session: the first task to reach the gate at the generation that produced the 401
 //! re-authorizes and bumps the generation; every later task sees a newer generation and retries
 //! without a second login (R4). A `401` whose B2 code is `unauthorized` or `access_denied` is a
-//! permission/lock refusal and triggers no refresh; a second consecutive refresh-eligible `401` is
+//! permission/lock refusal and triggers no refresh; a second refresh-eligible `401` in the same operation is
 //! an error; and `b2_authorize_account` is never itself re-logged-in.
 
 use crate::auth::store::StoredSession;
@@ -27,7 +27,7 @@ use crate::types::auth::AuthorizeAccountResponse;
 use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 #[cfg(feature = "reqwest-backend")]
@@ -503,15 +503,15 @@ impl Client {
 
     /// Send a streaming download request through the shared authorization-refresh gate.
     #[cfg(feature = "unstable-data-plane")]
-    pub(crate) async fn download_response(
+    async fn download_response(
         &self,
         method: Method,
         path: &str,
         range: Option<&str>,
         extra_headers: Option<&http::HeaderMap>,
+        refreshed: &AtomicBool,
     ) -> Result<Response<crate::transport::ResponseBody>, Error> {
         use futures_util::StreamExt;
-        let mut refreshed = false;
         loop {
             let (session, generation) = self.inner.current();
             let url = format!("{}{}", session.download_url.trim_end_matches('/'), path);
@@ -562,14 +562,7 @@ impl Client {
             }
             let buffered = Response::from_parts(parts, data.freeze());
             if should_reauth(&buffered) {
-                if refreshed {
-                    return Err(Error::api_status(
-                        401,
-                        "request remained unauthorized after re-authorizing",
-                    ));
-                }
-                self.inner.refresh(generation).await?;
-                refreshed = true;
+                self.inner.refresh(generation, refreshed).await?;
                 continue;
             }
             let (parts, body) = buffered.into_parts();
@@ -615,6 +608,7 @@ impl Client {
     ) -> (Result<Response<crate::transport::ResponseBody>, Error>, u32) {
         use std::sync::atomic::{AtomicU32, Ordering};
         let attempts = AtomicU32::new(0);
+        let refreshed = AtomicBool::new(false);
         let mut policy = self.inner.policy;
         policy.transfer_tries = budget;
         let result = retry::run(
@@ -626,7 +620,7 @@ impl Client {
             |_| async {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 let response = self
-                    .download_response(method.clone(), path, range, extra_headers)
+                    .download_response(method.clone(), path, range, extra_headers, &refreshed)
                     .await?;
                 if !is_retryable_status(response.status().as_u16()) {
                     return Ok(response);
@@ -673,16 +667,7 @@ impl Client {
     /// Returns an [`crate::ErrorKind::Api`] error only when a refresh-eligible `401` persists after a single
     /// re-authorize, and an [`crate::ErrorKind::Transport`] error when the exchange cannot complete.
     pub async fn post_json(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
-        self.post_json_versioned(4, endpoint, body).await
-    }
-
-    async fn post_json_versioned(
-        &self,
-        version: u8,
-        endpoint: &str,
-        body: Bytes,
-    ) -> Result<Response<Bytes>, Error> {
-        self.api_request_versioned(version, endpoint, body, Method::POST)
+        self.api_request_versioned(4, endpoint, body, Method::POST, &AtomicBool::new(false))
             .await
     }
 
@@ -692,8 +677,8 @@ impl Client {
         endpoint: &str,
         body: Bytes,
         method: Method,
+        refreshed: &AtomicBool,
     ) -> Result<Response<Bytes>, Error> {
-        let mut refreshed = false;
         loop {
             let (session, generation) = self.inner.current();
             let request = self.inner.build_api_request(
@@ -703,27 +688,23 @@ impl Client {
                 body.clone(),
                 method.clone(),
             )?;
-            let response = self.inner.transport.execute(request).await?;
+            let request_headers = request.headers().clone();
+            let mut response = self.inner.transport.execute(request).await?;
 
             if response.status() == StatusCode::UNAUTHORIZED && should_reauth(&response) {
-                if refreshed {
-                    // R4: a second consecutive refresh-eligible 401 is an error, not a second login.
-                    return Err(Error::api_status(
-                        401,
-                        "request remained unauthorized after re-authorizing",
-                    ));
-                }
-                self.inner.refresh(generation).await?;
-                refreshed = true;
+                self.inner.refresh(generation, refreshed).await?;
                 continue;
+            }
+            if !response.status().is_success() {
+                Error::record_api_diagnostics(&mut response, &request_headers, &body);
             }
             return Ok(response);
         }
     }
 
     /// Sends an authorized JSON API call through the operation-level retry executor
-    /// (`foundation/errors-retries` R3, R5, R6, R8): transient-failure retries wrap [`Self::post_json`],
-    /// which already handles the single `401` auth refresh (R4). `endpoint` is the B2 method name
+    /// (`foundation/errors-retries` R3, R5, R6, R8). All attempts share a single `401` auth refresh
+    /// budget (R4). `endpoint` is the B2 method name
     /// (for example `"b2_list_buckets"`); its idempotency decides the retry set.
     ///
     /// A success or a non-retryable HTTP status is returned as `Ok(response)` for the caller to
@@ -735,6 +716,7 @@ impl Client {
     /// Execute an authorized GET with the normal API retry and refresh policies.
     #[cfg(feature = "unstable-data-plane")]
     pub(crate) async fn get_api(&self, path: &str) -> Result<Response<Bytes>, Error> {
+        let refreshed = AtomicBool::new(false);
         retry::run(
             &self.inner.policy,
             self.inner.sleeper.as_ref(),
@@ -743,7 +725,7 @@ impl Client {
             self.inner.next_seed(),
             |_| async {
                 let response = self
-                    .api_request_versioned(4, path, Bytes::new(), Method::GET)
+                    .api_request_versioned(4, path, Bytes::new(), Method::GET, &refreshed)
                     .await?;
                 if is_retryable_status(response.status().as_u16()) {
                     Err(Error::from_api_response(&response))
@@ -763,24 +745,28 @@ impl Client {
     ) -> Result<Response<Bytes>, Error> {
         let idempotency = retry::idempotency_of(endpoint);
         let seed = self.inner.next_seed();
+        let refreshed = AtomicBool::new(false);
         retry::run(
             &self.inner.policy,
             self.inner.sleeper.as_ref(),
             CallClass::Api,
             idempotency,
             seed,
-            |_try| {
-                let this = self;
-                let body = body.clone();
-                async move {
-                    let response = this.post_json_versioned(version, endpoint, body).await?;
-                    if is_retryable_status(response.status().as_u16()) {
-                        // Turn a transient HTTP status into a classified error the executor can act
-                        // on; a permanent status (400/403/…) is returned for the caller to classify.
-                        Err(Error::from_api_response(&response))
-                    } else {
-                        Ok(response)
-                    }
+            |_| async {
+                let response = self
+                    .api_request_versioned(
+                        version,
+                        endpoint,
+                        body.clone(),
+                        Method::POST,
+                        &refreshed,
+                    )
+                    .await?;
+                if is_retryable_status(response.status().as_u16()) {
+                    // Return permanent statuses for the caller to classify.
+                    Err(Error::from_api_response(&response))
+                } else {
+                    Ok(response)
                 }
             },
         )
@@ -802,7 +788,14 @@ impl ClientInner {
 
     /// Coalesced re-authorize (R4). The caller passes the generation that produced its 401; if the
     /// session has already advanced past it, another task refreshed and this one just retries.
-    async fn refresh(&self, captured_generation: u64) -> Result<(), Error> {
+    async fn refresh(&self, captured_generation: u64, refreshed: &AtomicBool) -> Result<(), Error> {
+        // Spend the operation's budget even if authorize itself returns a transient failure.
+        if refreshed.swap(true, Ordering::Relaxed) {
+            return Err(Error::api_status(
+                401,
+                "request remained unauthorized after re-authorizing",
+            ));
+        }
         let _guard = self.refresh_lock.lock().await;
         // The generation check is the coalescing gate: without it every concurrent 401 would start
         // its own b2_authorize_account (a refresh storm). Covered by the barrier test in R4.
@@ -1103,3 +1096,184 @@ fn base64_encode(input: &[u8]) -> String {
 #[cfg(test)]
 #[path = "client_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod operation_tests {
+    use super::*;
+    use crate::transport::{BoxFuture, ScriptedFailure, Simulator, TransportError};
+
+    const EXPIRED: &str = "expired_auth_token";
+    const ENDPOINT: &str = "b2_list_buckets";
+
+    async fn scripted_client(sim: &Simulator) -> Client {
+        Client::new(
+            "test-id",
+            "test-key",
+            ClientOptions::new()
+                .transport(Arc::new(sim.clone()))
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap()
+    }
+
+    fn interrupted_refresh(endpoint: &str) -> Simulator {
+        Simulator::new().with_failures(vec![
+            ScriptedFailure::new(endpoint, 1, 401, EXPIRED, "expired"),
+            ScriptedFailure::new(endpoint, 2, 503, "service_unavailable", "busy"),
+            ScriptedFailure::new(endpoint, 3, 401, EXPIRED, "expired"),
+        ])
+    }
+
+    fn assert_single_refresh<T>(sim: &Simulator, result: Result<T, Error>) {
+        assert_eq!(
+            sim.calls()["b2_authorize_account"] - 1,
+            1,
+            "exactly one reauthorization after client construction"
+        );
+        let error = result.err().expect("the second eligible 401 must surface");
+        assert_eq!(error.kind(), crate::ErrorKind::Api);
+        assert_eq!(error.status(), Some(401));
+        assert_eq!(
+            error.message(),
+            "request remained unauthorized after re-authorizing"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn api_post_refresh_budget_survives_transient_retry() {
+        let sim = interrupted_refresh(ENDPOINT);
+        let client = scripted_client(&sim).await;
+        let result = client.send_api(ENDPOINT, Bytes::from_static(b"{}")).await;
+        assert_single_refresh(&sim, result);
+        assert_eq!(sim.calls()[ENDPOINT], 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn api_post_failed_refresh_also_spends_the_budget() {
+        let sim = Simulator::new().with_failures(vec![
+            ScriptedFailure::new(ENDPOINT, 1, 401, EXPIRED, "expired"),
+            ScriptedFailure::new(
+                "b2_authorize_account",
+                2,
+                503,
+                "service_unavailable",
+                "busy",
+            ),
+            ScriptedFailure::new(ENDPOINT, 2, 401, EXPIRED, "expired"),
+        ]);
+        let client = scripted_client(&sim).await;
+        let result = client.send_api(ENDPOINT, Bytes::from_static(b"{}")).await;
+        assert_single_refresh(&sim, result);
+        assert_eq!(sim.calls()[ENDPOINT], 2);
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    #[tokio::test(start_paused = true)]
+    async fn api_get_refresh_budget_survives_transient_retry() {
+        let endpoint = "b2_get_bucket_notification_rules";
+        let sim = interrupted_refresh(endpoint);
+        let client = scripted_client(&sim).await;
+        let result = client.get_api(endpoint).await;
+        assert_single_refresh(&sim, result);
+        assert_eq!(sim.calls()[endpoint], 3);
+    }
+
+    #[cfg(feature = "unstable-data-plane")]
+    #[tokio::test(start_paused = true)]
+    async fn streaming_download_refresh_budget_survives_transient_retry() {
+        let endpoint = "b2_download_file_by_name";
+        let sim = interrupted_refresh(endpoint);
+        let client = scripted_client(&sim).await;
+        let (result, attempts) = client
+            .download_with_retry("/file/test-bucket/test-file", None, 3, None)
+            .await;
+        assert_single_refresh(&sim, result);
+        assert_eq!(sim.calls()[endpoint], 3);
+        assert_eq!(attempts, 2);
+    }
+
+    #[derive(Debug)]
+    struct EchoRequestCredentials(StatusCode);
+
+    impl HttpTransport for EchoRequestCredentials {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let response = if request.uri().path().ends_with("/b2_authorize_account") {
+                Response::new(Bytes::from_static(include_bytes!(
+                    "../tests/fixtures/v4/authorize_account_master.json"
+                )))
+            } else {
+                let token = request.headers()[header::AUTHORIZATION].to_str().unwrap();
+                let request_body: serde_json::Value =
+                    serde_json::from_slice(request.body()).unwrap();
+                let signing_secret = request_body["signingSecret"].as_str().unwrap();
+                let (code, request_id) = if self.0 == StatusCode::BAD_REQUEST {
+                    (token, signing_secret)
+                } else {
+                    ("service_unavailable", "safe-request-id")
+                };
+                let body = serde_json::json!({
+                    "code": code,
+                    "message": format!("request rejected {token} {signing_secret} please retry"),
+                });
+                Response::builder()
+                    .status(self.0)
+                    .header("x-bz-request-id", request_id)
+                    .header(header::RETRY_AFTER, "2")
+                    .body(Bytes::from(body.to_string()))
+                    .unwrap()
+            };
+            Box::pin(std::future::ready(Ok(response)))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn api_errors_redact_sent_credentials() {
+        let signing_secret = "test-signing-canary";
+        for status in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::BAD_REQUEST] {
+            let client = Client::new(
+                "test-id",
+                "test-key",
+                ClientOptions::new().transport(Arc::new(EchoRequestCredentials(status))),
+            )
+            .await
+            .unwrap();
+            let request_body = serde_json::json!({"signingSecret": signing_secret});
+            let result = client
+                .send_api(ENDPOINT, Bytes::from(request_body.to_string()))
+                .await;
+            let e = if status == StatusCode::BAD_REQUEST {
+                Error::from_api_response(&result.expect("permanent responses remain available"))
+            } else {
+                result.expect_err("transient retries are exhausted")
+            };
+
+            let (session, _) = client.inner.current();
+            let printable = format!("{e} {e:?}");
+            assert!(
+                !printable.contains(session.token()),
+                "account credential in diagnostic"
+            );
+            assert!(
+                !printable.contains(signing_secret),
+                "body credential in diagnostic"
+            );
+            assert_eq!(e.status(), Some(status.as_u16()));
+            assert_eq!(e.retry_after(), Some(std::time::Duration::from_secs(2)));
+            assert_eq!(
+                e.message(),
+                "request rejected [REDACTED] [REDACTED] please retry"
+            );
+            if status == StatusCode::BAD_REQUEST {
+                assert_eq!(e.b2_code(), None);
+                assert_eq!(e.request_id(), None);
+            } else {
+                assert_eq!(e.b2_code(), Some("service_unavailable"));
+                assert_eq!(e.request_id(), Some("safe-request-id"));
+            }
+        }
+    }
+}
