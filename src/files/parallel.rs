@@ -517,27 +517,9 @@ impl FilesClient {
                 (id, metadata)
             }
             ParallelDownloadTarget::Id(id) => {
-                let path = format!(
-                    "/b2api/v4/b2_download_file_by_id?fileId={}",
-                    crate::codec::encode_info(id.as_str()).replace("%20", "+")
-                );
-                let headers = options
-                    .sse_customer_key
-                    .as_ref()
-                    .map(|key| key.headers())
-                    .transpose()?;
-                let (response, _) = self
-                    .client
-                    .download_with_method(http::Method::HEAD, &path, None, 20, headers.as_ref())
-                    .await;
-                let response = response?;
-                if !response.status().is_success() {
-                    return Err(self
-                        .client
-                        .download_error(response, &path, headers.as_ref())
-                        .await);
-                }
-                let metadata = head_metadata(response.headers(), id.clone())?;
+                let metadata = self
+                    .head_by_id(&id, options.sse_customer_key.clone())
+                    .await?;
                 (Some(id), metadata)
             }
         };

@@ -249,7 +249,7 @@ impl DownloadReader {
         if !self.allow_resume {
             return Err(original);
         }
-        let Some(id) = self.resume_id.as_ref() else {
+        let Some(id) = self.resume_id.clone() else {
             return Err(original);
         };
         let Some(client) = self.client.clone() else {
@@ -276,14 +276,13 @@ impl DownloadReader {
             crate::codec::encode_info(id.as_str()).replace("%20", "+")
         );
         let requested = self.bounded.then_some(remaining);
-        let budget = 20 - self.attempts;
-        let failed_attempt = self.attempts;
+        let attempts = self.attempts;
         let object_total = self.object_total;
         let sse_headers = self.sse_headers.clone();
         self.resume = Some(Box::pin(async move {
-            client.download_retry_delay(failed_attempt).await;
+            client.download_retry_delay(attempts).await;
             let (result, used) = client
-                .download_with_retry(&path, Some(&range), budget, sse_headers.as_ref())
+                .download_with_retry(&path, Some(&range), 20 - attempts, sse_headers.as_ref())
                 .await;
             let result = match result {
                 Ok(response) if !response.status().is_success() => Err(client
@@ -292,6 +291,7 @@ impl DownloadReader {
                 other => other,
             };
             let result = result.and_then(|response| {
+                response_file_id(response.headers(), Some(&id))?;
                 let resumed_length =
                     validate_range_reply(response.status(), response.headers(), start, requested)?;
                 let resumed_total = if response.status() == http::StatusCode::OK {
@@ -559,7 +559,7 @@ impl FilesClient {
 
     /// Download one immutable file version by its validated file ID.
     ///
-    /// If the initial response supplies a different file ID, the download fails with a
+    /// If the initial or resumed response supplies a different file ID, the download fails with a
     /// non-retryable serialization error. This also applies to an otherwise valid ranged 416.
     ///
     /// For an SSE-C version, supply the same customer key used to encrypt it. The service does not
@@ -634,7 +634,7 @@ impl FilesClient {
                 .await);
         }
         let id = if let Some(id) = expected_id {
-            id
+            response_file_id(response.headers(), Some(&id))?.unwrap_or(id)
         } else {
             let value = response
                 .headers()
