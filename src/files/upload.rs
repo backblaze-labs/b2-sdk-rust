@@ -851,6 +851,11 @@ impl FilesClient {
         }
         let endpoint: UploadUrlResponse = serde_json::from_slice(response.body())
             .map_err(|_| Error::serialization("invalid upload endpoint response"))?;
+        if endpoint.bucket_id != *bucket {
+            return Err(Error::serialization(
+                "upload endpoint bucket ID does not match the requested bucket",
+            ));
+        }
         self.client.validate_upload_url(&endpoint.upload_url)?;
         Ok(endpoint)
     }
@@ -944,8 +949,14 @@ impl FilesClient {
                 "upload response arrived before the body was consumed",
             ));
         }
-        serde_json::from_slice(response.body())
-            .map_err(|_| Error::serialization("invalid upload response"))
+        let version: FileVersion = serde_json::from_slice(response.body())
+            .map_err(|_| Error::serialization("invalid upload response"))?;
+        if version.content_length != length {
+            return Err(Error::serialization(
+                "upload response content length does not match the uploaded length",
+            ));
+        }
+        Ok(version)
     }
 }
 
