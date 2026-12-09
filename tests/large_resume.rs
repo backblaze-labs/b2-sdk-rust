@@ -674,6 +674,12 @@ async fn resume_unknown_large_matching_upload_fails_without_effects() {
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
     assert!(
+        error
+            .to_string()
+            .contains("resuming an unfinished upload requires a known-length replayable source"),
+        "{error}"
+    );
+    assert!(
         transport
             .calls
             .lock()
@@ -2736,7 +2742,7 @@ async fn resume_accepts_mixed_case_stored_sse_key_id() {
     let id = seed_unfinished_part(&sim, &bucket).await;
     let mut transport = existing_fixture(sim.clone(), id);
     transport.encryption_mode = "SSE-C".into();
-    transport.file_info = serde_json::json!({"SSE_C_KEY_ID":"key-label"});
+    transport.file_info = serde_json::json!({"SSE_C_KEY_ID":"key-label","author":"alice"});
     let client = Client::new(
         "id",
         "simulator-key",
@@ -2758,6 +2764,7 @@ async fn resume_accepts_mixed_case_stored_sse_key_id() {
             UploadOptions::default()
                 .part_size(5_000_000)
                 .resume(true)
+                .file_info("author", "alice")
                 .customer_key(resume_key()),
         )
         .await

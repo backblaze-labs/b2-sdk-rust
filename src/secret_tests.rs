@@ -28,3 +28,11 @@ fn expose_returns_inner() {
     let s = Secret::new(42);
     assert_eq!(*s.expose(), 42);
 }
+
+#[test]
+fn scheme_relative_endpoint_redacts_userinfo_and_keeps_the_host() {
+    assert_eq!(
+        super::redact_url("//fixture-user:fixture-password@example.test/b2api"),
+        "//[REDACTED]@example.test/b2api"
+    );
+}

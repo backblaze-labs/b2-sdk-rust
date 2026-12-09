@@ -114,6 +114,10 @@ fn compose_total_bound_checked_overflow() {
         super::checked_total(9_999_999_999_999, 1).unwrap(),
         10_000_000_000_000
     );
+    assert_eq!(
+        super::checked_total(10_000_000_000_000, 0).unwrap(),
+        10_000_000_000_000
+    );
     assert!(super::checked_total(10_000_000_000_000, 1).is_err());
     assert!(super::checked_total(u64::MAX, u64::MAX).is_err());
 }

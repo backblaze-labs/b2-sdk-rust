@@ -49,6 +49,47 @@ async fn reporter_delivers_monotonic_terminal_update() {
 }
 
 #[tokio::test]
+async fn callback_consuming_wakeup_does_not_hide_new_progress() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let (first, first_call) = tokio::sync::oneshot::channel();
+    let (second, second_call) = tokio::sync::oneshot::channel();
+    let first = Mutex::new(Some(first));
+    let second = Mutex::new(Some(second));
+    let may_park = Arc::new(AtomicBool::new(false));
+    let park = may_park.clone();
+    let callback = Callback::new(move |done, total| {
+        if done == 1
+            && let Some(first) = first.lock().unwrap().take()
+        {
+            let _ = first.send(total);
+            while !park.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            // Consume the notification sent while this callback was running.
+            std::thread::park_timeout(Duration::from_secs(1));
+        } else if done == 2
+            && let Some(second) = second.lock().unwrap().take()
+        {
+            let _ = second.send(total);
+        }
+    });
+    let mut guard = ProgressGuard::new(callback, 2).unwrap();
+    let reporter = guard.reporter();
+    reporter.add(1);
+    let first = tokio::time::timeout(Duration::from_secs(3), first_call).await;
+    reporter.add(1);
+    may_park.store(true, Ordering::Release);
+    assert_eq!(first.unwrap().unwrap(), 2);
+
+    // The caller does not stop the reporter until the second update arrives.
+    let second = tokio::time::timeout(Duration::from_secs(3), second_call).await;
+    guard.finish().await;
+    assert_eq!(second.unwrap().unwrap(), 2);
+}
+
+#[tokio::test]
 async fn terminal_count_includes_updates_before_stop() {
     use std::sync::atomic::{AtomicU64, Ordering};
     let last = Arc::new(AtomicU64::new(0));

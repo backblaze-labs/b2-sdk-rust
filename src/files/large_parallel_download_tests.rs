@@ -20,7 +20,8 @@ struct Mock {
     info_sha1: Mutex<Option<&'static str>>,
     head_no_checksum: Mutex<bool>,
     short_once: Mutex<bool>,
-    fail_first: Mutex<bool>,
+    failing_requests: Mutex<usize>,
+    short_initial_range: Mutex<bool>,
     empty_200: Mutex<bool>,
     contradictory_416: Mutex<bool>,
     middle_416: Mutex<bool>,
@@ -50,6 +51,7 @@ impl HttpTransport for Mock {
                 && md5.is_some_and(|v| v.is_sensitive()),
         );
         let path = request.uri().path_and_query().unwrap().as_str().to_owned();
+        let by_name = path.starts_with("/file/");
         let range = request
             .headers()
             .get("range")
@@ -58,7 +60,7 @@ impl HttpTransport for Mock {
             .lock()
             .unwrap()
             .push((method.clone(), path, range.clone()));
-        if *self.fail_first.lock().unwrap() && self.calls.lock().unwrap().len() == 1 {
+        if self.calls.lock().unwrap().len() <= *self.failing_requests.lock().unwrap() {
             let body: ResponseBody = Box::pin(futures_util::stream::iter(vec![Ok(
                 Bytes::from_static(br#"{"code":"service_unavailable","message":"try again"}"#),
             )]));
@@ -139,6 +141,8 @@ impl HttpTransport for Mock {
             if *short && start == 2 {
                 *short = false;
                 Bytes::copy_from_slice(&data[start..start + 1])
+            } else if by_name && start == 0 && *self.short_initial_range.lock().unwrap() {
+                Bytes::from_static(b"a")
             } else {
                 Bytes::copy_from_slice(&data[start..=end])
             }
@@ -661,7 +665,13 @@ async fn nonempty_object_with_416_is_an_error() {
             ParallelDownloadOptions::default(),
         )
         .await;
-    assert!(result.is_err(), "416 for a nonempty object must fail");
+    let error = result.err().expect("416 for a nonempty object must fail");
+    assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
+    assert!(
+        error.to_string().contains("416 for nonempty object"),
+        "{error}"
+    );
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -788,7 +798,7 @@ async fn default_chunk_size_is_ten_million() {
 #[tokio::test(start_paused = true)]
 async fn pre_pin_failure_retries_by_name_then_pins_by_id() {
     let (client, mock) = setup().await;
-    *mock.fail_first.lock().unwrap() = true;
+    *mock.failing_requests.lock().unwrap() = 1;
     let target = ParallelDownloadTarget::Name {
         bucket: BucketName::new("bucket").unwrap(),
         name: "name".into(),
@@ -1081,6 +1091,25 @@ async fn parallel_head_rejects_unusable_size_and_metadata_without_fetching_chunk
         assert_eq!(error.kind(), kind);
         assert!(error.to_string().contains(message), "{error}");
     }
+
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(InvalidHead {
+            headers: vec![("content-length", "9223372036854775807")],
+        })),
+    )
+    .await
+    .unwrap();
+    let reader = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Id(FileId::new("id").unwrap()),
+            ParallelDownloadOptions::default(),
+        )
+        .await
+        .expect("the largest representable object can be opened");
+    assert_eq!(reader.metadata().content_length, i64::MAX as u64);
 }
 
 #[tokio::test]
@@ -1122,6 +1151,7 @@ fn parallel_metadata_rejects_checksums_that_are_short_or_not_hexadecimal() {
 async fn short_parallel_chunk_on_the_last_attempt_returns_its_io_error() {
     let (client, mock) = setup().await;
     *mock.short_once.lock().unwrap() = true;
+    let start = tokio::time::Instant::now();
     let error =
         super::fetch_pinned_chunk(client, FileId::new("pinned-id").unwrap(), 2, 3, 5, None, 19)
             .await
@@ -1134,6 +1164,7 @@ async fn short_parallel_chunk_on_the_last_attempt_returns_its_io_error() {
         "{error}"
     );
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
 }
 
 #[tokio::test]
@@ -1158,4 +1189,46 @@ async fn single_chunk_parallel_download_reports_checksum_mismatch_on_the_stream(
     );
     assert!(reader.next().await.is_none());
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pinned_chunk_with_one_attempt_left_returns_the_service_failure() {
+    let (client, mock) = setup().await;
+    *mock.failing_requests.lock().unwrap() = 1;
+    let error =
+        super::fetch_pinned_chunk(client, FileId::new("pinned-id").unwrap(), 2, 3, 5, None, 19)
+            .await
+            .unwrap_err();
+    assert_eq!(error.status(), Some(503));
+    assert_eq!(error.b2_code(), Some("service_unavailable"));
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn initial_chunk_cannot_retry_after_using_the_full_request_budget() {
+    let (client, mock) = setup().await;
+    *mock.failing_requests.lock().unwrap() = 19;
+    *mock.short_initial_range.lock().unwrap() = true;
+    let error = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Name {
+                bucket: BucketName::new("bucket").unwrap(),
+                name: "name".into(),
+            },
+            ParallelDownloadOptions::default().chunk_size(2),
+        )
+        .await
+        .err()
+        .expect("an incomplete response must fail after the last request");
+    assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
+    assert!(
+        error
+            .to_string()
+            .contains("download ended before Content-Length"),
+        "{error}"
+    );
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls.len(), 20);
+    assert!(calls.iter().all(|call| call.1 == "/file/bucket/name"));
 }

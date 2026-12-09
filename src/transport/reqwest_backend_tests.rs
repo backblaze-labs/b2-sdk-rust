@@ -76,3 +76,33 @@ async fn buffered_file_enforces_advertised_length_with_margin() {
     );
     assert_eq!(buffered_file_limit(&headers), 64 * 1024 * 1024);
 }
+
+#[tokio::test]
+async fn forward_proxy_write_shutdown_reaches_the_peer() {
+    use hyper::rt::Write;
+    use hyper_rustls::MaybeHttpsStream;
+    use hyper_util::rt::TokioIo;
+    use std::future::poll_fn;
+    use std::pin::Pin;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let mut connection =
+        super::ForwardProxyConnection(MaybeHttpsStream::Http(TokioIo::new(socket)));
+    poll_fn(|cx| Pin::new(&mut connection).poll_shutdown(cx))
+        .await
+        .unwrap();
+    let mut bytes = [0; 1];
+    let read = tokio::time::timeout(Duration::from_secs(1), peer.read(&mut bytes))
+        .await
+        .expect("the peer must see EOF before the proxy connection is dropped")
+        .unwrap();
+    assert_eq!(read, 0);
+    drop(connection);
+}

@@ -1035,6 +1035,61 @@ async fn unknown_length_stream_dispatches_single_and_multipart_at_threshold() {
     }
 }
 
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn unknown_length_single_upload_validates_digest_before_sending() {
+    use sha1::{Digest, Sha1};
+
+    for size in [3, 5_000_000] {
+        let sim = b2_sdk::transport::Simulator::new();
+        let bucket = sim.seed("unknown-single-checksum");
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new()
+                .transport(Arc::new(SmallPartSimulator(sim.clone())))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let bytes = Bytes::from(vec![42; size]);
+        let stream = || b2_sdk::UploadStream::new(futures_util::stream::iter([Ok(bytes.clone())]));
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "invalid-checksum",
+                stream(),
+                UploadOptions::default().whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+        assert_eq!(sim.calls().get("b2_get_upload_url"), None);
+        assert_eq!(sim.calls().get("b2_start_large_file"), None);
+
+        let digest = b2_sdk::types::Sha1Digest(Sha1::digest(&bytes).into());
+        let result = client
+            .files()
+            .upload(
+                &bucket,
+                "matching-checksum",
+                stream(),
+                UploadOptions::default().whole_file_sha1(digest),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.content_length, size as u64);
+        assert_eq!(
+            result.whole_file_verification(),
+            b2_sdk::UploadVerification::Verified
+        );
+        assert_eq!(sim.calls().get("b2_upload_file"), Some(&1));
+        assert_eq!(sim.calls().get("b2_start_large_file"), None);
+    }
+}
+
 proptest::proptest! {
     #[test]
     fn upload_name_codec_round_trips_utf8(name in "(?s).{1,200}") {
