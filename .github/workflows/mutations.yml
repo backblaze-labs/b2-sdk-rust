@@ -91,7 +91,8 @@ jobs:
             curl --fail --silent --show-error --location --retry 3 --output "$file" "$url"
             echo "$digest  $file" | sha256sum --check --status
             if [[ "$RUNNER_OS" == Windows ]]; then
-              unzip -q "$file" "$binary.exe" -d mutation-tools
+              # windows-latest ships 7z, not unzip; extract the pinned binary (flat zip) into mutation-tools.
+              7z e -y "$file" "$binary.exe" -omutation-tools >/dev/null
             else
               tar -xzf "$file" -C mutation-tools "$binary"
             fi
