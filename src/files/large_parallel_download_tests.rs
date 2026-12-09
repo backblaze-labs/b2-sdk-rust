@@ -222,6 +222,71 @@ async fn parallel_id_target_pins_with_head() {
     assert_eq!(calls.len(), 4);
 }
 
+#[tokio::test]
+async fn by_id_head_rejects_mismatched_file_id() {
+    let (client, mock) = setup().await;
+    *mock.empty.lock().unwrap() = true;
+    let error = client
+        .files()
+        .head_by_id(&FileId::new("requested-id").unwrap(), None)
+        .await
+        .expect_err("HEAD accepted zero-length metadata for a different version");
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+    assert!(!error.is_retryable());
+    assert!(
+        error
+            .to_string()
+            .contains("response file ID does not match request")
+    );
+    assert!(!format!("{error} {error:?}").contains("pinned-id"));
+    assert_eq!(
+        mock.calls.lock().unwrap().as_slice(),
+        &[(
+            Method::HEAD,
+            "/b2api/v4/b2_download_file_by_id?fileId=requested-id".into(),
+            None,
+        )]
+    );
+}
+
+#[tokio::test]
+async fn parallel_by_id_head_rejects_mismatched_file_id() {
+    let (client, mock) = setup().await;
+    *mock.empty.lock().unwrap() = true;
+    *mock.checksum.lock().unwrap() = Some("da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    let result = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Id(FileId::new("requested-id").unwrap()),
+            ParallelDownloadOptions::default(),
+        )
+        .await;
+    let Err(error) = result else {
+        let reader = result.ok().unwrap();
+        panic!(
+            "parallel download accepted a different version: length={}, verification={:?}",
+            reader.metadata().content_length,
+            reader.verification(),
+        );
+    };
+    assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+    assert!(!error.is_retryable());
+    assert!(
+        error
+            .to_string()
+            .contains("response file ID does not match request")
+    );
+    assert!(!format!("{error} {error:?}").contains("pinned-id"));
+    assert_eq!(
+        mock.calls.lock().unwrap().as_slice(),
+        &[(
+            Method::HEAD,
+            "/b2api/v4/b2_download_file_by_id?fileId=requested-id".into(),
+            None,
+        )]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn chunk_zero_retry_uses_pinned_id() {
     #[derive(Debug, Default)]
