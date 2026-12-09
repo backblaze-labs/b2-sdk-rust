@@ -61,8 +61,8 @@ impl DownloadOptions {
     /// Select an offset and length; zero returns no bytes and a negative length means the remainder.
     /// Download operations reject a negative offset with `InvalidConfig`,
     /// including when the length is zero; this builder does not validate it.
-    /// A 416 response to the first request yields an empty stream with verification unavailable
-    /// only if the request sent a `Range` header. For a whole-object request, 416 is an error.
+    /// A ranged 416 response yields an empty stream with verification unavailable unless its
+    /// reported object length proves the offset exists. For a whole-object request, 416 is an error.
     pub fn range(mut self, offset: i64, length: i64) -> Self {
         self.offset = offset;
         self.length = length;
@@ -519,8 +519,8 @@ impl FilesClient {
     /// Names are sent with their path segments intact, including `.` and `..`. Some external
     /// [URL parsers normalize dot segments](https://url.spec.whatwg.org/#path-state); use a
     /// raw-path-preserving client when sending native URLs separately.
-    /// A 416 response to the first request yields an empty stream with verification unavailable
-    /// only if the request sent a `Range` header. For a whole-object request, 416 is an error.
+    /// A ranged 416 response yields an empty stream with verification unavailable unless its
+    /// reported object length proves the offset exists. For a whole-object request, 416 is an error.
     pub async fn download_content(
         &self,
         bucket: &BucketName,
@@ -730,8 +730,13 @@ impl FilesClient {
                 .headers()
                 .get(http::header::CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.strip_prefix("bytes */"))
-                .and_then(|value| value.parse::<u64>().ok());
+                .and_then(|value| value.split_once(" */"))
+                .filter(|(unit, _)| unit.eq_ignore_ascii_case("bytes"))
+                .and_then(|(_, total)| decimal(total));
+            let offset = options.offset as u64;
+            if object_total.is_some_and(|total| offset < total) {
+                return Err(range_error(offset, "416 for a satisfiable range"));
+            }
             let file_id = response
                 .headers()
                 .get("x-bz-file-id")
@@ -841,6 +846,16 @@ impl FilesClient {
             Some(length)
         };
         let full_object = options.offset == 0 && total == Some(length);
+        if let Some(expected) = pinned_id.as_ref()
+            && headers
+                .get_all("x-bz-file-id")
+                .iter()
+                .any(|actual| actual.as_bytes() != expected.as_str().as_bytes())
+        {
+            return Err(Error::serialization(
+                "response file ID does not match request",
+            ));
+        }
         let file_id = headers
             .get("x-bz-file-id")
             .and_then(|v| v.to_str().ok())

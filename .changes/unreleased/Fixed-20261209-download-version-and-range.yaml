@@ -1,0 +1,2 @@
+kind: Fixed
+body: Reject by-ID downloads that return a different file ID and ranged downloads that return HTTP 416 for an offset within the reported object length.
