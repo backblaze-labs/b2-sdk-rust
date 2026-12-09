@@ -3514,7 +3514,7 @@ async fn resume_rechecks_the_reopened_source_before_reusing_a_part() {
 #[derive(Clone, Copy, Debug)]
 enum MultipartReply {
     MalformedFinish,
-    WrongFinishIdentity(&'static str, &'static str),
+    InvalidFinishMetadata(&'static str, &'static str),
     ServiceDigest(&'static str),
     ReconciledServiceDigest,
     WrongLength,
@@ -3548,7 +3548,7 @@ impl b2_sdk::transport::HttpTransport for MultipartReplies {
                 MultipartReply::MalformedFinish if is_finish => {
                     ("uploadTimestamp", "not a timestamp".into())
                 }
-                MultipartReply::WrongFinishIdentity(field, value) if is_finish => {
+                MultipartReply::InvalidFinishMetadata(field, value) if is_finish => {
                     (field, value.into())
                 }
                 MultipartReply::ServiceDigest(digest) if is_finish => {
@@ -3636,12 +3636,16 @@ async fn multipart_malformed_finish_reconciles_committed_file_without_cancelling
 }
 
 #[tokio::test]
-async fn multipart_finish_reconciles_wrong_version_identity() {
-    for (field, value) in [("fileId", "other-file"), ("action", "hide")] {
+async fn multipart_finish_reconciles_invalid_version_metadata() {
+    for (field, value) in [
+        ("fileId", "other-file"),
+        ("action", "hide"),
+        ("contentSha1", "hex_digits_at_end"),
+    ] {
         let sim = Simulator::new();
         let bucket = sim.seed("finish-wrong-identity");
         let client =
-            client_with_multipart_reply(&sim, MultipartReply::WrongFinishIdentity(field, value))
+            client_with_multipart_reply(&sim, MultipartReply::InvalidFinishMetadata(field, value))
                 .await;
         let result = client
             .files()
@@ -3655,6 +3659,7 @@ async fn multipart_finish_reconciles_wrong_version_identity() {
             .unwrap();
         assert_ne!(result.file_id.as_str(), "other-file");
         assert_eq!(result.action, b2_sdk::types::FileAction::Upload);
+        assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
         assert_eq!(
             result.whole_file_verification(),
             b2_sdk::UploadVerification::Unavailable

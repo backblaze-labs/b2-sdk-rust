@@ -1066,7 +1066,9 @@ impl FilesClient {
         // rejected or the reconciliation lookup reports the file missing.
         let armed_cleanup = cleanup_id.take();
         let is_finished = |file: &FileVersion| {
-            file.file_id == *id && matches!(file.action, crate::types::FileAction::Upload)
+            file.file_id == *id
+                && matches!(file.action, crate::types::FileAction::Upload)
+                && !matches!(file.content_sha1, crate::types::ContentSha1::HexDigitsAtEnd)
         };
         let get_info = || async {
             let payload = serde_json::json!({"fileId":id}).to_string();
