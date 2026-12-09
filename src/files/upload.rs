@@ -533,8 +533,10 @@ impl UploadOptions {
     /// failure because it cannot be resumed; if cancellation fails, the error identifies the
     /// unfinished file. On future drop,
     /// cancellation is best effort and depends on the runtime remaining alive.
-    /// If the unfinished file has no whole-file checksum metadata, the result reports verification
-    /// unavailable, even though each reused and uploaded part is checked.
+    /// For a resumed upload, a matching whole-file SHA-1 digest from B2 reports
+    /// `UploadVerification::Verified` regardless of start metadata. Metadata alone leaves
+    /// whole-file verification `UploadVerification::Unavailable`, even though each reused
+    /// and uploaded part is checked.
     pub fn resume(mut self, enabled: bool) -> Self {
         self.resume = enabled;
         self

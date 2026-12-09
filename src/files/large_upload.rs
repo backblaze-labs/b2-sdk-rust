@@ -491,9 +491,6 @@ impl FilesClient {
                 .file_info
                 .push(("large_file_sha1".into(), digest.to_string()));
         }
-        let started_with_digest = existing
-            .as_ref()
-            .is_none_or(|(_, _, stored, _)| stored.is_some());
         let mut start_completion = None;
         let (id, secure_headers) = if let Some((id, _, _, _)) = &existing {
             (
@@ -652,7 +649,7 @@ impl FilesClient {
                 matches!(version.content_sha1, crate::types::ContentSha1::Digest(_));
             UploadResult::new(
                 version,
-                if evidence_verified && (started_with_digest || service_digest) {
+                if evidence_verified && (existing.is_none() || service_digest) {
                     UploadVerification::Verified
                 } else {
                     UploadVerification::Unavailable
@@ -1133,14 +1130,15 @@ impl FilesClient {
                         "finished file length does not match",
                     ));
                 }
-                let verified = verified
-                    && identity
-                        .digest
-                        .is_some_and(|expected| match file.content_sha1 {
-                            crate::types::ContentSha1::Digest(actual) => actual == expected,
-                            _ => true,
-                        });
-                Ok((file, verified))
+                if let (Some(expected), crate::types::ContentSha1::Digest(actual)) =
+                    (identity.digest, file.content_sha1)
+                    && actual != expected
+                {
+                    return Err(Error::checksum_mismatch(
+                        "finished file checksum does not match",
+                    ));
+                }
+                Ok((file, verified && identity.digest.is_some()))
             }
             Ok(None) => {
                 // B2 acknowledged finish. Only read the file back; even a failed lookup
@@ -1345,9 +1343,8 @@ impl FilesClient {
                 current = next;
                 current_ends_stream = eof;
             }
-            if expected_digest
-                .is_some_and(|expected| Sha1Digest(whole_hash.finalize().into()) != expected)
-            {
+            let digest = Sha1Digest(whole_hash.finalize().into());
+            if expected_digest.is_some_and(|expected| digest != expected) {
                 return Err(Error::checksum_mismatch(
                     "upload source checksum did not match",
                 ));
@@ -1360,7 +1357,7 @@ impl FilesClient {
                 hashes,
                 FinishIdentity {
                     length: total,
-                    digest: expected_digest,
+                    digest: Some(digest),
                     started_here: true,
                 },
                 &mut guard.id,
@@ -1377,9 +1374,11 @@ impl FilesClient {
         }
         guard.id = None;
         result.map(|(version, evidence_verified)| {
+            let service_digest =
+                matches!(version.content_sha1, crate::types::ContentSha1::Digest(_));
             UploadResult::new(
                 version,
-                if evidence_verified {
+                if evidence_verified && (expected_digest.is_some() || service_digest) {
                     UploadVerification::Verified
                 } else {
                     UploadVerification::Unavailable

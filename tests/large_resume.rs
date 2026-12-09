@@ -383,13 +383,26 @@ async fn assert_resume_existing(
     use b2_sdk::transport::HttpTransport;
     let sim = Simulator::new();
     let bucket = sim.seed("resume-real-parts");
+    let mut file_info = serde_json::json!({});
+    if sse_key.is_some() {
+        file_info["sse_c_key_id"] = serde_json::json!("key-label");
+    }
+    if include_sha {
+        file_info["large_file_sha1"] =
+            serde_json::json!("0b1c80fbc690be23701f18f88d440ceb491130a1");
+    }
     let request = http::Request::builder()
         .method("POST")
         .uri("/b2api/v4/b2_start_large_file")
         .header("authorization", "simulator-token")
         .body(Bytes::from(
-            serde_json::json!({"bucketId":bucket,"fileName":"target","contentType":"b2/x-auto"})
-                .to_string(),
+            serde_json::json!({
+                "bucketId": bucket,
+                "fileName": "target",
+                "contentType": "b2/x-auto",
+                "fileInfo": file_info,
+            })
+            .to_string(),
         ))
         .unwrap();
     let response = sim.execute(request).await.unwrap();
@@ -415,17 +428,7 @@ async fn assert_resume_existing(
         file_id: file_id.clone(),
         encryption_mode: encryption_mode.to_owned(),
         content_type: content_type.to_owned(),
-        file_info: {
-            let mut info = serde_json::json!({});
-            if sse_key.is_some() {
-                info["sse_c_key_id"] = serde_json::json!("key-label");
-            }
-            if include_sha {
-                info["large_file_sha1"] =
-                    serde_json::json!("0b1c80fbc690be23701f18f88d440ceb491130a1");
-            }
-            info
-        },
+        file_info,
         legal_hold: serde_json::json!({"isClientAuthorizedToRead":true,"value":"on"}),
         secure_parts: std::sync::atomic::AtomicUsize::new(0),
         finish_bodies: std::sync::Mutex::new(Vec::new()),
@@ -463,6 +466,10 @@ async fn assert_resume_existing(
         .unwrap();
     assert_eq!(result.file_id.as_str(), file_id);
     assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
+    assert_eq!(
+        result.file_info.contains_key("large_file_sha1"),
+        include_sha
+    );
     assert_eq!(
         result.whole_file_verification(),
         b2_sdk::UploadVerification::Unavailable
