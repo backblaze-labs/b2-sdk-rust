@@ -1,0 +1,3 @@
+kind: Fixed
+body: The client now reauthorizes at most once per API operation across retries. Control-plane API errors now redact credentials sent in the request as well as credentials found in the response.
+time: 2026-12-09T11:27:47.120781-06:00
