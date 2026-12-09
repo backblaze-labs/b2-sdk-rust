@@ -172,6 +172,10 @@ impl FilesClient {
     /// A lost start or finish response can leave the remote outcome unknown. If finish may have
     /// committed, including after an HTTP 500, 502, or 504, the SDK skips cleanup and returns the
     /// error without an unfinished-file ID.
+    /// A contradictory finish digest returns a checksum mismatch after the file is committed.
+    /// A contradictory length in a usable finish response also returns a checksum mismatch.
+    /// The committed file ID is available through [`Error::orphaned_file_id`]. Use it to
+    /// delete the committed file version if needed.
     pub async fn compose(
         &self,
         bucket: &BucketId,
@@ -298,6 +302,11 @@ impl FilesClient {
             Ok((file, _)) => {
                 guard.id = None;
                 Ok(file)
+            }
+            Err(error)
+                if guard.id.is_none() && error.kind() == crate::ErrorKind::ChecksumMismatch =>
+            {
+                Err(error.with_committed_file(&id))
             }
             Err(error) if guard.id.is_none() => Err(error),
             Err(error) => {

@@ -1836,3 +1836,99 @@ async fn compose_does_not_finish_after_a_premature_or_malformed_part_response() 
         assert_eq!(sim.calls().get("b2_finish_large_file"), None);
     }
 }
+
+#[test]
+fn compose_rustdoc_describes_post_commit_checksum_mismatch() {
+    let source = include_str!("../src/files/compose.rs");
+    let (docs, _) = source.split_once("pub async fn compose(").unwrap();
+    let (_, docs) = docs.rsplit_once("/// Compose parts sequentially").unwrap();
+    let docs = docs.replace("///", " ");
+    let docs = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(docs.contains(
+        "A contradictory finish digest returns a checksum mismatch after the file is committed"
+    ));
+    assert!(
+        docs.contains("The committed file ID is available through [`Error::orphaned_file_id`]")
+    );
+}
+
+#[derive(Debug)]
+struct ContradictoryComposeFinish {
+    sim: Simulator,
+    committed: std::sync::Mutex<Option<String>>,
+}
+
+impl b2_sdk::transport::HttpTransport for ContradictoryComposeFinish {
+    fn execute(
+        &self,
+        request: http::Request<bytes::Bytes>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<bytes::Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        let finish = request.uri().path().ends_with("b2_finish_large_file");
+        Box::pin(async move {
+            let response = b2_sdk::transport::HttpTransport::execute(&self.sim, request).await?;
+            if !finish || !response.status().is_success() {
+                return Ok(response);
+            }
+            let (parts, bytes) = response.into_parts();
+            let mut file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            *self.committed.lock().unwrap() = Some(file["fileId"].as_str().unwrap().to_owned());
+            file["contentSha1"] = "0000000000000000000000000000000000000000".into();
+            Ok(http::Response::from_parts(
+                parts,
+                bytes::Bytes::from(file.to_string()),
+            ))
+        })
+    }
+
+    fn execute_upload(
+        &self,
+        request: http::Request<b2_sdk::transport::RequestBody>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<bytes::Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        b2_sdk::transport::HttpTransport::execute_upload(&self.sim, request)
+    }
+}
+
+#[tokio::test]
+async fn compose_checksum_mismatch_exposes_committed_file_id() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("compose-conflicting-finish");
+    let transport = Arc::new(ContradictoryComposeFinish {
+        sim: sim.clone(),
+        committed: std::sync::Mutex::new(None),
+    });
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(transport.clone())
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let parts = vec![
+        ComposePart::upload(
+            Box::new(std::io::Cursor::new(vec![1; 5_000_000])),
+            5_000_000,
+        ),
+        ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
+    ];
+    let error = client
+        .files()
+        .compose(&bucket, "out", parts, compose_with_digest())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ChecksumMismatch);
+    let committed = transport.committed.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        error.orphaned_file_id().map(|id| id.as_str()),
+        Some(committed.as_str())
+    );
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
