@@ -1794,18 +1794,21 @@ async fn compose_rejects_bad_part_endpoint_replies_and_cancels_the_start() {
         ),
         (
             200,
-            r#"{"uploadUrl":"http://b2sim.invalid/part","authorizationToken":"invalid\ntoken"}"#,
+            r#"{"uploadUrl":"http://b2sim.invalid/part","authorizationToken":"invalid\ntoken","fileId":"FIRST_STARTED_FILE"}"#,
             ErrorKind::InvalidConfig,
             "invalid part token",
         ),
     ] {
-        let sim = Simulator::new().with_failures(vec![ScriptedFailure {
+        let sim = Simulator::new();
+        let bucket = sim.seed("compose-bad-endpoint");
+        // Bucket creation uses sequence 1, so the compose start uses 2.
+        let started_id = format!("4_z{bucket}_f0000000000000002");
+        let sim = sim.with_failures(vec![ScriptedFailure {
             endpoint: "b2_get_upload_part_url".into(),
             nth: 1,
             status,
-            body: response.into(),
+            body: response.replace("FIRST_STARTED_FILE", &started_id),
         }]);
-        let bucket = sim.seed("compose-bad-endpoint");
         let client = Client::new(
             "id",
             "secret",
