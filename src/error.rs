@@ -241,6 +241,16 @@ impl Error {
         self
     }
 
+    #[cfg(feature = "unstable-data-plane")]
+    pub(crate) fn with_committed_file(mut self, id: &crate::types::FileId) -> Self {
+        self.0.orphaned_file_id = Some(id.clone());
+        let diagnostic_id = sanitize_diagnostic(id.as_str().to_owned());
+        self.0
+            .message
+            .push_str(&format!("; committed file ID: {diagnostic_id}"));
+        self
+    }
+
     /// Builds an API error from the HTTP status, sanitized B2 JSON diagnostics, and retry metadata.
     /// The raw response body is never stored.
     pub(crate) fn from_api_response(response: &Response<Bytes>) -> Self {
@@ -584,7 +594,8 @@ impl Error {
         self.0.request_id.as_deref()
     }
 
-    /// The ID of an upload that may still be unfinished, when known.
+    /// The ID of an upload that may still be unfinished, or a committed compose file
+    /// with a contradictory finish checksum, when known.
     ///
     /// Use it to check the upload and cancel it if needed.
     #[cfg(feature = "unstable-data-plane")]
