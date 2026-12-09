@@ -597,7 +597,8 @@ impl Error {
     /// The ID of an upload that may still be unfinished, or a committed compose file
     /// with a contradictory finish checksum, when known.
     ///
-    /// Use it to check the upload and cancel it if needed.
+    /// Check the file's status, then cancel an unfinished upload or delete a committed
+    /// file version as needed.
     #[cfg(feature = "unstable-data-plane")]
     pub fn orphaned_file_id(&self) -> Option<&crate::types::FileId> {
         self.0.orphaned_file_id.as_ref()
