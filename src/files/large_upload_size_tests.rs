@@ -1,4 +1,4 @@
-use super::{checked_part_size, validate_large_layout};
+use super::{LARGE_FILE_LIMIT_BYTES, checked_part_size, validate_large_layout};
 #[cfg(feature = "simulator")]
 #[tokio::test]
 async fn cancelled_before_multipart_start_sends_no_write() {
@@ -145,6 +145,7 @@ async fn unknown_stream_limit_cancels_without_uploading_extra_part() {
                 .part_size(5_000_000)
                 .concurrency(1),
             2,
+            LARGE_FILE_LIMIT_BYTES,
         )
         .await
         .unwrap_err();
@@ -153,6 +154,75 @@ async fn unknown_stream_limit_cancels_without_uploading_extra_part() {
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
 }
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn unknown_multipart_enforces_inclusive_byte_limit() {
+    use bytes::Bytes;
+    use std::sync::Arc;
+
+    let sim = crate::transport::Simulator::new();
+    let bucket = sim.seed("stream-byte-limit");
+    let client = crate::Client::new(
+        "id",
+        "simulator-key",
+        crate::ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let max_bytes = 5_000_001;
+    let upload = |length| {
+        let client = client.files();
+        let bucket = &bucket;
+        async move {
+            let source = crate::UploadStream::new(futures_util::stream::once(async move {
+                Ok(Bytes::from(vec![1; length]))
+            }));
+            client
+                .upload_unknown_with_limit(
+                    bucket,
+                    "limited",
+                    &source,
+                    crate::UploadOptions::default().part_size(5_000_000),
+                    10_000,
+                    max_bytes,
+                )
+                .await
+        }
+    };
+    let result = upload(max_bytes as usize).await.unwrap();
+    assert_eq!(result.version().content_length, max_bytes);
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+
+    let error = upload(max_bytes as usize + 1).await.unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+    assert!(error.to_string().contains("unknown stream exceeds 10 TB"));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+}
+
+#[tokio::test]
+async fn multipart_hash_enforces_inclusive_byte_limit() {
+    let exact = bytes::Bytes::from_static(b"abc");
+    let digest = super::hash_source(&exact, None, 3).await.unwrap();
+    assert_eq!(
+        digest.to_string(),
+        "a9993e364706816aba3e25717850c26c9cd0d89d"
+    );
+
+    let over_limit = bytes::Bytes::from_static(b"abcd");
+    let error = super::hash_source(&over_limit, None, 3).await.unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+    assert!(
+        error
+            .to_string()
+            .contains("upload exceeds the 10 TB size limit")
+    );
+}
+
 #[tokio::test]
 async fn cancelled_part_task_is_reported_as_a_multipart_io_failure() {
     let task = tokio::spawn(std::future::pending::<Result<(), crate::Error>>());
@@ -170,12 +240,14 @@ async fn multipart_hash_rejects_source_length_mismatches() {
         (2, "upload body exceeds declared length"),
         (4, "upload body shorter than declared length"),
     ] {
-        let error = super::hash_source(&source, Some(length)).await.unwrap_err();
+        let error = super::hash_source(&source, Some(length), LARGE_FILE_LIMIT_BYTES)
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::StreamIo);
         assert!(error.to_string().contains(message));
     }
     assert_eq!(
-        super::hash_source(&source, Some(3))
+        super::hash_source(&source, Some(3), LARGE_FILE_LIMIT_BYTES)
             .await
             .unwrap()
             .to_string(),
@@ -202,7 +274,9 @@ async fn multipart_hash_preserves_the_io_cause_for_open_and_read_failures() {
         }
     }
 
-    let open = super::hash_source(&FailedOpen, Some(1)).await.unwrap_err();
+    let open = super::hash_source(&FailedOpen, Some(1), LARGE_FILE_LIMIT_BYTES)
+        .await
+        .unwrap_err();
     assert_eq!(open.kind(), crate::ErrorKind::StreamIo);
     assert!(open.to_string().contains("opening upload body"));
     let read_failure = crate::UploadStream::new(futures_util::stream::iter([Err(Error::new(
@@ -210,7 +284,9 @@ async fn multipart_hash_preserves_the_io_cause_for_open_and_read_failures() {
         "source closed",
     ))]));
     assert!(!read_failure.replayable());
-    let read = super::hash_source(&read_failure, None).await.unwrap_err();
+    let read = super::hash_source(&read_failure, None, LARGE_FILE_LIMIT_BYTES)
+        .await
+        .unwrap_err();
     assert_eq!(read.kind(), crate::ErrorKind::StreamIo);
     assert!(read.to_string().contains("reading upload body"));
     for (diagnostic, kind) in [(open, ErrorKind::NotFound), (read, ErrorKind::BrokenPipe)] {

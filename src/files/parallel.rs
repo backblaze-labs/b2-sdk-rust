@@ -404,10 +404,9 @@ impl FilesClient {
         match self.parallel_download_inner(target, options).await {
             Ok(mut stream) => {
                 if let Some(guard) = &guard {
-                    // The inner download validates that the length fits in i64.
                     guard
                         .reporter()
-                        .set_total(stream.metadata.content_length as i64);
+                        .set_total(i64::try_from(stream.metadata.content_length).unwrap_or(-1));
                 }
                 stream.progress = guard;
                 Ok(stream)

@@ -42,8 +42,18 @@ exclude_re = [
     '^src/files/download\.rs:723:39: replace < with <= in FilesClient::download_from_path_inner$',
     '^src/files/download\.rs:814:33: replace > with >= in FilesClient::download_from_path_inner$',
     '^src/files/download\.rs:894:37: replace > with >= in FilesClient::download_from_path_inner$',
+    # At equal positions Reporter::add receives zero and returns before touching its state.
+    '^src/progress\.rs:101:21: replace > with >= in Meter::observe$',
+    # Either empty endpoint still fails u64 parsing and produces the same invalid-range error.
+    '^src/files/copy\.rs:40:13: replace \|\| with && in <impl FromStr for CopyRange>::from_str$',
+    # The inner download rejects any length above i64::MAX before creating a stream.
+    '^src/files/parallel\.rs:409:92: delete - in FilesClient::parallel_download$',
+    # A zero suffix gives start=total, past the clamped end=total-1. Zero total still exits earlier.
+    '^src/transport/simulator\.rs:2080:53: replace > with >= in parse_range$',
+    # The end is at most total-1 and start <= end, so start < total already holds.
+    '^src/transport/simulator\.rs:2091:28: replace < with <= in parse_range$',
     # A zero-length first response is already empty and collect_chunk cannot return an error.
-    '^src/files/parallel\.rs:482:34: replace > with >= in FilesClient::parallel_download_inner$',
+    '^src/files/parallel\.rs:481:34: replace > with >= in FilesClient::parallel_download_inner$',
     # hyper-rustls 0.27.10 delegates to hyper-util 0.1.21's GaiResolver, which is always ready.
     '^src/transport/reqwest_backend\.rs:131:9: replace <impl Service<http::Uri> for ForwardProxyConnector>::poll_ready -> Poll<Result<\(\), Self::Error>> with Poll::from\(Ok\(\(\)\)\)$',
 ]

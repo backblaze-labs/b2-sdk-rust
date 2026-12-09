@@ -2077,7 +2077,7 @@ fn download_by_id(st: &mut State, req: &Request<Bytes>) -> Handled {
 fn parse_range(spec: &str, total: usize) -> Option<(usize, usize)> {
     let (a, b) = spec.strip_prefix("bytes=")?.split_once('-')?;
     let (start, end) = if a.is_empty() {
-        let n: usize = b.parse().ok()?;
+        let n: usize = b.parse().ok().filter(|n| *n > 0)?;
         (total.saturating_sub(n), total.checked_sub(1)?)
     } else {
         let start: usize = a.parse().ok()?;
@@ -2088,8 +2088,7 @@ fn parse_range(spec: &str, total: usize) -> Option<(usize, usize)> {
         };
         (start, end.min(total.checked_sub(1)?))
     };
-    // The end is below total, so zero-byte suffixes (start == total) also fail.
-    (start <= end).then_some((start, end))
+    (start <= end && start < total).then_some((start, end))
 }
 
 fn serve(file: &StoredFile, req: &Request<Bytes>) -> Handled {

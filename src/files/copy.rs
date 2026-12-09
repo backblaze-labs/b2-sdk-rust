@@ -36,7 +36,11 @@ impl FromStr for CopyRange {
             .strip_prefix("bytes=")
             .and_then(|v| v.split_once('-'))
             .ok_or_else(|| Error::invalid_config("invalid copy range"))?;
-        if !start.bytes().all(|b| b.is_ascii_digit()) || !end.bytes().all(|b| b.is_ascii_digit()) {
+        if start.is_empty()
+            || end.is_empty()
+            || !start.bytes().all(|b| b.is_ascii_digit())
+            || !end.bytes().all(|b| b.is_ascii_digit())
+        {
             return Err(Error::invalid_config("invalid copy range"));
         }
         let start = start

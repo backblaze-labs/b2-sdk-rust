@@ -12,6 +12,8 @@ use serde::Deserialize;
 use sha1::{Digest, Sha1};
 use std::time::Duration;
 
+const LARGE_FILE_LIMIT_BYTES: u64 = 10_000_000_000_000;
+
 fn checked_part_size(size: u64, address_limit: u64) -> Result<usize, Error> {
     if size > address_limit {
         return Err(Error::invalid_config(
@@ -22,15 +24,11 @@ fn checked_part_size(size: u64, address_limit: u64) -> Result<usize, Error> {
         .map_err(|_| Error::invalid_config("part size exceeds the platform address space"))
 }
 
-fn exceeds_large_file_limit(length: u64) -> bool {
-    length > 10_000_000_000_000
-}
-
 fn validate_large_layout(length: u64, part_size: u64) -> Result<u64, Error> {
     if part_size == 0 {
         return Err(Error::invalid_config("part size must not be zero"));
     }
-    if exceeds_large_file_limit(length) {
+    if length > LARGE_FILE_LIMIT_BYTES {
         return Err(Error::invalid_config(
             "large upload exceeds the 10 TB size limit",
         ));
@@ -59,7 +57,11 @@ fn validate_unknown_part_count(completed_parts: usize, max_parts: usize) -> Resu
     Ok(())
 }
 
-async fn hash_source<B: UploadBody>(body: &B, length: Option<u64>) -> Result<Sha1Digest, Error> {
+async fn hash_source<B: UploadBody>(
+    body: &B,
+    length: Option<u64>,
+    max_bytes: u64,
+) -> Result<Sha1Digest, Error> {
     let mut stream = body
         .open()
         .await
@@ -75,7 +77,7 @@ async fn hash_source<B: UploadBody>(body: &B, length: Option<u64>) -> Result<Sha
         if length.is_some_and(|length| count > length) {
             return Err(Error::stream_io("upload body exceeds declared length"));
         }
-        if exceeds_large_file_limit(count) {
+        if count > max_bytes {
             return Err(Error::invalid_config("upload exceeds the 10 TB size limit"));
         }
         hash.update(&chunk);
@@ -466,7 +468,9 @@ impl FilesClient {
             .or_else(|| existing.as_ref().map(|(_, _, _, digest)| *digest))
         {
             Some(digest) => Some(digest),
-            None if body.replayable() => Some(hash_source(body, Some(length)).await?),
+            None if body.replayable() => {
+                Some(hash_source(body, Some(length), LARGE_FILE_LIMIT_BYTES).await?)
+            }
             None => None,
         };
         if let (Some((_, _, _, verified)), Some(digest)) = (&existing, digest)
@@ -1176,7 +1180,7 @@ impl FilesClient {
         body: &B,
         options: UploadOptions,
     ) -> Result<UploadResult, Error> {
-        self.upload_unknown_with_limit(bucket, name, body, options, 10_000)
+        self.upload_unknown_with_limit(bucket, name, body, options, 10_000, LARGE_FILE_LIMIT_BYTES)
             .await
     }
 
@@ -1187,10 +1191,11 @@ impl FilesClient {
         body: &B,
         mut options: UploadOptions,
         max_parts: usize,
+        max_bytes: u64,
     ) -> Result<UploadResult, Error> {
         let expected_digest = match options.whole_file_sha1.or_else(|| body.checksum()) {
             Some(digest) => Some(digest),
-            None if body.replayable() => Some(hash_source(body, None).await?),
+            None if body.replayable() => Some(hash_source(body, None, max_bytes).await?),
             None => None,
         };
         let part_size = checked_part_size(
@@ -1298,7 +1303,7 @@ impl FilesClient {
                 total = total
                     .checked_add(current.len() as u64)
                     .ok_or_else(|| Error::invalid_config("unknown stream length overflow"))?;
-                if exceeds_large_file_limit(total) {
+                if total > max_bytes {
                     return Err(Error::invalid_config("unknown stream exceeds 10 TB"));
                 }
                 while tasks.len() >= options.concurrency {
