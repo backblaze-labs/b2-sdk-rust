@@ -230,6 +230,30 @@ async fn bucket_replication_config_r2_create_sends_config() {
     );
 }
 #[tokio::test]
+async fn replication_source_key_alone_is_not_an_empty_configuration() {
+    let (client, capture) = setup().await;
+    let config =
+        ReplicationConfiguration::new(Some(ReplicationSource::new("source-key", Vec::new())), None);
+    let attrs = BucketCreate::default()
+        .with_replication_configuration(config.clone())
+        .unwrap();
+    client
+        .buckets()
+        .create("replication-key-only", attrs)
+        .await
+        .unwrap();
+    let calls = capture.calls.lock().unwrap();
+    let (_, body) = calls
+        .iter()
+        .find(|(path, _)| path.ends_with("b2_create_bucket"))
+        .unwrap();
+    assert_eq!(
+        body["replicationConfiguration"],
+        serde_json::to_value(config).unwrap()
+    );
+}
+
+#[tokio::test]
 async fn bucket_replication_config_r3_none_omits_key() {
     let (client, capture) = setup().await;
     let id = capture.simulator.seed("replication-keep");

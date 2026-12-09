@@ -946,6 +946,33 @@ async fn sse_b2_copy_preserves_explicit_replacement_key_id_metadata() {
     assert_eq!(calls[0].1["fileInfo"]["sse_c_key_id"], "business-label");
 }
 
+#[tokio::test]
+async fn plaintext_copy_rejects_replacement_metadata_with_a_source_key_id() {
+    let (client, mock) = setup().await;
+    let error = client
+        .files()
+        .copy(
+            &source(),
+            &bucket(),
+            "plaintext",
+            CopyOptions::default()
+                .source_sse(key(), Some("source-label".into()))
+                .metadata(CopyMetadata::Replace {
+                    content_type: "text/plain".into(),
+                    info: BTreeMap::from([("sse_c_key_id".into(), "source-label".into())]),
+                }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    assert!(
+        error
+            .to_string()
+            .contains("must match the destination key ID")
+    );
+    assert!(mock.calls.lock().unwrap().is_empty());
+}
+
 #[test]
 fn copy_range_rejects_either_bound_above_the_unsigned_wire_limit() {
     for wire in [

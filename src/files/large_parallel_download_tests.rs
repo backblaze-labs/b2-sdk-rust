@@ -1232,3 +1232,14 @@ async fn initial_chunk_cannot_retry_after_using_the_full_request_budget() {
     assert_eq!(calls.len(), 20);
     assert!(calls.iter().all(|call| call.1 == "/file/bucket/name"));
 }
+
+#[test]
+fn parallel_target_debug_distinguishes_redacted_name_and_id() {
+    let named = ParallelDownloadTarget::Name {
+        bucket: BucketName::new("private-bucket").unwrap(),
+        name: "private-object".into(),
+    };
+    let pinned = ParallelDownloadTarget::Id(FileId::new("private-file-id").unwrap());
+    assert_eq!(format!("{named:?}"), "Name([REDACTED])");
+    assert_eq!(format!("{pinned:?}"), "Id([REDACTED])");
+}

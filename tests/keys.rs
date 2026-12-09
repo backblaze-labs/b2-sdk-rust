@@ -51,7 +51,7 @@ async fn create_sends_expected_body() {
     assert_eq!(created.key.application_key_id.as_str(), "key-id");
     assert_eq!(created.application_key.expose(), "secret-canary");
     assert!(!format!("{created:?}").contains("secret-canary"));
-    assert!(!format!("{created}").contains("secret-canary"));
+    assert_eq!(created.to_string(), "CreatedKey(key-id, [REDACTED])");
     assert_eq!(
         mock.calls.lock().unwrap().as_slice(),
         &[(

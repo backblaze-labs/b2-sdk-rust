@@ -822,8 +822,14 @@ fn key_id_validation_rejects_controls_and_key_material() {
     let encoded_key = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
     let id = KeyId::new(encoded_key).unwrap();
     assert!(SseCustomerKey::new([7; 32]).with_key_id(id).is_err());
-    let md5_id = KeyId::new("y4HAEFCYWuvAXWFTtA1Qpg==").unwrap();
-    assert!(SseCustomerKey::new([7; 32]).with_key_id(md5_id).is_err());
+    for encoded_digest in [
+        "y4HAEFCYWuvAXWFTtA1Qpg==",
+        "cb81c01050985aebc05d6153b40d50a6",
+    ] {
+        let id = KeyId::new(encoded_digest).unwrap();
+        let error = SseCustomerKey::new([7; 32]).with_key_id(id).unwrap_err();
+        assert!(error.to_string().contains("must not contain key material"));
+    }
 }
 
 #[test]

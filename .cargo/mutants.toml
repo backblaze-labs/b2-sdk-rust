@@ -26,7 +26,11 @@ exclude_re = [
     # Validated four-bit nibbles occupy disjoint bits, so OR and XOR produce identical bytes.
     '^src/notifications\.rs:180:40: replace \| with \^ in verify_signature$',
     # A zero-length request returns before range construction, validation, or reader setup.
-    '^src/files/download\.rs:699:39: replace < with <= in FilesClient::download_from_path_inner$',
-    '^src/files/download\.rs:791:33: replace > with >= in FilesClient::download_from_path_inner$',
-    '^src/files/download\.rs:876:37: replace > with >= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:698:39: replace < with <= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:790:33: replace > with >= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:875:37: replace > with >= in FilesClient::download_from_path_inner$',
+    # A zero-length first response is already empty and collect_chunk cannot return an error.
+    '^src/files/parallel\.rs:488:34: replace > with >= in FilesClient::parallel_download_inner$',
+    # hyper-rustls 0.27.10 delegates to hyper-util 0.1.21's GaiResolver, which is always ready.
+    '^src/transport/reqwest_backend\.rs:131:9: replace <impl Service<http::Uri> for ForwardProxyConnector>::poll_ready -> Poll<Result<\(\), Self::Error>> with Poll::from\(Ok\(\(\)\)\)$',
 ]

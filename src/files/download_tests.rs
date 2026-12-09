@@ -163,3 +163,20 @@ async fn repeated_short_resume_responses_share_the_request_budget() {
     assert!(reader.next().await.is_none());
     assert_eq!(reader.verification(), Verification::Unavailable);
 }
+
+#[test]
+fn download_metadata_debug_keeps_length_and_redacts_response_values() {
+    let metadata = super::DownloadMetadata {
+        content_length: 42,
+        file_id: Some(FileId::new("private-version").unwrap()),
+        content_type: Some("private-content-type".into()),
+        content_sha1: Some("private-checksum".into()),
+        file_info: std::collections::BTreeMap::from([("key".into(), "private-value".into())]),
+    };
+    let debug = format!("{metadata:?}");
+    assert!(
+        debug.contains("content_length: 42") && debug.contains("[REDACTED]"),
+        "{debug}"
+    );
+    assert!(!debug.contains("private-"), "{debug}");
+}

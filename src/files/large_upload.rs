@@ -22,11 +22,15 @@ fn checked_part_size(size: u64, address_limit: u64) -> Result<usize, Error> {
         .map_err(|_| Error::invalid_config("part size exceeds the platform address space"))
 }
 
+fn exceeds_large_file_limit(length: u64) -> bool {
+    length > 10_000_000_000_000
+}
+
 fn validate_large_layout(length: u64, part_size: u64) -> Result<u64, Error> {
     if part_size == 0 {
         return Err(Error::invalid_config("part size must not be zero"));
     }
-    if length > 10_000_000_000_000 {
+    if exceeds_large_file_limit(length) {
         return Err(Error::invalid_config(
             "large upload exceeds the 10 TB size limit",
         ));
@@ -71,7 +75,7 @@ async fn hash_source<B: UploadBody>(body: &B, length: Option<u64>) -> Result<Sha
         if length.is_some_and(|length| count > length) {
             return Err(Error::stream_io("upload body exceeds declared length"));
         }
-        if count > 10_000_000_000_000 {
+        if exceeds_large_file_limit(count) {
             return Err(Error::invalid_config("upload exceeds the 10 TB size limit"));
         }
         hash.update(&chunk);
@@ -1266,7 +1270,7 @@ impl FilesClient {
                 total = total
                     .checked_add(current.len() as u64)
                     .ok_or_else(|| Error::invalid_config("unknown stream length overflow"))?;
-                if total > 10_000_000_000_000 {
+                if exceeds_large_file_limit(total) {
                     return Err(Error::invalid_config("unknown stream exceeds 10 TB"));
                 }
                 while tasks.len() >= options.concurrency {

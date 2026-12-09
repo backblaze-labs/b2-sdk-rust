@@ -404,9 +404,10 @@ impl FilesClient {
         match self.parallel_download_inner(target, options).await {
             Ok(mut stream) => {
                 if let Some(guard) = &guard {
+                    // The inner download validates that the length fits in i64.
                     guard
                         .reporter()
-                        .set_total(i64::try_from(stream.metadata.content_length).unwrap_or(-1));
+                        .set_total(stream.metadata.content_length as i64);
                 }
                 stream.progress = guard;
                 Ok(stream)
@@ -435,7 +436,7 @@ impl FilesClient {
         }
         let mut ready = BTreeMap::new();
         let mut first_checksum = None;
-        let (id, metadata, first_scheduled) = match target {
+        let (id, metadata) = match target {
             ParallelDownloadTarget::Name { bucket, name } => {
                 let mut opts = DownloadOptions::default()
                     .range(0, options.chunk_size as i64)
@@ -517,10 +518,10 @@ impl FilesClient {
                 }
                 first_checksum = retry_checksum;
                 metadata.content_length = total;
-                if total > 0 {
+                if !first.is_empty() {
                     ready.insert(0, first);
                 }
-                (id, metadata, u64::from(total > 0))
+                (id, metadata)
             }
             ParallelDownloadTarget::Id(id) => {
                 let path = format!(
@@ -544,7 +545,7 @@ impl FilesClient {
                         .await);
                 }
                 let metadata = head_metadata(response.headers(), id.clone())?;
-                (Some(id), metadata, 0)
+                (Some(id), metadata)
             }
         };
         if metadata.content_length > i64::MAX as u64 {
@@ -559,7 +560,7 @@ impl FilesClient {
             size: options.chunk_size,
             concurrency: options.concurrency,
             key: options.sse_customer_key,
-            next_to_schedule: first_scheduled,
+            next_to_schedule: ready.len() as u64,
             next_to_emit: 0,
             count,
             ready,

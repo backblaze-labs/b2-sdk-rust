@@ -570,7 +570,7 @@ async fn bucket_replication_helper_r7_option_mapping_and_defaults() {
         &destination,
         "key",
         "dest",
-        options,
+        options.clone(),
     )
     .await
     .unwrap();
@@ -588,6 +588,53 @@ async fn bucket_replication_helper_r7_option_mapping_and_defaults() {
     assert!(rule.include_existing_files);
     assert!(rule.is_enabled);
     assert_eq!(rule.priority, 25);
+
+    capture.calls.lock().unwrap().clear();
+    let repeated = setup_replication(
+        &client.buckets(),
+        &source,
+        &client.buckets(),
+        &destination,
+        "key",
+        "dest",
+        options.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        repeated
+            .source
+            .as_replication_source
+            .unwrap()
+            .replication_rules[0],
+        *rule
+    );
+
+    options.priority = Some(26);
+    let error = setup_replication(
+        &client.buckets(),
+        &source,
+        &client.buckets(),
+        &destination,
+        "key",
+        "dest",
+        options,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("existing replication rule conflicts")
+    );
+    assert!(
+        !capture
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(path, _)| path.ends_with("b2_update_bucket"))
+    );
 }
 #[tokio::test]
 async fn replication_helper_priority_adds_five_and_saturates() {
