@@ -10,9 +10,9 @@ exclude_re = [
     # Percent escapes also join disjoint high and low hex nibbles.
     '^src/codec\.rs:45:58: replace \| with \^ in decode$',
     # The first two base64 input octets occupy bits 16–23 and 8–15 respectively.
-    '^src/client\.rs:1086:37: replace \| with \^ in base64_encode$',
+    '^src/client\.rs:1079:37: replace \| with \^ in base64_encode$',
     # The third octet occupies bits 0–7, disjoint from both shifted octets.
-    '^src/client\.rs:1086:58: replace \| with \^ in base64_encode$',
+    '^src/client\.rs:1079:58: replace \| with \^ in base64_encode$',
     # O_NOFOLLOW and O_NONBLOCK are disjoint open flags.
     '^src/auth/store\.rs:213:48: replace \| with \^ in FileStore::read_locked$',
     # O_NOFOLLOW and O_DIRECTORY are disjoint open flags.
@@ -26,11 +26,11 @@ exclude_re = [
     # Validated four-bit nibbles occupy disjoint bits, so OR and XOR produce identical bytes.
     '^src/notifications\.rs:180:40: replace \| with \^ in verify_signature$',
     # A zero-length request returns before range construction, validation, or reader setup.
-    '^src/files/download\.rs:698:39: replace < with <= in FilesClient::download_from_path_inner$',
-    '^src/files/download\.rs:790:33: replace > with >= in FilesClient::download_from_path_inner$',
-    '^src/files/download\.rs:875:37: replace > with >= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:723:39: replace < with <= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:814:33: replace > with >= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:894:37: replace > with >= in FilesClient::download_from_path_inner$',
     # A zero-length first response is already empty and collect_chunk cannot return an error.
-    '^src/files/parallel\.rs:488:34: replace > with >= in FilesClient::parallel_download_inner$',
+    '^src/files/parallel\.rs:482:34: replace > with >= in FilesClient::parallel_download_inner$',
     # hyper-rustls 0.27.10 delegates to hyper-util 0.1.21's GaiResolver, which is always ready.
     '^src/transport/reqwest_backend\.rs:131:9: replace <impl Service<http::Uri> for ForwardProxyConnector>::poll_ready -> Poll<Result<\(\), Self::Error>> with Poll::from\(Ok\(\(\)\)\)$',
 ]

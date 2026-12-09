@@ -667,9 +667,13 @@ async fn nonempty_object_with_416_is_an_error() {
         .await;
     let error = result.err().expect("416 for a nonempty object must fail");
     assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
-    assert!(
-        error.to_string().contains("416 for nonempty object"),
-        "{error}"
+    assert!(!error.is_retryable());
+    let source = std::error::Error::source(&error)
+        .and_then(|cause| cause.downcast_ref::<crate::files::download::InvalidRangeResponse>())
+        .expect("a satisfiable range rejected with 416 must have an InvalidRangeResponse cause");
+    assert_eq!(
+        source.to_string(),
+        "GET range at offset 0: 416 for a satisfiable range"
     );
     assert_eq!(mock.calls.lock().unwrap().len(), 1);
 }
