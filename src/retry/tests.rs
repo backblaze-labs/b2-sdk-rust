@@ -253,50 +253,55 @@ async fn r6_retry_after_on_4xx_is_not_honored() {
 // --- R7: upload-URL renewal, never re-login --------------------------------
 
 #[cfg(feature = "unstable-data-plane")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn r7_upload_503_fetches_new_url_and_never_authorizes() {
-    let policy = RetryPolicy::default();
-    let sleeper = RecordingSleeper::default();
-    let fetches = AtomicU32::new(0);
-    let authorizes = AtomicU32::new(0);
-    let upload_attempts = AtomicU32::new(0);
+    use crate::files::upload::UploadOptions;
+    use crate::transport::{ScriptedFailure, Simulator};
+    use crate::{Client, ClientOptions};
+    use std::sync::Arc;
 
-    let result = run_upload(
-        &policy,
-        &sleeper,
-        3,
-        || {
-            // Each fetch yields a *different* upload URL; it never calls b2_authorize_account.
-            let n = fetches.fetch_add(1, Ordering::SeqCst) + 1;
-            async move { Ok::<String, Error>(format!("https://pod-000/upload/{n}")) }
-        },
-        |url: String, try_number| {
-            let attempt = upload_attempts.fetch_add(1, Ordering::SeqCst) + 1;
-            assert_eq!(try_number, attempt);
-            async move {
-                if attempt == 1 {
-                    Err(api_err(503, None)) // 5xx -> renew the URL
-                } else {
-                    Ok(url) // succeeds on the fresh URL
-                }
-            }
-        },
+    let transport = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_upload_file",
+        1,
+        503,
+        "service_unavailable",
+        "try again",
+    )]);
+    let bucket = transport.seed("retry-test-bucket");
+    let client = Client::new(
+        "test-id",
+        "test-key",
+        ClientOptions::new()
+            .transport(Arc::new(transport.clone()))
+            .danger_accept_any_host(),
     )
-    .await;
+    .await
+    .unwrap();
+    let initial_authorizes = transport.calls()["b2_authorize_account"];
+    assert_eq!(initial_authorizes, 1, "authorize once at construction");
 
+    client
+        .files()
+        .upload(
+            &bucket,
+            "retry.txt",
+            Bytes::from_static(b"abc"),
+            UploadOptions::default(),
+        )
+        .await
+        .expect("upload succeeds after fetching another URL");
+
+    let calls = transport.calls();
     assert_eq!(
-        result.unwrap(),
-        "https://pod-000/upload/2",
-        "retried on a new URL"
+        calls["b2_get_upload_url"], 2,
+        "one initial fetch and one renewal"
     );
     assert_eq!(
-        fetches.load(Ordering::SeqCst),
-        2,
-        "one initial + one renewal"
+        calls["b2_upload_file"], 2,
+        "one failed attempt and one replay"
     );
-    assert_eq!(upload_attempts.load(Ordering::SeqCst), 2);
     assert_eq!(
-        authorizes.load(Ordering::SeqCst),
+        calls["b2_authorize_account"] - initial_authorizes,
         0,
         "an upload failure never calls b2_authorize_account (R7)"
     );
