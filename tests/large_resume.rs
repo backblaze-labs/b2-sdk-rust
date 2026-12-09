@@ -3755,7 +3755,45 @@ async fn multipart_resume_checks_service_digest_without_start_digest() {
 }
 
 #[tokio::test]
-async fn multipart_unknown_length_verifies_with_matching_service_digest() {
+async fn multipart_known_single_pass_rejects_service_digest_mismatch_without_cancelling() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("finish-single-pass-wrong-digest");
+    let client = client_with_multipart_reply(
+        &sim,
+        MultipartReply::ServiceDigest("0000000000000000000000000000000000000000"),
+    )
+    .await;
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            KnownSinglePass {
+                bytes: Bytes::from(vec![1; 5_000_001]),
+                opens: opens.clone(),
+            },
+            UploadOptions::default().part_size(5_000_000),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+    assert_eq!(
+        error.to_string(),
+        "checksum mismatch: finished file checksum does not match"
+    );
+    assert_eq!(error.orphaned_file_id(), None);
+    assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let calls = sim.calls();
+    assert_eq!(calls.get("b2_start_large_file"), Some(&1));
+    assert_eq!(calls.get("b2_upload_part"), Some(&2));
+    assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
+    assert_eq!(calls.get("b2_get_file_info"), None);
+    assert_eq!(calls.get("b2_cancel_large_file"), None);
+}
+
+#[tokio::test]
+async fn multipart_known_and_unknown_single_pass_verify_matching_service_digest() {
     // SHA-1 of 5,000,001 bytes of 0x01.
     let matching = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6";
     let sim = Simulator::new();
@@ -3765,9 +3803,18 @@ async fn multipart_unknown_length_verifies_with_matching_service_digest() {
     let options = UploadOptions::default().part_size(5_000_000);
     let known = client
         .files()
-        .upload(&bucket, "known", source.clone(), options.clone())
+        .upload(
+            &bucket,
+            "known",
+            KnownSinglePass {
+                bytes: source.clone(),
+                opens: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            },
+            options.clone(),
+        )
         .await
         .unwrap();
+    assert!(!known.file_info.contains_key("large_file_sha1"));
     let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
         Ok(source.slice(..5_000_000)),
         Ok(source.slice(5_000_000..)),
@@ -3805,6 +3852,9 @@ fn resume_rustdoc_distinguishes_service_digest_from_start_metadata() {
     assert!(docs.contains("`UploadVerification::Verified` regardless of start metadata"));
     assert!(docs.contains(
         "Metadata alone leaves whole-file verification `UploadVerification::Unavailable`"
+    ));
+    assert!(docs.contains(
+        "After B2 acknowledges finish, the SDK reconciles unusable response metadata without cancelling the possibly committed upload."
     ));
 }
 
