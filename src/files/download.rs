@@ -358,8 +358,7 @@ impl DownloadReader {
                         self.body = response.into_body();
                         continue;
                     }
-                    Poll::Ready((Err(error), used)) => {
-                        self.attempts += used;
+                    Poll::Ready((Err(error), _)) => {
                         self.resume = None;
                         self.finished = true;
                         self.verification = Verification::Unavailable;

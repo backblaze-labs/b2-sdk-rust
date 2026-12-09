@@ -158,3 +158,96 @@ async fn ranged_416_rejects_mismatched_response_file_ids() {
         assert!(!format!("{error} {error:?}").contains(OTHER_VERSION));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn repeated_short_resume_responses_share_the_request_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Default)]
+    struct RepeatedShortResponse(AtomicUsize);
+
+    impl HttpTransport for RepeatedShortResponse {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            assert!(request.uri().path().ends_with("/b2_authorize_account"));
+            let body = Bytes::from_static(include_bytes!(
+                "../../tests/fixtures/v4/authorize_account_master.json"
+            ));
+            Box::pin(async move { Ok(Response::new(body)) })
+        }
+
+        fn execute_stream(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
+            let attempt = self.0.fetch_add(1, Ordering::Relaxed);
+            assert!(attempt < 20, "download exceeded its 20-request budget");
+            let response = if attempt == 0 {
+                assert!(!request.headers().contains_key(header::RANGE));
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_LENGTH, "2")
+                    .header("x-bz-file-id", "file-id")
+            } else {
+                assert_eq!(request.headers()[header::RANGE], "bytes=1-");
+                Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_LENGTH, "1")
+                    .header(header::CONTENT_RANGE, "bytes 1-1/2")
+            };
+            let body: ResponseBody = if attempt == 0 {
+                Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(b"a"))]))
+            } else {
+                Box::pin(futures_util::stream::empty())
+            };
+            Box::pin(async move { Ok(response.body(body).unwrap()) })
+        }
+    }
+
+    let transport = Arc::new(RepeatedShortResponse::default());
+    let client = Client::new(
+        "test-key-id",
+        "test-key",
+        ClientOptions::new().transport(transport.clone()),
+    )
+    .await
+    .unwrap();
+    let mut reader = client
+        .files()
+        .download_by_id(&FileId::new("file-id").unwrap(), DownloadOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"a")
+    );
+    let error = reader.next().await.unwrap().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::StreamIo);
+    assert!(
+        error
+            .to_string()
+            .contains("download ended before Content-Length")
+    );
+    assert_eq!(transport.0.load(Ordering::Relaxed), 20);
+    assert!(reader.next().await.is_none());
+    assert_eq!(reader.verification(), Verification::Unavailable);
+}
+
+#[test]
+fn download_metadata_debug_keeps_length_and_redacts_response_values() {
+    let metadata = super::DownloadMetadata {
+        content_length: 42,
+        file_id: Some(FileId::new("private-version").unwrap()),
+        content_type: Some("private-content-type".into()),
+        content_sha1: Some("private-checksum".into()),
+        file_info: std::collections::BTreeMap::from([("key".into(), "private-value".into())]),
+    };
+    let debug = format!("{metadata:?}");
+    assert!(
+        debug.contains("content_length: 42") && debug.contains("[REDACTED]"),
+        "{debug}"
+    );
+    assert!(!debug.contains("private-"), "{debug}");
+}

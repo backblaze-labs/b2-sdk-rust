@@ -7,6 +7,33 @@ fn verify_known_answer() {
     let header = "v1=b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7";
     assert_eq!(verify_signature(b"Hi There", header, &secret), Ok(()));
 }
+
+#[test]
+fn verify_rejects_wrong_version_even_with_a_valid_digest() {
+    let secret = WebhookSecret::new(vec![0x0b; 20]);
+    let header = "v2=b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7";
+    assert_eq!(
+        verify_signature(b"Hi There", header, &secret),
+        Err(WebhookError::InvalidSignature)
+    );
+}
+
+#[test]
+fn webhook_diagnostics_keep_the_error_message_and_redact_the_key() {
+    let secret = WebhookSecret::new(b"webhook-test-key".to_vec());
+    let diagnostic = format!("{secret:?}");
+    assert!(diagnostic.contains("WebhookSecret"));
+    assert!(diagnostic.contains("[REDACTED]"));
+    assert!(!diagnostic.contains("webhook-test-key"));
+    for (error, message) in [
+        (WebhookError::InvalidSignature, "invalid webhook signature"),
+        (WebhookError::EmptySecret, "empty webhook secret"),
+        (WebhookError::BodyTooLarge, "webhook body too large"),
+        (WebhookError::InvalidPayload, "invalid webhook payload"),
+    ] {
+        assert_eq!(error.to_string(), message);
+    }
+}
 #[test]
 fn verify_rejects_malformed_header() {
     let secret = WebhookSecret::new(b"secret".to_vec());

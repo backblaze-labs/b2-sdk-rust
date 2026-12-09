@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Default)]
 struct Mock {
     requests: Mutex<Vec<(String, String, String, String)>>,
+    empty_chunk_first: bool,
+    advertised_length: Option<u64>,
 }
 impl HttpTransport for Mock {
     fn execute(
@@ -40,17 +42,18 @@ impl HttpTransport for Mock {
                     .unwrap_or("")
                     .to_owned(),
             ));
-            Response::builder()
+            let mut response = Response::builder()
                 .status(200)
-                .header("content-length", "3")
+                .header("content-length", self.advertised_length.unwrap_or(3))
                 .header("content-type", "text/plain")
-                .header("x-bz-file-id", "file-id")
                 .header(
                     "x-bz-content-sha1",
                     "a9993e364706816aba3e25717850c26c9cd0d89d",
-                )
-                .body(Bytes::from_static(b"abc"))
-                .unwrap()
+                );
+            if self.advertised_length.is_none() {
+                response = response.header("x-bz-file-id", "file-id");
+            }
+            response.body(Bytes::from_static(b"abc")).unwrap()
         };
         Box::pin(async move { Ok(response) })
     }
@@ -59,10 +62,15 @@ impl HttpTransport for Mock {
         request: Request<Bytes>,
     ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>> {
         let future = self.execute(request);
+        let empty_chunk_first = self.empty_chunk_first;
         Box::pin(async move {
             let (parts, body) = future.await?.into_parts();
-            let stream: b2_sdk::transport::ResponseBody =
-                Box::pin(futures_util::stream::once(async move { Ok(body) }));
+            let stream: b2_sdk::transport::ResponseBody = Box::pin(futures_util::stream::iter(
+                empty_chunk_first
+                    .then(|| Ok(Bytes::new()))
+                    .into_iter()
+                    .chain([Ok(body)]),
+            ));
             Ok(Response::from_parts(parts, stream))
         })
     }
@@ -361,6 +369,14 @@ async fn checksum_verification_full_partial_and_large() {
         }
     }
     let cases = [
+        (false, "abc", None, DownloadOptions::default(), false),
+        (
+            false,
+            "z012345678901234567890123456789012345678",
+            None,
+            DownloadOptions::default(),
+            false,
+        ),
         (
             true,
             "a9993e364706816aba3e25717850c26c9cd0d89d",
@@ -429,6 +445,13 @@ async fn checksum_verification_full_partial_and_large() {
             .download_content(&BucketName::new("bucket").unwrap(), "name", options)
             .await
             .unwrap();
+        let has_digest = !matches!(
+            digest,
+            "none" | "abc" | "z012345678901234567890123456789012345678"
+        );
+        if !has_digest {
+            assert_eq!(reader.metadata().content_sha1, None);
+        }
         if digest.starts_with("unverified:") {
             assert_eq!(
                 reader.metadata().content_sha1.as_deref(),
@@ -451,7 +474,7 @@ async fn checksum_verification_full_partial_and_large() {
             assert_eq!(final_chunk.unwrap(), &b"bc"[..]);
             assert_eq!(
                 reader.verification(),
-                if large.is_some() || digest != "none" {
+                if large.is_some() || has_digest {
                     Verification::Verified
                 } else {
                     Verification::Unavailable
@@ -715,7 +738,10 @@ async fn midstream_failure_resumes_at_offset_by_id() {
 async fn async_read_delivers_all_bytes_and_verifies() {
     use b2_sdk::files::download::Verification;
     use tokio::io::AsyncReadExt;
-    let mock = Arc::new(Mock::default());
+    let mock = Arc::new(Mock {
+        empty_chunk_first: true,
+        ..Mock::default()
+    });
     let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
         .await
         .unwrap();
@@ -734,6 +760,41 @@ async fn async_read_delivers_all_bytes_and_verifies() {
     reader.read_to_end(&mut data).await.unwrap();
     assert_eq!(data, b"abc");
     assert_eq!(reader.verification(), Verification::Verified);
+}
+
+#[tokio::test]
+async fn download_progress_uses_unknown_total_when_length_exceeds_i64() {
+    let totals = Arc::new(Mutex::new(Vec::new()));
+    let observed = totals.clone();
+    let length = i64::MAX as u64 + 1;
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(Mock {
+            advertised_length: Some(length),
+            ..Mock::default()
+        })),
+    )
+    .await
+    .unwrap();
+    let reader = client
+        .files()
+        .download_content(
+            &BucketName::new("bucket").unwrap(),
+            "name",
+            DownloadOptions::default()
+                .progress(move |done, total| observed.lock().unwrap().push((done, total))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reader.metadata().content_length, length);
+    let chunks: Vec<_> = reader.collect().await;
+    assert_eq!(chunks[0].as_ref().unwrap().as_ref(), b"abc");
+    assert_eq!(
+        chunks[1].as_ref().unwrap_err().kind(),
+        b2_sdk::ErrorKind::StreamIo
+    );
+    assert_eq!(totals.lock().unwrap().last(), Some(&(3, -1)));
 }
 
 #[tokio::test]

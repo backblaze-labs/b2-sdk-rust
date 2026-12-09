@@ -20,6 +20,16 @@ fn notifications_r4_serialization_shape() {
         json!({"name":"alerts","eventTypes":["b2:ObjectCreated:Upload"],"isEnabled":true,"objectNamePrefix":"","targetConfiguration":{"targetType":"webhook","url":"https://example.invalid/hook","customHeaders":[{"name":"X-Custom","value":"secret-header-canary"}],"hmacSha256SigningSecret":"0123456789abcdef0123456789abcdef","maxEventsPerBatch":10}})
     );
     let rendered = format!("{rule:?}");
+    for expected in [
+        "alerts",
+        "Webhook",
+        "CustomHeader",
+        "X-Custom",
+        "[REDACTED]",
+    ] {
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+    assert!(!rendered.contains("https://example.invalid/hook"));
     assert!(!rendered.contains("secret-header-canary"));
     assert!(!rendered.contains("0123456789abcdef0123456789abcdef"));
     let no_secret = NotificationRule::new(
@@ -464,6 +474,10 @@ async fn notifications_callback_error_aborts_before_write() {
         result,
         Err(b2_sdk::buckets::notifications::NotificationUpdateError::Callback("refuse update"))
     ));
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "notification update callback failed: refuse update"
+    );
     assert!(mock.rules.lock().unwrap().is_empty());
 }
 
@@ -584,7 +598,15 @@ fn notification_targets_preserve_future_values_and_typed_settings() {
         "targetType":"future-target", "providerSetting":"synthetic-private-data"
     }))
     .unwrap();
-    assert!(!format!("{future:?}").contains("synthetic-private-data"));
+    let debug = format!("{future:?}");
+    assert!(debug.contains("[REDACTED]"), "{debug}");
+    assert!(!debug.contains("synthetic-private-data"));
+    let NotificationTarget::Other(target) = &future else {
+        panic!("expected an unknown target");
+    };
+    let debug = format!("{target:?}");
+    assert!(debug.contains("[REDACTED]"), "{debug}");
+    assert!(!debug.contains("synthetic-private-data"));
     assert_eq!(
         serde_json::to_value(future).unwrap()["providerSetting"],
         "synthetic-private-data"

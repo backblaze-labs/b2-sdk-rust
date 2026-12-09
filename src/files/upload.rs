@@ -333,7 +333,8 @@ fn checked_stream(
                             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
                         Some((Err(forwarded), (stream, hash, count, true)))
                     }
-                    None if append_hash => {
+                    // Non-appending streams stop when they deliver the declared length.
+                    None => {
                         let digest = crate::types::Sha1Digest(hash.clone().finalize().into());
                         if checks
                             .expected_checksum
@@ -352,7 +353,6 @@ fn checked_stream(
                         completed.store(true, std::sync::atomic::Ordering::Release);
                         Some((Ok(Bytes::from(digest)), (stream, hash, count, true)))
                     }
-                    None => None,
                 }
             }
         },

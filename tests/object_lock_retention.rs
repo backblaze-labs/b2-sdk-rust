@@ -193,6 +193,26 @@ async fn empty_identifiers_rejected_without_request() {
     assert!(FileId::new("").is_err());
     assert!(mock.calls.lock().unwrap().is_empty());
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn retention_accepts_the_largest_signed_wire_timestamp() {
+    let millis = i64::MAX as u64;
+    let (client, _) = setup(vec![(
+        200,
+        reply(json!({"mode":"governance","retainUntilTimestamp":millis})),
+    )])
+    .await;
+    let result = client
+        .files()
+        .update_retention(&id(), "name", None, UpdateRetentionOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        result.retention,
+        FileRetentionState::Set(setting(RetentionMode::Governance, millis))
+    );
+}
+
 #[test]
 fn retention_read_states_preserve_unreadable_unset_and_missing() {
     let mut base: Value =

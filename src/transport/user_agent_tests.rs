@@ -29,3 +29,18 @@ fn empty_or_absent_suffix_is_base() {
     assert_eq!(build(None).unwrap(), base());
     assert_eq!(build(Some("")).unwrap(), base());
 }
+
+#[test]
+fn suffix_allows_spaces_but_rejects_horizontal_tabs() {
+    assert_eq!(
+        build(Some("backup agent")).unwrap(),
+        format!("{} backup agent", base())
+    );
+    let error = build(Some("backup\tagent")).unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+    assert!(
+        error
+            .to_string()
+            .contains("must not contain control characters")
+    );
+}

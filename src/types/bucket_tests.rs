@@ -23,3 +23,15 @@ fn captured_identity_stays_bound_to_the_original_bucket_and_off_the_wire() {
     assert_eq!(reference.name().as_str(), unbound.bucket_name);
     assert_ne!(bucket, unbound);
 }
+
+#[test]
+fn buckets_compare_unequal_when_only_the_name_changes() {
+    let listing: ListBucketsResponse = serde_json::from_str(include_str!(
+        "../../tests/fixtures/v4/list_buckets_full_settings.json"
+    ))
+    .unwrap();
+    let bucket = listing.buckets.into_iter().next().unwrap();
+    let mut renamed = bucket.clone();
+    renamed.bucket_name = "another-bucket".into();
+    assert_ne!(bucket, renamed);
+}

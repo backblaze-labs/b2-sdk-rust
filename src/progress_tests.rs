@@ -1,9 +1,37 @@
-use super::{Callback, ProgressGuard};
+use super::{Callback, Meter, ProgressGuard};
 use std::sync::{Arc, Mutex};
 
 #[test]
 fn no_callback_creates_no_progress_owner() {
     assert!(ProgressGuard::optional(None, -1).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn meter_counts_only_increments_above_the_previous_highwater() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let callback = Callback::new(move |done, total| seen.lock().unwrap().push((done, total)));
+    assert_eq!(format!("{callback:?}"), "ProgressCallback(..)");
+    let mut guard = ProgressGuard::new(callback, 10).unwrap();
+    let reporter = guard.reporter();
+    assert_eq!(format!("{reporter:?}"), "ProgressReporter(..)");
+    let meter = Meter::new(reporter.clone());
+    for position in [5, 5, 4, 10] {
+        meter.observe(position);
+    }
+    guard.finish().await;
+    reporter.add(1);
+    assert_eq!(
+        reporter.0.done.load(std::sync::atomic::Ordering::Acquire),
+        10
+    );
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.last(), Some(&(10, 10)));
+    assert!(
+        calls
+            .iter()
+            .all(|(done, total)| *done <= 10 && *total == 10)
+    );
 }
 
 #[tokio::test]
@@ -18,6 +46,82 @@ async fn reporter_delivers_monotonic_terminal_update() {
     let calls = seen.lock().unwrap().clone();
     assert_eq!(calls.last(), Some(&(5, 5)));
     assert!(calls.windows(2).all(|values| values[0].0 <= values[1].0));
+}
+
+#[tokio::test]
+async fn callback_consuming_wakeup_does_not_hide_new_progress() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let (first, first_call) = tokio::sync::oneshot::channel();
+    let (second, second_call) = tokio::sync::oneshot::channel();
+    let first = Mutex::new(Some(first));
+    let second = Mutex::new(Some(second));
+    let may_park = Arc::new(AtomicBool::new(false));
+    let park = may_park.clone();
+    let callback = Callback::new(move |done, total| {
+        if done == 1
+            && let Some(first) = first.lock().unwrap().take()
+        {
+            let _ = first.send(total);
+            while !park.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            // Consume the notification sent while this callback was running.
+            std::thread::park_timeout(Duration::from_secs(1));
+        } else if done == 2
+            && let Some(second) = second.lock().unwrap().take()
+        {
+            let _ = second.send(total);
+        }
+    });
+    let mut guard = ProgressGuard::new(callback, 2).unwrap();
+    let reporter = guard.reporter();
+    reporter.add(1);
+    let first = tokio::time::timeout(Duration::from_secs(3), first_call).await;
+    reporter.add(1);
+    may_park.store(true, Ordering::Release);
+    assert_eq!(first.unwrap().unwrap(), 2);
+
+    // The caller does not stop the reporter until the second update arrives.
+    let second = tokio::time::timeout(Duration::from_secs(3), second_call).await;
+    guard.finish().await;
+    assert_eq!(second.unwrap().unwrap(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn progress_worker_sleeps_after_delivering_pending_bytes() {
+    use std::time::Duration;
+
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let send = Mutex::new(Some(send));
+    let callback = Callback::new(move |_, _| {
+        if let Some(send) = send.lock().unwrap().take() {
+            let thread = std::fs::read_link("/proc/thread-self").unwrap();
+            let _ = send.send(std::path::Path::new("/proc").join(thread).join("stat"));
+        }
+    });
+    let mut guard = ProgressGuard::new(callback, 2).unwrap();
+    guard.reporter().add(1);
+    let stat = tokio::time::timeout(Duration::from_secs(3), receive)
+        .await
+        .expect("progress callback did not run")
+        .unwrap();
+
+    let parked = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let fields = std::fs::read_to_string(&stat).unwrap();
+            let (_, state) = fields.rsplit_once(") ").unwrap();
+            if state.starts_with("S ") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    guard.finish().await;
+    parked.expect("progress worker spun instead of sleeping after it caught up");
 }
 
 #[tokio::test]

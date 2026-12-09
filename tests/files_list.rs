@@ -454,7 +454,12 @@ async fn file_listing_stream_and_builder_are_send() {
 fn unknown_entry_debug_does_not_expose_customer_key_fingerprint() {
     let value = serde_json::json!({"action":"future", "serverSideEncryption":{"customerKeyMd5":"fingerprint-canary"}});
     let entry = FileEntry::Unknown(value.clone());
-    assert!(!format!("{entry:?}").contains("fingerprint-canary"));
+    let debug = format!("{entry:?}");
+    assert!(
+        debug.contains("Unknown") && debug.contains("[REDACTED]"),
+        "{debug}"
+    );
+    assert!(!debug.contains("fingerprint-canary"));
     match entry {
         FileEntry::Unknown(raw) => assert_eq!(raw, value),
         _ => panic!("unexpected variant"),

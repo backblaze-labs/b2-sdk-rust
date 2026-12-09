@@ -1,3 +1,6 @@
+# Test-only modules are not production mutation targets.
+exclude_globs = ["**/*_tests.rs"]
+
 # Reviewed equivalent substitutions only. Keep competing operators at the same site testable.
 exclude_re = [
     # The wildcard returns the same Ok(false) for an unverified digest.
@@ -7,17 +10,50 @@ exclude_re = [
     # Percent escapes also join disjoint high and low hex nibbles.
     '^src/codec\.rs:45:58: replace \| with \^ in decode$',
     # The first two base64 input octets occupy bits 16–23 and 8–15 respectively.
-    '^src/client\.rs:1086:37: replace \| with \^ in base64_encode$',
+    '^src/client\.rs:1079:37: replace \| with \^ in base64_encode$',
     # The third octet occupies bits 0–7, disjoint from both shifted octets.
-    '^src/client\.rs:1086:58: replace \| with \^ in base64_encode$',
+    '^src/client\.rs:1079:58: replace \| with \^ in base64_encode$',
     # O_NOFOLLOW and O_NONBLOCK are disjoint open flags.
     '^src/auth/store\.rs:213:48: replace \| with \^ in FileStore::read_locked$',
     # O_NOFOLLOW and O_DIRECTORY are disjoint open flags.
     '^src/auth/store\.rs:395:44: replace \| with \^ in restore_parent_mode$',
+    # Equivalent only on Linux/Android, where the sweep runs. There restore_unreadable_parent_mode
+    # opens with O_PATH, which bypasses only the r/w/x check that yields PermissionDenied; every
+    # other open error (ENOENT, ENOTDIR, ELOOP) fails identically whether the guard is the real
+    # check or `true`, so the two arms are indistinguishable. On other unix the restore path is
+    # restore_parent_mode_at_path, which returns InvalidInput for a non-directory instead of the
+    # plain open's NotADirectory, so the mutant IS observable there and is pinned by
+    # restoring_a_regular_file_reports_the_directory_open_error. The exclusion covers only the
+    # Linux-equivalent gate; it is not a claim of cross-platform equivalence.
+    '^src/auth/store\.rs:402:27: replace match guard error\.kind\(\) == std::io::ErrorKind::PermissionDenied with true in restore_parent_mode$',
     # O_PATH and O_DIRECTORY are disjoint Linux open flags.
     '^src/auth/store\.rs:427:22: replace \| with \^ in restore_unreadable_parent_mode$',
     # O_NOFOLLOW shares no bit with O_PATH or O_DIRECTORY.
     '^src/auth/store\.rs:427:42: replace \| with \^ in restore_unreadable_parent_mode$',
     # O_CLOEXEC shares no bit with the preceding Linux open flags.
     '^src/auth/store\.rs:427:61: replace \| with \^ in restore_unreadable_parent_mode$',
+    # Validated four-bit nibbles occupy disjoint bits, so OR and XOR produce identical bytes.
+    '^src/notifications\.rs:180:40: replace \| with \^ in verify_signature$',
+    # The overlap guard only ever sees a recognized separator past the previous redaction:
+    # a credential value ends at a boundary char (whitespace, &#,;}) or the string end, never
+    # at `=`/`:`, so a separator can never land exactly on `end` and `<` and `<=` agree.
+    '^src/error\.rs:937:22: replace < with <= in redact_response_message$',
+    # A zero-length request returns before range construction, validation, or reader setup.
+    '^src/files/download\.rs:723:39: replace < with <= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:814:33: replace > with >= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:894:37: replace > with >= in FilesClient::download_from_path_inner$',
+    # At equal positions Reporter::add receives zero and returns before touching its state.
+    '^src/progress\.rs:101:21: replace > with >= in Meter::observe$',
+    # Either empty endpoint still fails u64 parsing and produces the same invalid-range error.
+    '^src/files/copy\.rs:40:13: replace \|\| with && in <impl FromStr for CopyRange>::from_str$',
+    # The inner download rejects any length above i64::MAX before creating a stream.
+    '^src/files/parallel\.rs:409:92: delete - in FilesClient::parallel_download$',
+    # A zero suffix gives start=total, past the clamped end=total-1. Zero total still exits earlier.
+    '^src/transport/simulator\.rs:2080:53: replace > with >= in parse_range$',
+    # The end is at most total-1 and start <= end, so start < total already holds.
+    '^src/transport/simulator\.rs:2091:28: replace < with <= in parse_range$',
+    # A zero-length first response is already empty and collect_chunk cannot return an error.
+    '^src/files/parallel\.rs:481:34: replace > with >= in FilesClient::parallel_download_inner$',
+    # hyper-rustls 0.27.10 delegates to hyper-util 0.1.21's GaiResolver, which is always ready.
+    '^src/transport/reqwest_backend\.rs:131:9: replace <impl Service<http::Uri> for ForwardProxyConnector>::poll_ready -> Poll<Result<\(\), Self::Error>> with Poll::from\(Ok\(\(\)\)\)$',
 ]
