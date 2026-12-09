@@ -17,6 +17,11 @@ exclude_re = [
     '^src/auth/store\.rs:213:48: replace \| with \^ in FileStore::read_locked$',
     # O_NOFOLLOW and O_DIRECTORY are disjoint open flags.
     '^src/auth/store\.rs:395:44: replace \| with \^ in restore_parent_mode$',
+    # The guard only diverges from `true` when the plain open fails with something other than
+    # PermissionDenied. O_PATH bypasses exactly the r/w/x check that yields PermissionDenied, so
+    # for every other error (ENOENT, ENOTDIR, ELOOP) the restore open hits the same failure before
+    # any chmod. The two arms are therefore indistinguishable and the guard can read as `true`.
+    '^src/auth/store\.rs:402:27: replace match guard error\.kind\(\) == std::io::ErrorKind::PermissionDenied with true in restore_parent_mode$',
     # O_PATH and O_DIRECTORY are disjoint Linux open flags.
     '^src/auth/store\.rs:427:22: replace \| with \^ in restore_unreadable_parent_mode$',
     # O_NOFOLLOW shares no bit with O_PATH or O_DIRECTORY.
@@ -25,6 +30,10 @@ exclude_re = [
     '^src/auth/store\.rs:427:61: replace \| with \^ in restore_unreadable_parent_mode$',
     # Validated four-bit nibbles occupy disjoint bits, so OR and XOR produce identical bytes.
     '^src/notifications\.rs:180:40: replace \| with \^ in verify_signature$',
+    # The overlap guard only ever sees a recognized separator past the previous redaction:
+    # a credential value ends at a boundary char (whitespace, &#,;}) or the string end, never
+    # at `=`/`:`, so a separator can never land exactly on `end` and `<` and `<=` agree.
+    '^src/error\.rs:937:22: replace < with <= in redact_response_message$',
     # A zero-length request returns before range construction, validation, or reader setup.
     '^src/files/download\.rs:723:39: replace < with <= in FilesClient::download_from_path_inner$',
     '^src/files/download\.rs:814:33: replace > with >= in FilesClient::download_from_path_inner$',

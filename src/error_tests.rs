@@ -761,6 +761,43 @@ fn empty_credential_value_preserves_existing_output() {
 }
 
 #[test]
+fn adjacent_credential_matches_stay_separate() {
+    // Two back-to-back secrets share a boundary but are distinct matches. The interior
+    // mask must exclude each range's first byte so the shared boundary is not treated
+    // as interior, keeping the two [REDACTED] markers from merging into one.
+    let credentials = vec![
+        zeroize::Zeroizing::new("abc".to_owned()),
+        zeroize::Zeroizing::new("def".to_owned()),
+    ];
+    assert_eq!(
+        super::redact_response_message("abcdef", &credentials),
+        "[REDACTED][REDACTED]"
+    );
+}
+
+#[test]
+fn separator_swallowed_by_a_quoted_value_is_not_redacted_again() {
+    // The quoted authorization value already covers the nested `token=`, so the overlap
+    // guard must skip that swallowed separator. Processing it again would emit a spurious
+    // trailing marker after the closing quote.
+    assert_eq!(
+        super::redact_response_message(r#"token="a token=""#, &[]),
+        r#"token="[REDACTED]""#
+    );
+}
+
+#[test]
+fn empty_credential_value_mid_message_is_redacted() {
+    // An empty value in the middle of a message marks a zero-width position. The emitter must
+    // honor that empty marker where it is not interior to a covered range, or the credential
+    // name is left with nothing redacted after it.
+    assert_eq!(
+        super::redact_response_message("token=,reason", &[]),
+        "token=[REDACTED],reason"
+    );
+}
+
+#[test]
 fn redaction_bitset_uses_one_word_per_64_bits() {
     for len in [0_usize, 1, 63, 64, 65, 129] {
         let mut bits = super::RedactionBits::new(len);
