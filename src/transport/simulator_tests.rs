@@ -1072,6 +1072,65 @@ async fn simulator_copy_file_preserves_or_replaces_metadata_and_validates_ranges
 }
 
 #[tokio::test]
+async fn simulator_rejects_invalid_copy_content_type_without_creating_version() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("invalid-content-type");
+    let uploaded = upload(&sim, &bucket, "source", b"original").await;
+    let source = json_of(&uploaded)["fileId"].as_str().unwrap().to_string();
+    let copied = api(
+        &sim,
+        "b2_copy_file",
+        json!({
+            "sourceFileId": source, "destinationBucketId": bucket,
+            "fileName": "bad-copy", "metadataDirective": "REPLACE",
+            "contentType": "text/plain\nx"
+        }),
+    )
+    .await;
+    assert_eq!(copied.status(), 400);
+    assert_eq!(code(&copied), "bad_request");
+    assert_eq!(
+        download(&sim, "invalid-content-type", "bad-copy", "GET", None)
+            .await
+            .status(),
+        404
+    );
+    let original = download(&sim, "invalid-content-type", "source", "GET", None).await;
+    assert_eq!(original.status(), 200);
+    assert_eq!(original.body().as_ref(), b"original");
+}
+
+#[tokio::test]
+async fn simulator_rejects_invalid_multipart_content_type() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("invalid-multipart");
+    let response = api(
+        &sim,
+        "b2_start_large_file",
+        json!({
+            "bucketId": bucket, "fileName": "bad", "contentType": "text/plain\nx"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "bad_request");
+    let listing = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId": bucket}),
+    )
+    .await;
+    assert!(json_of(&listing)["files"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn simulator_response_rejects_invalid_content_type_without_panicking() {
+    let response = respond(200, "text/plain\nx", Bytes::new());
+    assert_eq!(response.status(), 400);
+    assert_eq!(code(&response), "bad_request");
+}
+
+#[tokio::test]
 async fn simulator_copy_parts_finish_with_ordered_copied_bytes() {
     let sim = Simulator::new();
     let bucket = sim.seed("copy-parts");

@@ -389,10 +389,12 @@ fn operation_name(path: &str) -> String {
 fn respond(status: u16, content_type: &str, body: Bytes) -> Reply {
     let mut r = Response::new(body);
     *r.status_mut() = StatusCode::from_u16(status).unwrap();
-    r.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(content_type).unwrap(),
-    );
+    match HeaderValue::from_str(content_type) {
+        Ok(value) => {
+            r.headers_mut().insert(header::CONTENT_TYPE, value);
+        }
+        Err(_) => return bad_request("invalid content type"),
+    }
     r
 }
 
@@ -1395,6 +1397,7 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         (st.buckets[i].default_server_side_encryption.clone(), None)
     };
     let content_type = field(&v, "contentType").unwrap_or("b2/x-auto").to_string();
+    HeaderValue::from_str(&content_type).map_err(|_| bad_request("invalid contentType"))?;
     let file_info: BTreeMap<String, String> = match v.get("fileInfo") {
         Some(f) => serde_json::from_value(f.clone())
             .map_err(|_| bad_request("fileInfo must map strings to strings"))?,
@@ -1812,6 +1815,7 @@ fn copy_file(st: &mut State, req: &Request<Bytes>) -> Handled {
             if content_type.is_empty() {
                 return Err(bad_request("contentType must not be empty"));
             }
+            HeaderValue::from_str(content_type).map_err(|_| bad_request("invalid contentType"))?;
             let info = match body.get("fileInfo") {
                 Some(info) => serde_json::from_value(info.clone())
                     .map_err(|_| bad_request("fileInfo must map strings to strings"))?,
