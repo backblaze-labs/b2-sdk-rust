@@ -1,0 +1,2 @@
+kind: Fixed
+body: Preserve the unfinished large-file ID when a sync upload is cancelled, so the orphaned file can still be cleaned up.
