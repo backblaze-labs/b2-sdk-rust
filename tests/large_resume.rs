@@ -462,13 +462,10 @@ async fn assert_resume_existing(
         .await
         .unwrap();
     assert_eq!(result.file_id.as_str(), file_id);
+    assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
     assert_eq!(
         result.whole_file_verification(),
-        if include_sha {
-            b2_sdk::UploadVerification::Verified
-        } else {
-            b2_sdk::UploadVerification::Unavailable
-        }
+        b2_sdk::UploadVerification::Unavailable
     );
     assert_eq!(
         transport
@@ -533,7 +530,7 @@ async fn resume_matching_retention_succeeds() {
 }
 
 #[tokio::test]
-async fn resume_same_options_with_sdk_info_keys_succeeds() {
+async fn resume_same_options_with_sdk_info_keys_succeeds_without_whole_file_verification() {
     assert_resume_existing("SSE-C", "b2/x-auto", Some(resume_key()), None, false, true).await;
 }
 
@@ -3699,16 +3696,16 @@ async fn multipart_malformed_finish_with_inconclusive_lookup_does_not_report_orp
 }
 
 #[tokio::test]
-async fn multipart_resume_service_digest_verifies_without_start_digest() {
+async fn multipart_resume_checks_service_digest_without_start_digest() {
     // SHA-1 of 5,000,001 bytes of 0x01.
     let matching = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6";
     for (digest, expected) in [
-        (matching, b2_sdk::UploadVerification::Verified),
+        (matching, Ok(b2_sdk::UploadVerification::Verified)),
         (
             "0000000000000000000000000000000000000000",
-            b2_sdk::UploadVerification::Unavailable,
+            Err(b2_sdk::ErrorKind::ChecksumMismatch),
         ),
-        ("none", b2_sdk::UploadVerification::Unavailable),
+        ("none", Ok(b2_sdk::UploadVerification::Unavailable)),
     ] {
         let sim = Simulator::new();
         let bucket = sim.seed("resume-service-digest");
@@ -3722,12 +3719,86 @@ async fn multipart_resume_service_digest_verifies_without_start_digest() {
                 Bytes::from(vec![1; 5_000_001]),
                 UploadOptions::default().part_size(5_000_000).resume(true),
             )
-            .await
-            .unwrap();
-        assert_eq!(result.file_id.as_str(), id);
-        assert!(!result.file_info.contains_key("large_file_sha1"));
-        assert_eq!(result.whole_file_verification(), expected, "{digest}");
+            .await;
+        assert_eq!(
+            sim.calls().get("b2_finish_large_file"),
+            Some(&1),
+            "{digest}"
+        );
+        assert_eq!(sim.calls().get("b2_get_file_info"), None, "{digest}");
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), None, "{digest}");
+        match expected {
+            Ok(verification) => {
+                let result = result.unwrap();
+                assert_eq!(result.file_id.as_str(), id);
+                assert!(!result.file_info.contains_key("large_file_sha1"));
+                assert_eq!(result.whole_file_verification(), verification, "{digest}");
+            }
+            Err(kind) => {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), kind, "{error}");
+                assert_eq!(error.orphaned_file_id(), None);
+                assert_eq!(
+                    error.to_string(),
+                    "checksum mismatch: finished file checksum does not match"
+                );
+            }
+        }
     }
+}
+
+#[tokio::test]
+async fn multipart_unknown_length_verifies_with_matching_service_digest() {
+    // SHA-1 of 5,000,001 bytes of 0x01.
+    let matching = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6";
+    let sim = Simulator::new();
+    let bucket = sim.seed("finish-stream-service-digest");
+    let client = client_with_multipart_reply(&sim, MultipartReply::ServiceDigest(matching)).await;
+    let source = Bytes::from(vec![1; 5_000_001]);
+    let options = UploadOptions::default().part_size(5_000_000);
+    let known = client
+        .files()
+        .upload(&bucket, "known", source.clone(), options.clone())
+        .await
+        .unwrap();
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(source.slice(..5_000_000)),
+        Ok(source.slice(5_000_000..)),
+    ]));
+    let streamed = client
+        .files()
+        .upload(&bucket, "streamed", stream, options)
+        .await
+        .unwrap();
+    assert_eq!(streamed.content_length, known.content_length);
+    assert_eq!(streamed.content_sha1.to_string(), matching);
+    assert!(!streamed.file_info.contains_key("large_file_sha1"));
+    assert_eq!(
+        known.whole_file_verification(),
+        b2_sdk::UploadVerification::Verified
+    );
+    assert_eq!(
+        streamed.whole_file_verification(),
+        b2_sdk::UploadVerification::Verified
+    );
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&4));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+}
+
+#[test]
+fn resume_rustdoc_distinguishes_service_digest_from_start_metadata() {
+    let source = include_str!("../src/files/upload.rs");
+    let (before_resume, _) = source.split_once("pub fn resume(").unwrap();
+    let (_, docs) = before_resume
+        .rsplit_once("/// Reuse compatible parts of an unfinished large upload")
+        .unwrap();
+    let docs = docs.replace("///", " ");
+    let docs = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(docs.contains("matching whole-file SHA-1 digest from B2 reports"));
+    assert!(docs.contains("`UploadVerification::Verified` regardless of start metadata"));
+    assert!(docs.contains(
+        "Metadata alone leaves whole-file verification `UploadVerification::Unavailable`"
+    ));
 }
 
 #[tokio::test(start_paused = true)]
