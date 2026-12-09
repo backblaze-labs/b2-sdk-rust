@@ -98,9 +98,7 @@ impl Meter {
     }
     pub(crate) fn observe(&self, position: u64) {
         let previous = self.highwater.fetch_max(position, Ordering::AcqRel);
-        if position > previous {
-            self.reporter.add(position - previous);
-        }
+        self.reporter.add(position.saturating_sub(previous));
     }
 }
 

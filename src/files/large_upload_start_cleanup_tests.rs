@@ -306,6 +306,47 @@ async fn dropping_malformed_start_bounds_background_cancel() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn successful_background_cancel_completes_cleanup_tracker() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("background-cancel-success");
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let start = client
+        .files()
+        .start_large_file(
+            &bucket,
+            "background-cancel-success",
+            &UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    let tracker = crate::files::upload::CleanupTracker::default();
+    drop(super::CancelOnDrop {
+        client,
+        id: Some(start.file_id),
+        runtime: Some(tokio::runtime::Handle::current()),
+        tasks: None,
+        cleanup_tracker: Some(tracker.clone()),
+    });
+
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(1), tracker.wait())
+            .await
+            .expect("successful background cleanup should complete"),
+    );
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+}
+
 #[test]
 fn background_cancel_timeout_is_silent_on_stderr() {
     let (_, module) = module_path!().split_once("::").unwrap();

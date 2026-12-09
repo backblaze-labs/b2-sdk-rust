@@ -1,3 +1,6 @@
+# Test-only modules are not production mutation targets.
+exclude_globs = ["**/*_tests.rs"]
+
 # Reviewed equivalent substitutions only. Keep competing operators at the same site testable.
 exclude_re = [
     # The wildcard returns the same Ok(false) for an unverified digest.
@@ -20,4 +23,10 @@ exclude_re = [
     '^src/auth/store\.rs:427:42: replace \| with \^ in restore_unreadable_parent_mode$',
     # O_CLOEXEC shares no bit with the preceding Linux open flags.
     '^src/auth/store\.rs:427:61: replace \| with \^ in restore_unreadable_parent_mode$',
+    # Validated four-bit nibbles occupy disjoint bits, so OR and XOR produce identical bytes.
+    '^src/notifications\.rs:180:40: replace \| with \^ in verify_signature$',
+    # A zero-length request returns before range construction, validation, or reader setup.
+    '^src/files/download\.rs:699:39: replace < with <= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:791:33: replace > with >= in FilesClient::download_from_path_inner$',
+    '^src/files/download\.rs:876:37: replace > with >= in FilesClient::download_from_path_inner$',
 ]

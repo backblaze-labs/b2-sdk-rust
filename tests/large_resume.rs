@@ -61,7 +61,7 @@ impl b2_sdk::transport::HttpTransport for NoUnfinished {
                 .push(serde_json::from_slice(request.body()).unwrap());
             return Box::pin(async {
                 Ok(http::Response::new(Bytes::from_static(
-                    br#"{"files":[],"nextFileId":null}"#,
+                    br#"{"files":[],"nextFileId":""}"#,
                 )))
             });
         }
@@ -2275,7 +2275,10 @@ async fn resume_reuses_uploaded_part_with_null_encryption_mode() {
             &bucket,
             "target",
             Bytes::from(source),
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .content_type("b2/x-auto")
+                .part_size(5_000_000)
+                .resume(true),
         )
         .await
         .unwrap();
@@ -3159,6 +3162,15 @@ async fn resume_rejects_invalid_pages_before_mutating_an_upload() {
         ),
         (
             "b2_list_unfinished_large_files",
+            vec![(
+                200,
+                json!({"files":[{"fileName":"target"}],"nextFileId":""}),
+            )],
+            ErrorKind::Serialization,
+            "unfinished upload missing file ID",
+        ),
+        (
+            "b2_list_unfinished_large_files",
             vec![(200, json!({"files":[{"fileName":"target"}]}))],
             ErrorKind::Serialization,
             "unfinished upload missing file ID",
@@ -3171,6 +3183,26 @@ async fn resume_rejects_invalid_pages_before_mutating_an_upload() {
             )],
             ErrorKind::Serialization,
             "unfinished upload missing file ID",
+        ),
+        (
+            "b2_list_parts",
+            vec![
+                (200, json!({"parts":[], "nextPartNumber":3})),
+                (200, json!({"parts":[{"partNumber":3}]})),
+            ],
+            ErrorKind::InvalidConfig,
+            "unfinished upload has a part beyond the source layout",
+        ),
+        (
+            "b2_list_parts",
+            vec![(
+                200,
+                json!({"parts":[{
+                    "partNumber":2,"contentLength":1,"contentSha1":"0000000000000000000000000000000000000000"
+                }]}),
+            )],
+            ErrorKind::ChecksumMismatch,
+            "unfinished upload part does not match source",
         ),
         (
             "b2_list_parts",
@@ -3249,7 +3281,11 @@ async fn resume_rejects_invalid_pages_before_mutating_an_upload() {
         let requests = transport.requests.lock().unwrap();
         assert_eq!(requests.len(), count);
         if count == 2 {
-            assert_eq!(requests[1]["startFileId"], "candidate");
+            if endpoint == "b2_list_parts" {
+                assert_eq!(requests[1]["startPartNumber"], 3);
+            } else {
+                assert_eq!(requests[1]["startFileId"], "candidate");
+            }
         }
         for write in [
             "b2_upload_part",
@@ -3260,6 +3296,70 @@ async fn resume_rejects_invalid_pages_before_mutating_an_upload() {
             assert_eq!(sim.calls().get(write), None, "{write}");
         }
     }
+}
+
+#[tokio::test]
+async fn resume_checks_the_final_part_when_source_chunks_cross_part_boundaries() {
+    struct SplitSource;
+    impl b2_sdk::UploadBody for SplitSource {
+        fn len(&self) -> Option<u64> {
+            Some(5_000_002)
+        }
+        fn replayable(&self) -> bool {
+            true
+        }
+        fn open(
+            &self,
+        ) -> b2_sdk::transport::BoxFuture<'_, Result<b2_sdk::transport::RequestBody, std::io::Error>>
+        {
+            Box::pin(async {
+                let stream: b2_sdk::transport::RequestBody =
+                    Box::pin(futures_util::stream::iter([
+                        Ok(Bytes::from_static(b"a")),
+                        Ok(Bytes::from(vec![b'a'; 5_000_000])),
+                        Ok(Bytes::from_static(b"a")),
+                    ]));
+                Ok(stream)
+            })
+        }
+    }
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-split-source");
+    let transport = ResumePages {
+        sim: sim.clone(),
+        endpoint: "b2_list_parts",
+        pages: std::sync::Mutex::new([(200, serde_json::json!({"parts":[{
+            "partNumber":2, "contentLength":2, "contentSha1":"0000000000000000000000000000000000000000"
+        }]}))].into()),
+        requests: Default::default(),
+    };
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(transport))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            SplitSource,
+            UploadOptions::default().part_size(5_000_000).resume(true),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+    assert!(
+        error
+            .to_string()
+            .contains("unfinished upload part does not match source")
+    );
+    assert_eq!(sim.calls().get("b2_get_upload_part_url"), None);
 }
 
 #[tokio::test]
@@ -3378,10 +3478,59 @@ async fn resume_rejects_unavailable_lock_and_malformed_encryption_metadata() {
         ),
         (
             "serverSideEncryption",
+            json!({"mode":"SSE-B2","algorithm":"invalid"}),
+            base.clone().sse_b2(),
+            ErrorKind::InvalidConfig,
+            "unfinished upload encryption does not match",
+        ),
+        (
+            "serverSideEncryption",
+            json!({"mode":"SSE-unknown","algorithm":"AES256"}),
+            base.clone().sse_b2(),
+            ErrorKind::InvalidConfig,
+            "unfinished upload encryption does not match",
+        ),
+        (
+            "serverSideEncryption",
+            json!({"mode":"SSE-B2","algorithm":"invalid"}),
+            base.clone(),
+            ErrorKind::InvalidConfig,
+            "unfinished upload encryption cannot be verified",
+        ),
+        (
+            "serverSideEncryption",
+            json!({"algorithm":null}),
+            base.clone(),
+            ErrorKind::InvalidConfig,
+            "unfinished upload encryption cannot be verified",
+        ),
+        (
+            "serverSideEncryption",
+            json!({"mode":"SSE-C","algorithm":"invalid"}),
+            base.clone().customer_key(key.clone()),
+            ErrorKind::InvalidConfig,
+            "unfinished upload encryption does not match",
+        ),
+        (
+            "serverSideEncryption",
+            json!({"mode":"SSE-B2","algorithm":"AES256"}),
+            base.clone().customer_key(key.clone()),
+            ErrorKind::InvalidConfig,
+            "unfinished upload encryption does not match",
+        ),
+        (
+            "serverSideEncryption",
             json!({"mode":"SSE-C","algorithm":"AES256","customerKeyMd5":7}),
             base.clone().customer_key(key),
             ErrorKind::Serialization,
             "invalid unfinished encryption metadata",
+        ),
+        (
+            "contentType",
+            json!("application/octet-stream"),
+            base.clone().content_type("text/plain"),
+            ErrorKind::InvalidConfig,
+            "unfinished upload content type does not match",
         ),
         (
             "fileInfo",

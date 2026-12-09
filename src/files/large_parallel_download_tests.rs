@@ -371,6 +371,7 @@ async fn concurrency_and_chunk_size_out_of_range_rejected() {
         ParallelDownloadOptions::default().concurrency(0),
         ParallelDownloadOptions::default().concurrency(33),
         ParallelDownloadOptions::default().chunk_size(0),
+        ParallelDownloadOptions::default().chunk_size(i64::MAX as u64 + 1),
     ] {
         let err = match client
             .files()
@@ -386,6 +387,15 @@ async fn concurrency_and_chunk_size_out_of_range_rejected() {
         assert_eq!(err.kind(), crate::ErrorKind::InvalidConfig);
     }
     assert!(mock.calls.lock().unwrap().is_empty());
+    let files = client.files();
+    let largest_chunk_size = files
+        .parallel_download(
+            ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
+            ParallelDownloadOptions::default().chunk_size(i64::MAX as u64),
+        )
+        .await
+        .expect("largest supported chunk size must be accepted");
+    assert_eq!(largest_chunk_size.metadata().content_length, 5);
     for limit in [1, 32] {
         let mut reader = client
             .files()
@@ -829,8 +839,8 @@ fn parallel_target_debug_redacts_file_identity() {
         bucket: BucketName::new("bucket").unwrap(),
         name: "private-name-canary".into(),
     };
-    assert!(!format!("{id:?}").contains("private-file-id-canary"));
-    assert!(!format!("{name:?}").contains("private-name-canary"));
+    assert_eq!(format!("{id:?}"), "Id([REDACTED])");
+    assert_eq!(format!("{name:?}"), "Name([REDACTED])");
 }
 
 #[tokio::test]
@@ -1032,6 +1042,11 @@ async fn parallel_head_rejects_unusable_size_and_metadata_without_fetching_chunk
             "missing or invalid Content-Length",
         ),
         (
+            vec![("content-length", "+5")],
+            crate::ErrorKind::StreamIo,
+            "missing or invalid Content-Length",
+        ),
+        (
             vec![("content-length", "9223372036854775808")],
             crate::ErrorKind::StreamIo,
             "file length exceeds supported range",
@@ -1082,4 +1097,65 @@ async fn exhausted_parallel_chunk_budget_does_not_issue_another_request() {
             .contains("parallel download retry budget exhausted")
     );
     assert!(mock.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn parallel_metadata_rejects_checksums_that_are_short_or_not_hexadecimal() {
+    for sha1 in ["abc", "z012345678901234567890123456789012345678"] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_static("5"),
+        );
+        headers.insert("x-bz-content-sha1", http::HeaderValue::from_static(sha1));
+        let mut metadata = super::head_metadata(&headers, FileId::new("pinned-id").unwrap())
+            .expect("invalid checksum must not prevent reading metadata");
+        assert_eq!(metadata.content_sha1, None);
+        metadata
+            .file_info
+            .insert("large_file_sha1".into(), sha1.into());
+        assert_eq!(super::checksum(&metadata), None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_parallel_chunk_on_the_last_attempt_returns_its_io_error() {
+    let (client, mock) = setup().await;
+    *mock.short_once.lock().unwrap() = true;
+    let error =
+        super::fetch_pinned_chunk(client, FileId::new("pinned-id").unwrap(), 2, 3, 5, None, 19)
+            .await
+            .unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
+    assert!(
+        error
+            .to_string()
+            .contains("download ended before Content-Length"),
+        "{error}"
+    );
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn single_chunk_parallel_download_reports_checksum_mismatch_on_the_stream() {
+    let (client, mock) = setup().await;
+    *mock.checksum.lock().unwrap() = Some("0000000000000000000000000000000000000000");
+    let mut reader = client
+        .files()
+        .parallel_download(
+            ParallelDownloadTarget::Name {
+                bucket: BucketName::new("bucket").unwrap(),
+                name: "name".into(),
+            },
+            ParallelDownloadOptions::default().chunk_size(5),
+        )
+        .await
+        .expect("opening the stream must return metadata before verification");
+    assert_eq!(reader.metadata().content_length, 5);
+    assert_eq!(
+        reader.next().await.unwrap().unwrap_err().kind(),
+        crate::ErrorKind::ChecksumMismatch
+    );
+    assert!(reader.next().await.is_none());
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
 }

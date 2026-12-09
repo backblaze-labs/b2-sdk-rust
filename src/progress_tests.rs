@@ -1,9 +1,37 @@
-use super::{Callback, ProgressGuard};
+use super::{Callback, Meter, ProgressGuard};
 use std::sync::{Arc, Mutex};
 
 #[test]
 fn no_callback_creates_no_progress_owner() {
     assert!(ProgressGuard::optional(None, -1).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn meter_counts_only_increments_above_the_previous_highwater() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let callback = Callback::new(move |done, total| seen.lock().unwrap().push((done, total)));
+    assert_eq!(format!("{callback:?}"), "ProgressCallback(..)");
+    let mut guard = ProgressGuard::new(callback, 10).unwrap();
+    let reporter = guard.reporter();
+    assert_eq!(format!("{reporter:?}"), "ProgressReporter(..)");
+    let meter = Meter::new(reporter.clone());
+    for position in [5, 5, 4, 10] {
+        meter.observe(position);
+    }
+    guard.finish().await;
+    reporter.add(1);
+    assert_eq!(
+        reporter.0.done.load(std::sync::atomic::Ordering::Acquire),
+        10
+    );
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.last(), Some(&(10, 10)));
+    assert!(
+        calls
+            .iter()
+            .all(|(done, total)| *done <= 10 && *total == 10)
+    );
 }
 
 #[tokio::test]

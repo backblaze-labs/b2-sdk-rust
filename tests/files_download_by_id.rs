@@ -961,7 +961,10 @@ async fn download_metadata_debug_does_not_echo_customer_key() {
         .unwrap();
     let meta = reader.metadata();
     let content_type = meta.content_type.as_ref().unwrap();
-    assert!(!format!("{meta:?}").contains(content_type));
+    let debug = format!("{meta:?}");
+    assert!(debug.contains("DownloadMetadata") && debug.contains("content_length: 3"));
+    assert!(debug.contains("content_type: Some(\"[OMITTED]\")"));
+    assert!(!debug.contains(content_type));
 }
 
 #[tokio::test(start_paused = true)]

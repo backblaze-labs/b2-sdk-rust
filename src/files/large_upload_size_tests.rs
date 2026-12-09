@@ -246,6 +246,10 @@ fn validates_large_file_size_and_part_count_boundaries() {
     );
     let error = validate_large_layout(50_000_000_001, 5_000_000).unwrap_err();
     assert!(error.to_string().contains("5000001"));
+    assert_eq!(
+        validate_large_layout(10_000_000_000_000, 1_000_000_000).unwrap(),
+        10_000
+    );
     let error = validate_large_layout(10_000_000_000_001, 1_000_000_001).unwrap_err();
     assert!(error.to_string().contains("10 TB"));
 }
@@ -257,4 +261,40 @@ fn rejects_part_size_exceeding_simulated_32_bit_address_space() {
     );
     assert!(checked_part_size(4_294_967_296, u32::MAX as u64).is_err());
     assert!(checked_part_size(5_000_000_000, u32::MAX as u64).is_err());
+}
+
+#[tokio::test]
+async fn multipart_slabs_split_crossing_source_chunks_at_the_limit() {
+    use crate::transport::RequestBody;
+    use bytes::Bytes;
+
+    fn source() -> RequestBody {
+        Box::pin(futures_util::stream::iter([
+            Ok(Bytes::from_static(b"ab")),
+            Ok(Bytes::from_static(b"cdef")),
+        ]))
+    }
+
+    let mut stream = source();
+    let mut remainder = Bytes::new();
+    let (first, eof) = super::read_slab(&mut stream, &mut remainder, 3)
+        .await
+        .unwrap();
+    assert_eq!((&first[..], eof), (&b"abc"[..], false));
+    let (second, eof) = super::read_slab(&mut stream, &mut remainder, 4)
+        .await
+        .unwrap();
+    assert_eq!((&second[..], eof), (&b"def"[..], true));
+
+    let mut stream = source();
+    let mut remainder = Bytes::new();
+    let mut tasks = tokio::task::JoinSet::new();
+    let (first, eof) = super::read_slab_active(&mut stream, &mut remainder, 3, &mut tasks)
+        .await
+        .unwrap();
+    assert_eq!((&first[..], eof), (&b"abc"[..], false));
+    let (second, eof) = super::read_slab_active(&mut stream, &mut remainder, 4, &mut tasks)
+        .await
+        .unwrap();
+    assert_eq!((&second[..], eof), (&b"def"[..], true));
 }

@@ -5,13 +5,17 @@ use std::task::{Context, Poll};
 use tower::Service;
 
 #[derive(Clone)]
-struct StalledConnector;
+struct StalledConnector(bool);
 impl Service<http::Uri> for StalledConnector {
     type Response = ();
     type Error = std::io::Error;
     type Future = Pending<Result<(), std::io::Error>>;
     fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
+        if self.0 {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
     }
     fn call(&mut self, _: http::Uri) -> Self::Future {
         pending()
@@ -21,7 +25,7 @@ impl Service<http::Uri> for StalledConnector {
 #[tokio::test(start_paused = true)]
 async fn raw_connector_timeout_bounds_a_stalled_handshake() {
     let start = tokio::time::Instant::now();
-    let mut connector = ConnectTimeout(StalledConnector);
+    let mut connector = ConnectTimeout(StalledConnector(true));
     let error = connector
         .call("https://example.com".parse().unwrap())
         .await
@@ -33,9 +37,29 @@ async fn raw_connector_timeout_bounds_a_stalled_handshake() {
     );
 }
 
+#[test]
+fn connect_timeout_preserves_pending_readiness() {
+    let mut context = Context::from_waker(std::task::Waker::noop());
+    let mut connector = ConnectTimeout(StalledConnector(false));
+    assert!(connector.poll_ready(&mut context).is_pending());
+}
+
+#[tokio::test]
+async fn response_buffer_grows_only_when_needed_and_within_limit() {
+    let body = futures_util::stream::iter([
+        Ok(Bytes::from_static(b"ab")),
+        Ok(Bytes::from_static(b"c")),
+        Ok(Bytes::from_static(b"d")),
+    ]);
+    let buffered = buffer_response_body(body, 5).await.unwrap();
+    assert_eq!(buffered.as_ref(), b"abcd");
+    assert_eq!(buffered.try_into_mut().unwrap().capacity(), 4);
+}
+
 #[tokio::test]
 async fn buffered_file_enforces_advertised_length_with_margin() {
     let mut headers = http::HeaderMap::new();
+    assert_eq!(buffered_file_limit(&headers), 8 * 1024 * 1024);
     headers.insert(http::header::CONTENT_LENGTH, "3".parse().unwrap());
     let limit = buffered_file_limit(&headers);
     let at_limit = Bytes::from(vec![b'x'; 3 + 8192]);

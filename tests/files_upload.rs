@@ -221,6 +221,53 @@ async fn upload_hex_digits_at_end_appends_sha1() {
     );
 }
 
+#[tokio::test]
+async fn upload_with_supplied_checksum_ignores_empty_chunks_after_the_final_byte() {
+    struct KnownChecksum;
+    impl b2_sdk::UploadBody for KnownChecksum {
+        fn len(&self) -> Option<u64> {
+            Some(3)
+        }
+        fn replayable(&self) -> bool {
+            true
+        }
+        fn checksum(&self) -> Option<b2_sdk::types::Sha1Digest> {
+            Some(
+                b2_sdk::types::Sha1Digest::from_hex("a9993e364706816aba3e25717850c26c9cd0d89d")
+                    .unwrap(),
+            )
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            Box::pin(async {
+                let stream: RequestBody = Box::pin(futures_util::stream::iter([
+                    Ok(Bytes::from_static(b"a")),
+                    Ok(Bytes::from_static(b"bc")),
+                    Ok(Bytes::new()),
+                ]));
+                Ok(stream)
+            })
+        }
+    }
+    let mock = Arc::new(UploadMock::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    client
+        .files()
+        .upload(&bucket, "object", KnownChecksum, UploadOptions::default())
+        .await
+        .unwrap();
+    let uploads = mock.uploads.lock().unwrap();
+    let (_, headers, body) = &uploads[0];
+    assert_eq!(body.as_ref(), b"abc");
+    assert_eq!(headers["content-length"], "3");
+    assert_eq!(
+        headers["x-bz-content-sha1"],
+        "a9993e364706816aba3e25717850c26c9cd0d89d"
+    );
+}
+
 #[derive(Debug)]
 struct FailingBody;
 impl b2_sdk::files::upload::UploadBody for FailingBody {
@@ -1660,6 +1707,19 @@ async fn upload_does_not_accept_success_before_body_is_read() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "file",
+            Bytes::from_static(b"abc"),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert!(error.to_string().contains("before the body was consumed"));
 }
 
 #[cfg(feature = "simulator")]

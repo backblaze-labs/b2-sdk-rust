@@ -866,6 +866,21 @@ async fn truncated_buffered_responses_are_classified_as_unknown_outcomes() {
 }
 
 #[tokio::test]
+async fn response_bounds_accepts_the_exact_advertised_ceiling() {
+    let error = buffered_wire_response(
+        "/b2api/v4/b2_list_file_names",
+        Some(256 * 1024 * 1024),
+        |socket| socket.write_all(b"short"),
+    )
+    .await
+    .expect_err("the response ended before the advertised length");
+    assert_eq!(
+        b2_sdk::Error::from(error).kind(),
+        b2_sdk::ErrorKind::Timeout
+    );
+}
+
+#[tokio::test]
 async fn invalid_endpoint_is_rejected_by_both_streaming_entry_points() {
     use b2_sdk::transport::RequestBody;
     let transport = ReqwestTransport::new(HostPolicy::Strict).unwrap();
