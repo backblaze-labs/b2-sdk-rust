@@ -89,6 +89,41 @@ async fn callback_consuming_wakeup_does_not_hide_new_progress() {
     assert_eq!(second.unwrap().unwrap(), 2);
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn progress_worker_sleeps_after_delivering_pending_bytes() {
+    use std::time::Duration;
+
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let send = Mutex::new(Some(send));
+    let callback = Callback::new(move |_, _| {
+        if let Some(send) = send.lock().unwrap().take() {
+            let thread = std::fs::read_link("/proc/thread-self").unwrap();
+            let _ = send.send(std::path::Path::new("/proc").join(thread).join("stat"));
+        }
+    });
+    let mut guard = ProgressGuard::new(callback, 2).unwrap();
+    guard.reporter().add(1);
+    let stat = tokio::time::timeout(Duration::from_secs(3), receive)
+        .await
+        .expect("progress callback did not run")
+        .unwrap();
+
+    let parked = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let fields = std::fs::read_to_string(&stat).unwrap();
+            let (_, state) = fields.rsplit_once(") ").unwrap();
+            if state.starts_with("S ") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    guard.finish().await;
+    parked.expect("progress worker spun instead of sleeping after it caught up");
+}
+
 #[tokio::test]
 async fn terminal_count_includes_updates_before_stop() {
     use std::sync::atomic::{AtomicU64, Ordering};

@@ -77,6 +77,45 @@ async fn buffered_file_enforces_advertised_length_with_margin() {
     assert_eq!(buffered_file_limit(&headers), 64 * 1024 * 1024);
 }
 
+#[test]
+fn forward_proxy_flush_propagates_backpressure_and_errors() {
+    use hyper::rt::Write;
+    use std::io;
+    use std::pin::Pin;
+
+    struct BufferedConnection(bool);
+
+    impl Write for BufferedConnection {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            panic!("flush must not make a new write")
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if self.0 {
+                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+            }
+            self.0 = true;
+            Poll::Pending
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            panic!("flush must not shut the connection down")
+        }
+    }
+
+    let mut connection = super::ForwardProxyConnection(BufferedConnection(false));
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    assert!(Pin::new(&mut connection).poll_flush(&mut cx).is_pending());
+    let Poll::Ready(Err(error)) = Pin::new(&mut connection).poll_flush(&mut cx) else {
+        panic!("the proxy must forward the underlying flush error");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+}
+
 #[tokio::test]
 async fn forward_proxy_write_shutdown_reaches_the_peer() {
     use hyper::rt::Write;

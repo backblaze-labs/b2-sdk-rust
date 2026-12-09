@@ -89,14 +89,14 @@ struct ForwardProxyConnector {
     destination: http::Uri,
 }
 
-struct ForwardProxyConnection(RawConnection);
+struct ForwardProxyConnection<C>(C);
 
-impl Connection for ForwardProxyConnection {
+impl<C: Connection> Connection for ForwardProxyConnection<C> {
     fn connected(&self) -> Connected {
         self.0.connected().proxy(true)
     }
 }
-impl HyperRead for ForwardProxyConnection {
+impl<C: HyperRead + Unpin> HyperRead for ForwardProxyConnection<C> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -105,7 +105,7 @@ impl HyperRead for ForwardProxyConnection {
         Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
     }
 }
-impl HyperWrite for ForwardProxyConnection {
+impl<C: HyperWrite + Unpin> HyperWrite for ForwardProxyConnection<C> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -124,7 +124,7 @@ impl HyperWrite for ForwardProxyConnection {
     }
 }
 impl Service<http::Uri> for ForwardProxyConnector {
-    type Response = ForwardProxyConnection;
+    type Response = ForwardProxyConnection<RawConnection>;
     type Error = BoxError;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
