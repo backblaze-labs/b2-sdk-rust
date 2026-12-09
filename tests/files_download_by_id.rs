@@ -14,6 +14,7 @@ struct Mock {
     requests: Mutex<Vec<(String, String, String)>>,
     headers: Mutex<Vec<http::HeaderMap>>,
     payload: Option<(&'static [u8], &'static str)>,
+    file_ids: &'static [&'static str],
 }
 impl HttpTransport for Mock {
     fn execute(&self, _: Request<Bytes>) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
@@ -38,42 +39,45 @@ impl HttpTransport for Mock {
             .unwrap_or((b"abc", "a9993e364706816aba3e25717850c26c9cd0d89d"));
         let stream: ResponseBody =
             Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(bytes))]));
-        let response = Response::builder()
+        let mut response = Response::builder()
             .status(200)
             .header("content-length", bytes.len())
             .header("content-type", "text/plain")
-            .header("x-bz-file-id", "file-canary-sensitive")
-            .header("x-bz-content-sha1", digest)
-            .body(stream)
-            .unwrap();
+            .header("x-bz-content-sha1", digest);
+        for &file_id in self.file_ids {
+            response = response.header("x-bz-file-id", file_id);
+        }
+        let response = response.body(stream).unwrap();
         Box::pin(async move { Ok(response) })
     }
 }
 
 #[tokio::test]
 async fn download_by_id_returns_stream_and_metadata() {
-    let mock = Arc::new(Mock::default());
+    let mock = Arc::new(Mock {
+        file_ids: &["file-canary-sensitive"],
+        ..Mock::default()
+    });
     let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
         .await
         .unwrap();
     let file_id = FileId::new("a b+c/é").unwrap();
-    let mut reader = client
+    let result = client
         .files()
         .download_by_id(&file_id, DownloadOptions::default())
-        .await
-        .unwrap();
-    assert_eq!(reader.metadata().content_length, 3);
-    assert!(!format!("{:?}", reader.metadata()).contains("file-canary-sensitive"));
-    assert_eq!(
-        reader.metadata().content_type.as_deref(),
-        Some("text/plain")
+        .await;
+    let Err(error) = result else {
+        panic!("download by ID returned a reader for a different file version");
+    };
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(
+        error
+            .to_string()
+            .contains("response file ID does not match")
     );
-    assert_eq!(
-        reader.next().await.unwrap().unwrap(),
-        Bytes::from_static(b"abc")
-    );
-    assert!(reader.next().await.is_none());
-    assert_eq!(reader.verification(), Verification::Verified);
+    assert!(!error.is_retryable());
+    assert!(!error.to_string().contains("file-canary-sensitive"));
+    assert!(!format!("{error:?}").contains("file-canary-sensitive"));
     assert_eq!(
         mock.requests.lock().unwrap().as_slice(),
         &[(
@@ -82,6 +86,69 @@ async fn download_by_id_returns_stream_and_metadata() {
             "identity".into()
         )]
     );
+}
+
+#[tokio::test]
+async fn download_by_id_rejects_conflicting_response_ids() {
+    let mock = Mock {
+        file_ids: &["requested-file-id", "file-canary-sensitive"],
+        ..Mock::default()
+    };
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().transport(Arc::new(mock)),
+    )
+    .await
+    .unwrap();
+    let result = client
+        .files()
+        .download_by_id(
+            &FileId::new("requested-file-id").unwrap(),
+            DownloadOptions::default(),
+        )
+        .await;
+    let Err(error) = result else {
+        panic!("download by ID returned a reader with conflicting response file IDs");
+    };
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(!error.is_retryable());
+    assert!(!format!("{error} {error:?}").contains("file-canary-sensitive"));
+}
+
+#[tokio::test]
+async fn download_by_id_accepts_matching_or_absent_response_id() {
+    let file_id = FileId::new("file-canary-sensitive").unwrap();
+    for file_ids in [&["file-canary-sensitive"][..], &[]] {
+        let mock = Arc::new(Mock {
+            file_ids,
+            ..Mock::default()
+        });
+        let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+            .await
+            .unwrap();
+        let mut reader = client
+            .files()
+            .download_by_id(&file_id, DownloadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(reader.metadata().content_length, 3);
+        assert_eq!(
+            reader.metadata().file_id.as_ref().map(FileId::as_str),
+            file_ids.first().copied()
+        );
+        assert!(!format!("{:?}", reader.metadata()).contains("file-canary-sensitive"));
+        assert_eq!(
+            reader.metadata().content_type.as_deref(),
+            Some("text/plain")
+        );
+        assert_eq!(
+            reader.next().await.unwrap().unwrap(),
+            Bytes::from_static(b"abc")
+        );
+        assert!(reader.next().await.is_none());
+        assert_eq!(reader.verification(), Verification::Verified);
+    }
 }
 
 #[test]
@@ -664,7 +731,10 @@ async fn by_id_error_redacts_file_id() {
 async fn sse_c_headers_are_used_for_by_name_downloads() {
     use b2_sdk::encryption::SseCustomerKey;
     use b2_sdk::types::BucketName;
-    let mock = Arc::new(Mock::default());
+    let mock = Arc::new(Mock {
+        file_ids: &["file-canary-sensitive"],
+        ..Mock::default()
+    });
     let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
         .await
         .unwrap();
@@ -674,6 +744,10 @@ async fn sse_c_headers_are_used_for_by_name_downloads() {
         .download_content(&BucketName::new("bucket").unwrap(), "name", options)
         .await
         .unwrap();
+    assert_eq!(
+        reader.metadata().file_id.as_ref().map(FileId::as_str),
+        Some("file-canary-sensitive")
+    );
     drop(reader);
     let calls = mock.requests.lock().unwrap();
     assert_eq!(calls[0].0, "/file/bucket/name");

@@ -18,6 +18,8 @@ struct UploadMock {
     authorize_count: Mutex<usize>,
     diagnostic_echo: Mutex<Option<String>>,
     endpoint: Mutex<Option<String>>,
+    next_endpoint_bucket: Mutex<Option<&'static str>>,
+    response_length: Option<u64>,
     stall: std::sync::atomic::AtomicBool,
     started: tokio::sync::Notify,
 }
@@ -39,7 +41,13 @@ impl HttpTransport for UploadMock {
             let url = self.endpoint.lock().unwrap().clone().unwrap_or_else(|| {
                 format!("https://pod-000-1000-00.backblaze.com/upload/file/{n}")
             });
-            serde_json::json!({"bucketId":"4a48fe8875c6214145260818", "uploadUrl":url, "authorizationToken":"upload-token-canary"}).to_string()
+            let bucket = self
+                .next_endpoint_bucket
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or("4a48fe8875c6214145260818");
+            serde_json::json!({"bucketId":bucket, "uploadUrl":url, "authorizationToken":"upload-token-canary"}).to_string()
         } else {
             panic!("unexpected API request: {path}");
         };
@@ -60,6 +68,11 @@ impl HttpTransport for UploadMock {
             while let Some(chunk) = stream.next().await {
                 body.extend_from_slice(&chunk.map_err(|e| TransportError::new(e.to_string()))?);
             }
+            let stored_length = if parts.headers["x-bz-content-sha1"] == "hex_digits_at_end" {
+                body.len() - 40
+            } else {
+                body.len()
+            };
             self.uploads.lock().unwrap().push((
                 parts.uri.to_string(),
                 parts.headers,
@@ -91,9 +104,10 @@ impl HttpTransport for UploadMock {
                     ))
                     .unwrap());
             }
-            Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                "fixtures/v4/upload_file.json"
-            ))))
+            let mut response: serde_json::Value =
+                serde_json::from_str(include_str!("fixtures/v4/upload_file.json")).unwrap();
+            response["contentLength"] = self.response_length.unwrap_or(stored_length as u64).into();
+            Ok(Response::new(Bytes::from(response.to_string())))
         })
     }
 }
@@ -159,6 +173,82 @@ async fn upload_small_file_returns_version() {
         "a9993e364706816aba3e25717850c26c9cd0d89d"
     );
     assert_eq!(body.as_ref(), b"abc");
+}
+
+#[tokio::test]
+async fn upload_rejects_endpoint_for_another_bucket_before_sending_body() {
+    let mock = Arc::new(UploadMock {
+        next_endpoint_bucket: Mutex::new(Some("other-bucket")),
+        ..UploadMock::default()
+    });
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    let upload = || async {
+        client
+            .files()
+            .upload(
+                &bucket,
+                "file",
+                Bytes::from_static(b"abc"),
+                UploadOptions::default(),
+            )
+            .await
+    };
+
+    let error = upload()
+        .await
+        .expect_err("the SDK accepted an upload endpoint for a different bucket");
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(error.to_string().contains("upload endpoint bucket ID"));
+    assert!(!error.is_retryable());
+    for output in [error.to_string(), format!("{error:?}")] {
+        assert!(!output.contains("upload-token-canary"));
+        assert!(!output.contains("https://pod-000-1000-00.backblaze.com/upload/file/1"));
+    }
+    assert_eq!(*mock.upload_attempts.lock().unwrap(), 0);
+    assert_eq!(mock.api.lock().unwrap().len(), 1);
+
+    // The next upload must fetch a fresh URL, proving the rejected URL never entered the pool.
+    upload().await.unwrap();
+    assert_eq!(mock.api.lock().unwrap().len(), 2);
+    let uploads = mock.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(
+        uploads[0].0,
+        "https://pod-000-1000-00.backblaze.com/upload/file/2"
+    );
+}
+
+#[tokio::test]
+async fn upload_rejects_inconsistent_success_content_length() {
+    for reported_length in [2, 4] {
+        let mock = Arc::new(UploadMock {
+            response_length: Some(reported_length),
+            ..UploadMock::default()
+        });
+        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+            .await
+            .unwrap();
+        let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "file",
+                Bytes::from_static(b"abc"),
+                UploadOptions::default(),
+            )
+            .await
+            .expect_err("upload succeeded with a contradictory response content length");
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert!(error.to_string().contains("upload response content length"));
+        assert!(!error.is_retryable());
+        assert_eq!(*mock.upload_attempts.lock().unwrap(), 1);
+        let uploads = mock.uploads.lock().unwrap();
+        assert_eq!(uploads[0].2.as_ref(), b"abc");
+    }
 }
 
 #[test]
@@ -4567,7 +4657,7 @@ async fn malformed_part_endpoints_cause_cleanup_before_uploading_parts() {
         ),
         (
             200,
-            r#"{"uploadUrl":"http://b2sim.invalid/upload/part","authorizationToken":"bad\ntoken"}"#,
+            r#"{"fileId":"4_zbkt000000000000000000001_f0000000000000002","uploadUrl":"http://b2sim.invalid/upload/part","authorizationToken":"bad\ntoken"}"#,
             ErrorKind::InvalidConfig,
             "invalid part token",
         ),
@@ -4683,18 +4773,19 @@ async fn invalid_whole_file_upload_url_replies_are_never_used() {
         ),
         (
             200,
-            r#"{"bucketId":"bucket","uploadUrl":"http://b2sim.invalid/upload","authorizationToken":"bad\nvalue"}"#,
+            r#"{"bucketId":"BUCKET_ID","uploadUrl":"http://b2sim.invalid/upload","authorizationToken":"bad\nvalue"}"#,
             ErrorKind::InvalidConfig,
             "invalid upload authorization token",
         ),
     ] {
-        let sim = Simulator::new().with_failures(vec![ScriptedFailure {
+        let sim = Simulator::new();
+        let bucket = sim.seed("invalid-whole-file-upload-url");
+        let sim = sim.with_failures(vec![ScriptedFailure {
             endpoint: "b2_get_upload_url".into(),
             nth: 1,
             status,
-            body: body.into(),
+            body: body.replace("BUCKET_ID", bucket.as_str()),
         }]);
-        let bucket = sim.seed("invalid-whole-file-upload-url");
         let client = Client::new(
             "id",
             "secret",
@@ -4743,6 +4834,14 @@ async fn multipart_preserves_malformed_start_and_finish_diagnostics() {
             r#"{"fileId":"only-id"}"#,
             ErrorKind::Serialization,
             "invalid finish response",
+            false,
+        ),
+        (
+            "b2_finish_large_file",
+            400,
+            r#"{"code":"bad_request","message":"rejected finish"}"#,
+            ErrorKind::Api,
+            "bad_request",
             true,
         ),
         (
@@ -4788,7 +4887,10 @@ async fn multipart_preserves_malformed_start_and_finish_diagnostics() {
             sim.calls().get("b2_cancel_large_file"),
             cancels.then_some(&1)
         );
-        assert_eq!(sim.calls().get("b2_upload_part"), cancels.then_some(&2));
+        assert_eq!(
+            sim.calls().get("b2_upload_part"),
+            (endpoint == "b2_finish_large_file").then_some(&2)
+        );
     }
 }
 

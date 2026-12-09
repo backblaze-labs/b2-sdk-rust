@@ -72,8 +72,9 @@ impl std::ops::Deref for UploadResult {
 /// A replayable source must return the same bytes on every open until the upload completes.
 /// A supplied checksum must match the source bytes. Unknown-length sources are buffered in
 /// bounded slabs; source read errors remain available through the returned error's source.
-/// For known-length single-pass multipart uploads, the SDK reads the source once, omits an
-/// unavailable whole-file SHA-1, and can retry buffered parts without reopening the source.
+/// For known-length single-pass multipart uploads, the SDK reads the source once.
+/// It can retry buffered parts without reopening the source. A real finish digest can verify
+/// the streamed bytes even when the SDK starts the upload without a whole-file SHA-1.
 /// In-flight buffers are bounded by the configured concurrency and part size, in addition
 /// to caller-provided chunks.
 pub trait UploadBody: Send + Sync {
@@ -136,8 +137,9 @@ impl UploadBody for Bytes {
 ///
 /// The SDK reads the source once. Large uploads use bounded part buffers and may retain one
 /// additional lookahead slab; stream chunks supplied by the caller remain owned by the caller's
-/// stream and can be larger than a part. Without a supplied whole-file SHA-1, a multipart
-/// result reports whole-file verification as unavailable.
+/// stream and can be larger than a part. Without a supplied whole-file SHA-1, a matching
+/// real finish digest yields `UploadVerification::Verified`; without a service digest,
+/// verification is `UploadVerification::Unavailable`.
 ///
 /// ```no_run
 /// # async fn upload(client: &b2_sdk::Client, bucket: &b2_sdk::types::BucketId) -> Result<(), b2_sdk::Error> {
@@ -529,12 +531,15 @@ impl UploadOptions {
     /// listed parts in a bounded-memory pass, then reopens the body to upload missing parts.
     /// SSE-C requires the original key and its stable caller-assigned key ID. A failed or dropped
     /// known-length replayable upload remains unfinished and can incur storage charges until completed
-    /// or cancelled. A fresh upload from a non-replayable or unknown-length source is cancelled on
-    /// failure because it cannot be resumed; if cancellation fails, the error identifies the
-    /// unfinished file. On future drop,
-    /// cancellation is best effort and depends on the runtime remaining alive.
-    /// If the unfinished file has no whole-file checksum metadata, the result reports verification
-    /// unavailable, even though each reused and uploaded part is checked.
+    /// or cancelled. A fresh upload from a non-replayable or unknown-length source cannot be
+    /// resumed, so the SDK cancels it after failures that leave it unfinished. If cancellation
+    /// fails, the error identifies the unfinished file. After B2 acknowledges finish, the SDK
+    /// reconciles unusable response metadata without cancelling the possibly committed upload.
+    /// On future drop, cancellation is best effort and depends on the runtime remaining alive.
+    /// For a resumed upload, a matching whole-file SHA-1 digest from B2 reports
+    /// `UploadVerification::Verified` regardless of start metadata. Metadata alone leaves
+    /// whole-file verification `UploadVerification::Unavailable`, even though each reused
+    /// and uploaded part is checked.
     pub fn resume(mut self, enabled: bool) -> Self {
         self.resume = enabled;
         self
@@ -851,6 +856,11 @@ impl FilesClient {
         }
         let endpoint: UploadUrlResponse = serde_json::from_slice(response.body())
             .map_err(|_| Error::serialization("invalid upload endpoint response"))?;
+        if endpoint.bucket_id != *bucket {
+            return Err(Error::serialization(
+                "upload endpoint bucket ID does not match the requested bucket",
+            ));
+        }
         self.client.validate_upload_url(&endpoint.upload_url)?;
         Ok(endpoint)
     }
@@ -944,8 +954,14 @@ impl FilesClient {
                 "upload response arrived before the body was consumed",
             ));
         }
-        serde_json::from_slice(response.body())
-            .map_err(|_| Error::serialization("invalid upload response"))
+        let version: FileVersion = serde_json::from_slice(response.body())
+            .map_err(|_| Error::serialization("invalid upload response"))?;
+        if version.content_length != length {
+            return Err(Error::serialization(
+                "upload response content length does not match the uploaded length",
+            ));
+        }
+        Ok(version)
     }
 }
 

@@ -1773,11 +1773,11 @@ impl b2_sdk::transport::HttpTransport for HoldStartResponse {
     }
 }
 
-#[tokio::test]
-async fn cancellation_waits_for_started_file_id_then_cancels_it() {
+async fn cancel_during_multipart_start(
+    sim: &Simulator,
+    bucket: &b2_sdk::types::BucketId,
+) -> b2_sdk::sync::SyncError {
     use b2_sdk::sync::SyncCancellation;
-    let sim = Simulator::new();
-    let bucket = sim.seed("sync-cancel-inflight-start");
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let client = Client::new(
@@ -1799,6 +1799,7 @@ async fn cancellation_waits_for_started_file_id_then_cancels_it() {
     let path = root.path().to_owned();
     let token = SyncCancellation::new();
     let options = SyncOptions::default().cancellation(token.clone());
+    let bucket = bucket.clone();
     let mut job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
         .await
@@ -1817,11 +1818,66 @@ async fn cancellation_waits_for_started_file_id_then_cancels_it() {
         .unwrap()
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::Cancelled);
-    assert!(error.result().failed().is_empty());
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_upload_part"), None);
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
+    error
+}
+
+#[tokio::test]
+async fn cancellation_waits_for_started_file_id_then_cancels_it() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("sync-cancel-inflight-start");
+    let error = cancel_during_multipart_start(&sim, &bucket).await;
+    assert!(error.result().failed().is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_preserves_unfinished_file_id_when_multipart_cleanup_fails() {
+    use b2_sdk::transport::{HttpTransport, ScriptedFailure};
+
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_cancel_large_file",
+        1,
+        400,
+        "bad_request",
+        "cancel refused",
+    )]);
+    let bucket = sim.seed("sync-cancel-inflight-start-cleanup-failure");
+    let error = cancel_during_multipart_start(&sim, &bucket).await;
+    assert!(
+        error.to_string().contains(
+            "sync cancelled; multipart cleanup failed or timed out; remote outcome may be unknown"
+        ),
+        "unexpected cancellation error: {error}"
+    );
+
+    let request = http::Request::post("/b2api/v4/b2_list_unfinished_large_files")
+        .header("authorization", "simulator-token")
+        .body(bytes::Bytes::from(
+            serde_json::json!({"bucketId": bucket}).to_string(),
+        ))
+        .unwrap();
+    let response = sim.execute(request).await.unwrap();
+    assert!(response.status().is_success());
+    let listing: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    let unfinished_id = listing["files"][0]["fileId"]
+        .as_str()
+        .expect("the rejected cancellation must leave an unfinished file");
+
+    let [failure] = error.result().failed() else {
+        panic!(
+            "expected one failed sync path, got {:?}",
+            error.result().failed()
+        );
+    };
+    assert_eq!(failure.path(), std::path::Path::new("large"));
+    assert_eq!(failure.error().kind(), b2_sdk::ErrorKind::Cancelled);
+    assert_eq!(
+        failure.error().orphaned_file_id().map(|id| id.as_str()),
+        Some(unfinished_id)
+    );
 }
 
 #[tokio::test]

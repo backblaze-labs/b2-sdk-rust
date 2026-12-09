@@ -383,13 +383,26 @@ async fn assert_resume_existing(
     use b2_sdk::transport::HttpTransport;
     let sim = Simulator::new();
     let bucket = sim.seed("resume-real-parts");
+    let mut file_info = serde_json::json!({});
+    if sse_key.is_some() {
+        file_info["sse_c_key_id"] = serde_json::json!("key-label");
+    }
+    if include_sha {
+        file_info["large_file_sha1"] =
+            serde_json::json!("0b1c80fbc690be23701f18f88d440ceb491130a1");
+    }
     let request = http::Request::builder()
         .method("POST")
         .uri("/b2api/v4/b2_start_large_file")
         .header("authorization", "simulator-token")
         .body(Bytes::from(
-            serde_json::json!({"bucketId":bucket,"fileName":"target","contentType":"b2/x-auto"})
-                .to_string(),
+            serde_json::json!({
+                "bucketId": bucket,
+                "fileName": "target",
+                "contentType": "b2/x-auto",
+                "fileInfo": file_info,
+            })
+            .to_string(),
         ))
         .unwrap();
     let response = sim.execute(request).await.unwrap();
@@ -415,17 +428,7 @@ async fn assert_resume_existing(
         file_id: file_id.clone(),
         encryption_mode: encryption_mode.to_owned(),
         content_type: content_type.to_owned(),
-        file_info: {
-            let mut info = serde_json::json!({});
-            if sse_key.is_some() {
-                info["sse_c_key_id"] = serde_json::json!("key-label");
-            }
-            if include_sha {
-                info["large_file_sha1"] =
-                    serde_json::json!("0b1c80fbc690be23701f18f88d440ceb491130a1");
-            }
-            info
-        },
+        file_info,
         legal_hold: serde_json::json!({"isClientAuthorizedToRead":true,"value":"on"}),
         secure_parts: std::sync::atomic::AtomicUsize::new(0),
         finish_bodies: std::sync::Mutex::new(Vec::new()),
@@ -462,13 +465,14 @@ async fn assert_resume_existing(
         .await
         .unwrap();
     assert_eq!(result.file_id.as_str(), file_id);
+    assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
+    assert_eq!(
+        result.file_info.contains_key("large_file_sha1"),
+        include_sha
+    );
     assert_eq!(
         result.whole_file_verification(),
-        if include_sha {
-            b2_sdk::UploadVerification::Verified
-        } else {
-            b2_sdk::UploadVerification::Unavailable
-        }
+        b2_sdk::UploadVerification::Unavailable
     );
     assert_eq!(
         transport
@@ -533,7 +537,7 @@ async fn resume_matching_retention_succeeds() {
 }
 
 #[tokio::test]
-async fn resume_same_options_with_sdk_info_keys_succeeds() {
+async fn resume_same_options_with_sdk_info_keys_succeeds_without_whole_file_verification() {
     assert_resume_existing("SSE-C", "b2/x-auto", Some(resume_key()), None, false, true).await;
 }
 
@@ -2129,8 +2133,7 @@ async fn fresh_unknown_single_pass_resume_cancel_failure_reports_orphan_id() {
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
 }
 
-#[tokio::test]
-async fn resume_without_unfinished_keeps_d7_single_pass_behavior() {
+async fn assert_new_single_pass_without_service_digest(resume: bool) {
     let sim = Simulator::new();
     let bucket = sim.seed("resume-single-pass-new");
     let transport = Arc::new(NoUnfinished {
@@ -2158,7 +2161,7 @@ async fn resume_without_unfinished_keeps_d7_single_pass_behavior() {
             &bucket,
             "target",
             source,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default().part_size(5_000_000).resume(resume),
         )
         .await
         .unwrap();
@@ -2167,8 +2170,19 @@ async fn resume_without_unfinished_keeps_d7_single_pass_behavior() {
         result.whole_file_verification(),
         b2_sdk::UploadVerification::Unavailable
     );
+    assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
     assert!(!result.file_info.contains_key("large_file_sha1"));
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+}
+
+#[tokio::test]
+async fn resume_without_unfinished_keeps_d7_single_pass_behavior() {
+    assert_new_single_pass_without_service_digest(true).await;
+}
+
+#[tokio::test]
+async fn fresh_known_single_pass_without_service_digest_reports_unavailable() {
+    assert_new_single_pass_without_service_digest(false).await;
 }
 
 async fn seed_unfinished_part(sim: &Simulator, bucket: &b2_sdk::types::BucketId) -> String {
@@ -3671,4 +3685,480 @@ async fn resume_rechecks_the_reopened_source_before_reusing_a_part() {
     assert_eq!(opened.load(Ordering::SeqCst), 2);
     assert_eq!(sim.calls().get("b2_upload_part"), None);
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MultipartReply {
+    MalformedFinish,
+    InvalidFinishMetadata(&'static str, &'static str),
+    ServiceDigest(&'static str),
+    ReconciledServiceDigest,
+    WrongLength,
+    WrongPartFile,
+    MissingPartFile,
+}
+
+#[derive(Debug)]
+struct MultipartReplies {
+    sim: Simulator,
+    reply: MultipartReply,
+}
+
+impl b2_sdk::transport::HttpTransport for MultipartReplies {
+    fn execute(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        let is_finish = request.uri().path().ends_with("/b2_finish_large_file");
+        let is_lookup = request.uri().path().ends_with("/b2_get_file_info");
+        let is_part_url = request.uri().path().ends_with("/b2_get_upload_part_url");
+        Box::pin(async move {
+            let mut response = self.sim.execute(request).await?;
+            if !response.status().is_success() {
+                return Ok(response);
+            }
+            let change = match self.reply {
+                MultipartReply::MalformedFinish if is_finish => {
+                    ("uploadTimestamp", "not a timestamp".into())
+                }
+                MultipartReply::InvalidFinishMetadata(field, value) if is_finish => {
+                    (field, value.into())
+                }
+                MultipartReply::ServiceDigest(digest) if is_finish => {
+                    ("contentSha1", digest.into())
+                }
+                MultipartReply::ReconciledServiceDigest if is_finish => {
+                    return Err(b2_sdk::transport::TransportError::outcome_unknown(
+                        "response lost after finish",
+                    ));
+                }
+                MultipartReply::ReconciledServiceDigest if is_lookup => (
+                    "contentSha1",
+                    "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6".into(),
+                ),
+                MultipartReply::WrongLength if is_finish => ("contentLength", 5_000_000.into()),
+                MultipartReply::WrongPartFile if is_part_url => ("fileId", "other-file".into()),
+                MultipartReply::MissingPartFile if is_part_url => {
+                    ("fileId", serde_json::Value::Null)
+                }
+                _ => return Ok(response),
+            };
+            let mut value: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+            if change.1.is_null() {
+                value.as_object_mut().unwrap().remove(change.0);
+            } else {
+                value[change.0] = change.1;
+            }
+            *response.body_mut() = Bytes::from(value.to_string());
+            Ok(response)
+        })
+    }
+
+    fn execute_upload(
+        &self,
+        request: http::Request<b2_sdk::transport::RequestBody>,
+    ) -> b2_sdk::transport::BoxFuture<
+        '_,
+        Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+    > {
+        self.sim.execute_upload(request)
+    }
+}
+
+async fn client_with_multipart_reply(sim: &Simulator, reply: MultipartReply) -> Client {
+    Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(MultipartReplies {
+                sim: sim.clone(),
+                reply,
+            }))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn multipart_malformed_finish_reconciles_committed_file_without_cancelling() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("malformed-finish");
+    let client = client_with_multipart_reply(&sim, MultipartReply::MalformedFinish).await;
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default().part_size(5_000_000),
+        )
+        .await;
+    let calls = sim.calls();
+    assert_eq!(calls.get("b2_cancel_large_file"), None, "{result:?}");
+    assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
+    assert_eq!(calls.get("b2_get_file_info"), Some(&1));
+    let result = result.unwrap();
+    assert_eq!(result.action, b2_sdk::types::FileAction::Upload);
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::UploadVerification::Unavailable
+    );
+}
+
+#[tokio::test]
+async fn multipart_finish_reconciles_invalid_version_metadata() {
+    for (field, value) in [
+        ("fileId", "other-file"),
+        ("action", "hide"),
+        ("contentSha1", "hex_digits_at_end"),
+    ] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("finish-wrong-identity");
+        let client =
+            client_with_multipart_reply(&sim, MultipartReply::InvalidFinishMetadata(field, value))
+                .await;
+        let result = client
+            .files()
+            .upload(
+                &bucket,
+                "target",
+                Bytes::from(vec![1; 5_000_001]),
+                UploadOptions::default().part_size(5_000_000),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.file_id.as_str(), "other-file");
+        assert_eq!(result.action, b2_sdk::types::FileAction::Upload);
+        assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
+        assert_eq!(
+            result.whole_file_verification(),
+            b2_sdk::UploadVerification::Unavailable
+        );
+        assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    }
+}
+
+#[tokio::test]
+async fn multipart_malformed_finish_with_inconclusive_lookup_does_not_report_orphan() {
+    let sim = Simulator::new().with_failures(vec![b2_sdk::transport::ScriptedFailure::new(
+        "b2_get_file_info",
+        1,
+        404,
+        "not_found",
+        "file not found",
+    )]);
+    let bucket = sim.seed("malformed-finish-missing-info");
+    let client = client_with_multipart_reply(&sim, MultipartReply::MalformedFinish).await;
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default().part_size(5_000_000),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert_eq!(error.orphaned_file_id(), None);
+    let calls = sim.calls();
+    assert_eq!(calls.get("b2_cancel_large_file"), None);
+    assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
+    assert_eq!(calls.get("b2_get_file_info"), Some(&1));
+}
+
+#[tokio::test]
+async fn multipart_resume_checks_service_digest_without_start_digest() {
+    // SHA-1 of 5,000,001 bytes of 0x01.
+    let matching = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6";
+    for (digest, expected) in [
+        (matching, Ok(b2_sdk::UploadVerification::Verified)),
+        (
+            "0000000000000000000000000000000000000000",
+            Err(b2_sdk::ErrorKind::ChecksumMismatch),
+        ),
+        ("none", Ok(b2_sdk::UploadVerification::Unavailable)),
+    ] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("resume-service-digest");
+        let id = seed_unfinished_part(&sim, &bucket).await;
+        let client = client_with_multipart_reply(&sim, MultipartReply::ServiceDigest(digest)).await;
+        let result = client
+            .files()
+            .upload(
+                &bucket,
+                "target",
+                Bytes::from(vec![1; 5_000_001]),
+                UploadOptions::default().part_size(5_000_000).resume(true),
+            )
+            .await;
+        assert_eq!(
+            sim.calls().get("b2_finish_large_file"),
+            Some(&1),
+            "{digest}"
+        );
+        assert_eq!(sim.calls().get("b2_get_file_info"), None, "{digest}");
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), None, "{digest}");
+        match expected {
+            Ok(verification) => {
+                let result = result.unwrap();
+                assert_eq!(result.file_id.as_str(), id);
+                assert!(!result.file_info.contains_key("large_file_sha1"));
+                assert_eq!(result.whole_file_verification(), verification, "{digest}");
+            }
+            Err(kind) => {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), kind, "{error}");
+                assert_eq!(error.orphaned_file_id(), None);
+                assert_eq!(
+                    error.to_string(),
+                    "checksum mismatch: finished file checksum does not match"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn multipart_known_single_pass_rejects_service_digest_mismatch_without_cancelling() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("finish-single-pass-wrong-digest");
+    let client = client_with_multipart_reply(
+        &sim,
+        MultipartReply::ServiceDigest("0000000000000000000000000000000000000000"),
+    )
+    .await;
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            KnownSinglePass {
+                bytes: Bytes::from(vec![1; 5_000_001]),
+                opens: opens.clone(),
+            },
+            UploadOptions::default().part_size(5_000_000),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+    assert_eq!(
+        error.to_string(),
+        "checksum mismatch: finished file checksum does not match"
+    );
+    assert_eq!(error.orphaned_file_id(), None);
+    assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let calls = sim.calls();
+    assert_eq!(calls.get("b2_start_large_file"), Some(&1));
+    assert_eq!(calls.get("b2_upload_part"), Some(&2));
+    assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
+    assert_eq!(calls.get("b2_get_file_info"), None);
+    assert_eq!(calls.get("b2_cancel_large_file"), None);
+}
+
+#[tokio::test]
+async fn multipart_known_and_unknown_single_pass_verify_matching_service_digest() {
+    // SHA-1 of 5,000,001 bytes of 0x01.
+    let matching = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6";
+    let sim = Simulator::new();
+    let bucket = sim.seed("finish-stream-service-digest");
+    let client = client_with_multipart_reply(&sim, MultipartReply::ServiceDigest(matching)).await;
+    let source = Bytes::from(vec![1; 5_000_001]);
+    let options = UploadOptions::default().part_size(5_000_000);
+    let known = client
+        .files()
+        .upload(
+            &bucket,
+            "known",
+            KnownSinglePass {
+                bytes: source.clone(),
+                opens: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            },
+            options.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(!known.file_info.contains_key("large_file_sha1"));
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(source.slice(..5_000_000)),
+        Ok(source.slice(5_000_000..)),
+    ]));
+    let streamed = client
+        .files()
+        .upload(&bucket, "streamed", stream, options)
+        .await
+        .unwrap();
+    assert_eq!(streamed.content_length, known.content_length);
+    assert_eq!(streamed.content_sha1.to_string(), matching);
+    assert!(!streamed.file_info.contains_key("large_file_sha1"));
+    assert_eq!(
+        known.whole_file_verification(),
+        b2_sdk::UploadVerification::Verified
+    );
+    assert_eq!(
+        streamed.whole_file_verification(),
+        b2_sdk::UploadVerification::Verified
+    );
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&4));
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+}
+
+#[test]
+fn resume_rustdoc_distinguishes_service_digest_from_start_metadata() {
+    let source = include_str!("../src/files/upload.rs");
+    let (before_resume, _) = source.split_once("pub fn resume(").unwrap();
+    let (_, docs) = before_resume
+        .rsplit_once("/// Reuse compatible parts of an unfinished large upload")
+        .unwrap();
+    let docs = docs.replace("///", " ");
+    let docs = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(docs.contains("matching whole-file SHA-1 digest from B2 reports"));
+    assert!(docs.contains("`UploadVerification::Verified` regardless of start metadata"));
+    assert!(docs.contains(
+        "Metadata alone leaves whole-file verification `UploadVerification::Unavailable`"
+    ));
+    assert!(docs.contains(
+        "After B2 acknowledges finish, the SDK reconciles unusable response metadata without cancelling the possibly committed upload."
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn multipart_resume_reconciles_service_digest_without_start_digest() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("resume-reconciled-service-digest");
+    let id = seed_unfinished_part(&sim, &bucket).await;
+    let client = client_with_multipart_reply(&sim, MultipartReply::ReconciledServiceDigest).await;
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "target",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default().part_size(5_000_000).resume(true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.file_id.as_str(), id);
+    assert!(!result.file_info.contains_key("large_file_sha1"));
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::UploadVerification::Verified
+    );
+    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+    assert_eq!(sim.calls().get("b2_get_file_info"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+}
+
+#[tokio::test]
+async fn multipart_finish_rejects_contradictory_length_without_cancelling() {
+    for known_length in [true, false] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("finish-wrong-length");
+        let client = client_with_multipart_reply(&sim, MultipartReply::WrongLength).await;
+        let source = Bytes::from(vec![1; 5_000_001]);
+        let digest =
+            b2_sdk::types::Sha1Digest::from_hex("226499fa5550aa7c8bdc9bf23d3019cf42d80ed6")
+                .unwrap();
+        let options = UploadOptions::default()
+            .part_size(5_000_000)
+            .whole_file_sha1(digest);
+        let result = if known_length {
+            client
+                .files()
+                .upload(&bucket, "target", source, options)
+                .await
+        } else {
+            let body = b2_sdk::UploadStream::new(futures_util::stream::iter([Ok(source)]));
+            client
+                .files()
+                .upload(&bucket, "target", body, options)
+                .await
+        };
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::ChecksumMismatch);
+        assert_eq!(error.orphaned_file_id(), None);
+        assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
+    }
+}
+
+#[tokio::test]
+async fn multipart_part_endpoint_requires_matching_file_before_post() {
+    for reply in [
+        MultipartReply::WrongPartFile,
+        MultipartReply::MissingPartFile,
+    ] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("wrong-part-endpoint");
+        let client = client_with_multipart_reply(&sim, reply).await;
+        let error = client
+            .files()
+            .upload(
+                &bucket,
+                "target",
+                Bytes::from(vec![1; 5_000_001]),
+                UploadOptions::default().part_size(5_000_000).concurrency(1),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert!(!error.is_retryable());
+        assert!(!error.to_string().contains("simulator-token"));
+        assert!(!error.to_string().contains("b2sim.invalid"));
+        let calls = sim.calls();
+        assert_eq!(calls.get("b2_upload_part"), None);
+        assert_eq!(calls.get("b2_finish_large_file"), None);
+        assert_eq!(calls.get("b2_cancel_large_file"), Some(&1));
+    }
+}
+
+#[test]
+fn upload_stream_rustdoc_describes_service_digest_verification() {
+    let source = include_str!("../src/files/upload.rs");
+    let (docs, _) = source.split_once("pub struct UploadStream").unwrap();
+    let (_, docs) = docs.rsplit_once("/// A single-use upload source").unwrap();
+    let docs = docs.replace("///", " ");
+    let docs = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(docs.contains("a matching real finish digest yields `UploadVerification::Verified`"));
+    assert!(
+        docs.contains(
+            "without a service digest, verification is `UploadVerification::Unavailable`"
+        )
+    );
+}
+
+#[tokio::test]
+async fn upload_stream_with_matching_finish_digest_is_verified() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("stream-finish-digest");
+    let matching = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6";
+    let client = client_with_multipart_reply(&sim, MultipartReply::ServiceDigest(matching)).await;
+    let bytes = Bytes::from(vec![1; 5_000_001]);
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(bytes.slice(..5_000_000)),
+        Ok(bytes.slice(5_000_000..)),
+    ]));
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "streamed",
+            stream,
+            UploadOptions::default().part_size(5_000_000),
+        )
+        .await
+        .unwrap();
+    assert!(!result.file_info.contains_key("large_file_sha1"));
+    assert_eq!(result.content_sha1.to_string(), matching);
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::UploadVerification::Verified
+    );
 }

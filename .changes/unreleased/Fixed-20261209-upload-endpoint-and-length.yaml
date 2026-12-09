@@ -1,0 +1,2 @@
+kind: Fixed
+body: Reject upload endpoints for a different bucket and successful upload responses whose content length differs from the number of bytes sent.
