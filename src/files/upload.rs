@@ -72,8 +72,9 @@ impl std::ops::Deref for UploadResult {
 /// A replayable source must return the same bytes on every open until the upload completes.
 /// A supplied checksum must match the source bytes. Unknown-length sources are buffered in
 /// bounded slabs; source read errors remain available through the returned error's source.
-/// For known-length single-pass multipart uploads, the SDK reads the source once, omits an
-/// unavailable whole-file SHA-1, and can retry buffered parts without reopening the source.
+/// For known-length single-pass multipart uploads, the SDK reads the source once.
+/// It can retry buffered parts without reopening the source. A real finish digest can verify
+/// the streamed bytes even when the SDK starts the upload without a whole-file SHA-1.
 /// In-flight buffers are bounded by the configured concurrency and part size, in addition
 /// to caller-provided chunks.
 pub trait UploadBody: Send + Sync {
@@ -529,10 +530,11 @@ impl UploadOptions {
     /// listed parts in a bounded-memory pass, then reopens the body to upload missing parts.
     /// SSE-C requires the original key and its stable caller-assigned key ID. A failed or dropped
     /// known-length replayable upload remains unfinished and can incur storage charges until completed
-    /// or cancelled. A fresh upload from a non-replayable or unknown-length source is cancelled on
-    /// failure because it cannot be resumed; if cancellation fails, the error identifies the
-    /// unfinished file. On future drop,
-    /// cancellation is best effort and depends on the runtime remaining alive.
+    /// or cancelled. A fresh upload from a non-replayable or unknown-length source cannot be
+    /// resumed, so the SDK cancels it after failures that leave it unfinished. If cancellation
+    /// fails, the error identifies the unfinished file. After B2 acknowledges finish, the SDK
+    /// reconciles unusable response metadata without cancelling the possibly committed upload.
+    /// On future drop, cancellation is best effort and depends on the runtime remaining alive.
     /// For a resumed upload, a matching whole-file SHA-1 digest from B2 reports
     /// `UploadVerification::Verified` regardless of start metadata. Metadata alone leaves
     /// whole-file verification `UploadVerification::Unavailable`, even though each reused

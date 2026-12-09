@@ -619,13 +619,13 @@ impl FilesClient {
             )
             .await;
         let result = match result {
-            Ok(hashes) => {
+            Ok((hashes, streamed_digest)) => {
                 self.finish_large(
                     &id,
                     hashes,
                     FinishIdentity {
                         length,
-                        digest,
+                        digest: Some(streamed_digest),
                         started_here: existing.is_none(),
                     },
                     &mut guard.id,
@@ -644,12 +644,13 @@ impl FilesClient {
                 .map(|(version, _)| UploadResult::new(version, UploadVerification::Unavailable));
         }
         guard.id = None;
+        let recorded_at_start = existing.is_none() && digest.is_some();
         result.map(|(version, evidence_verified)| {
             let service_digest =
                 matches!(version.content_sha1, crate::types::ContentSha1::Digest(_));
             UploadResult::new(
                 version,
-                if evidence_verified && (existing.is_none() || service_digest) {
+                if evidence_verified && (recorded_at_start || service_digest) {
                     UploadVerification::Verified
                 } else {
                     UploadVerification::Unavailable
@@ -925,7 +926,7 @@ impl FilesClient {
         body: &B,
         settings: PartUploadSettings<'_>,
         tasks: &mut tokio::task::JoinSet<Result<(), Error>>,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<(Vec<String>, Sha1Digest), Error> {
         let PartUploadSettings {
             length,
             part_size,
@@ -940,7 +941,7 @@ impl FilesClient {
             .await
             .map_err(|e| Error::stream_io("opening upload body failed").with_source(Box::new(e)))?;
         let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
-        let result: Result<Vec<String>, Error> = async {
+        let result: Result<(Vec<String>, Sha1Digest), Error> = async {
             let mut remainder = Bytes::new();
             let mut remaining = length;
             let mut hashes = Vec::new();
@@ -1028,9 +1029,8 @@ impl FilesClient {
                     return Err(Error::stream_io("upload body exceeds declared length"));
                 }
             }
-            if expected_digest
-                .is_some_and(|expected| Sha1Digest(whole_hash.finalize().into()) != expected)
-            {
+            let digest = Sha1Digest(whole_hash.finalize().into());
+            if expected_digest.is_some_and(|expected| digest != expected) {
                 return Err(Error::checksum_mismatch(
                     "upload source changed or checksum did not match",
                 ));
@@ -1038,7 +1038,7 @@ impl FilesClient {
             while let Some(joined) = tasks.join_next().await {
                 check_part_task(joined)?;
             }
-            Ok(hashes)
+            Ok((hashes, digest))
         }
         .await;
         if result.is_err() {
