@@ -4452,7 +4452,7 @@ async fn malformed_part_endpoints_cause_cleanup_before_uploading_parts() {
         ),
         (
             200,
-            r#"{"uploadUrl":"http://b2sim.invalid/upload/part","authorizationToken":"bad\ntoken"}"#,
+            r#"{"fileId":"4_zbkt000000000000000000001_f0000000000000002","uploadUrl":"http://b2sim.invalid/upload/part","authorizationToken":"bad\ntoken"}"#,
             ErrorKind::InvalidConfig,
             "invalid part token",
         ),
@@ -4628,6 +4628,14 @@ async fn multipart_preserves_malformed_start_and_finish_diagnostics() {
             r#"{"fileId":"only-id"}"#,
             ErrorKind::Serialization,
             "invalid finish response",
+            false,
+        ),
+        (
+            "b2_finish_large_file",
+            400,
+            r#"{"code":"bad_request","message":"rejected finish"}"#,
+            ErrorKind::Api,
+            "bad_request",
             true,
         ),
         (
@@ -4673,7 +4681,10 @@ async fn multipart_preserves_malformed_start_and_finish_diagnostics() {
             sim.calls().get("b2_cancel_large_file"),
             cancels.then_some(&1)
         );
-        assert_eq!(sim.calls().get("b2_upload_part"), cancels.then_some(&2));
+        assert_eq!(
+            sim.calls().get("b2_upload_part"),
+            (endpoint == "b2_finish_large_file").then_some(&2)
+        );
     }
 }
 

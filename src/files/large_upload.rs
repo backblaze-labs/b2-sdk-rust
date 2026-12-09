@@ -491,10 +491,9 @@ impl FilesClient {
                 .file_info
                 .push(("large_file_sha1".into(), digest.to_string()));
         }
-        let whole_file_verified = digest.is_some()
-            && existing
-                .as_ref()
-                .is_none_or(|(_, _, stored, _)| stored.is_some());
+        let started_with_digest = existing
+            .as_ref()
+            .is_none_or(|(_, _, stored, _)| stored.is_some());
         let mut start_completion = None;
         let (id, secure_headers) = if let Some((id, _, _, _)) = &existing {
             (
@@ -649,9 +648,11 @@ impl FilesClient {
         }
         guard.id = None;
         result.map(|(version, evidence_verified)| {
+            let service_digest =
+                matches!(version.content_sha1, crate::types::ContentSha1::Digest(_));
             UploadResult::new(
                 version,
-                if whole_file_verified && evidence_verified {
+                if evidence_verified && (started_with_digest || service_digest) {
                     UploadVerification::Verified
                 } else {
                     UploadVerification::Unavailable
@@ -1050,8 +1051,7 @@ impl FilesClient {
         result
     }
 
-    // The boolean records whether reconciliation established content identity with a service digest.
-    // A normal successful finish retains the caller’s existing verification decision.
+    // The boolean records whether finish evidence supports whole-file verification.
     pub(super) async fn finish_large(
         &self,
         id: &FileId,
@@ -1065,6 +1065,41 @@ impl FilesClient {
         // that may already be finished. Restore cleanup if the first finish was
         // rejected or the reconciliation lookup reports the file missing.
         let armed_cleanup = cleanup_id.take();
+        let is_finished = |file: &FileVersion| {
+            file.file_id == *id && matches!(file.action, crate::types::FileAction::Upload)
+        };
+        let get_info = || async {
+            let payload = serde_json::json!({"fileId":id}).to_string();
+            let response = self
+                .client
+                .send_api("b2_get_file_info", Bytes::from(payload))
+                .await
+                .map_err(|e| self.client.upload_operation_error(e, None))?;
+            if !response.status().is_success() {
+                return Err(self
+                    .client
+                    .upload_response_error(&response, &[], None, false));
+            }
+            let file: FileVersion = serde_json::from_slice(response.body())
+                .map_err(|_| Error::serialization("invalid file info response"))?;
+            // Start metadata is sufficient only for the writer that created this ID.
+            // On a resumed ID it can survive another writer replacing the parts.
+            let matches = is_finished(&file)
+                && file.content_length == identity.length
+                && identity
+                    .digest
+                    .is_some_and(|expected| match file.content_sha1 {
+                        crate::types::ContentSha1::Digest(actual) => actual == expected,
+                        crate::types::ContentSha1::None if identity.started_here => {
+                            file.file_info.get("large_file_sha1").is_some_and(|stored| {
+                                stored.eq_ignore_ascii_case(&expected.to_string())
+                            })
+                        }
+                        _ => false,
+                    });
+            let verified = matches!(file.content_sha1, crate::types::ContentSha1::Digest(_));
+            Ok(matches.then_some((file, verified)))
+        };
         let result = crate::retry::run_finish_with_outcome(
             policy,
             sleeper,
@@ -1080,47 +1115,40 @@ impl FilesClient {
                         .client
                         .upload_response_error(&response, &[], None, false));
                 }
-                serde_json::from_slice(response.body())
-                    .map(|file| (file, true))
-                    .map_err(|_| Error::serialization("invalid finish response"))
+                // A 2xx acknowledges finish even when its metadata is unusable.
+                Ok(serde_json::from_slice(response.body())
+                    .ok()
+                    .filter(is_finished)
+                    .map(|file| (file, true)))
             },
-            || async {
-                let payload = serde_json::json!({"fileId":id}).to_string();
-                let response = self
-                    .client
-                    .send_api("b2_get_file_info", Bytes::from(payload))
-                    .await
-                    .map_err(|e| self.client.upload_operation_error(e, None))?;
-                if !response.status().is_success() {
-                    return Err(self
-                        .client
-                        .upload_response_error(&response, &[], None, false));
+            || async { Ok(get_info().await?.map(Some)) },
+        )
+        .await;
+        match result {
+            Ok(Some((file, verified))) => {
+                if file.content_length != identity.length {
+                    return Err(Error::checksum_mismatch(
+                        "finished file length does not match",
+                    ));
                 }
-                let file: FileVersion = serde_json::from_slice(response.body())
-                    .map_err(|_| Error::serialization("invalid file info response"))?;
-                // Start metadata is sufficient only for the writer that created this ID.
-                // On a resumed ID it can survive another writer replacing the parts.
-                let matches = file.file_id == *id
-                    && matches!(file.action, crate::types::FileAction::Upload)
-                    && file.content_length == identity.length
+                let verified = verified
                     && identity
                         .digest
                         .is_some_and(|expected| match file.content_sha1 {
                             crate::types::ContentSha1::Digest(actual) => actual == expected,
-                            crate::types::ContentSha1::None if identity.started_here => {
-                                file.file_info.get("large_file_sha1").is_some_and(|stored| {
-                                    stored.eq_ignore_ascii_case(&expected.to_string())
-                                })
-                            }
-                            _ => false,
+                            _ => true,
                         });
-                let verified = matches!(file.content_sha1, crate::types::ContentSha1::Digest(_));
-                Ok(matches.then_some((file, verified)))
-            },
-        )
-        .await;
-        match result {
-            Ok(file) => Ok(file),
+                Ok((file, verified))
+            }
+            Ok(None) => {
+                // B2 acknowledged finish. Only read the file back; even a failed lookup
+                // cannot justify cancelling an upload that may have committed.
+                get_info()
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| Error::serialization("invalid finish response"))
+            }
             Err(crate::retry::FinishFailure::BeforeReconciliation(error)) => {
                 *cleanup_id = armed_cleanup;
                 Err(error)
@@ -1349,7 +1377,7 @@ impl FilesClient {
         result.map(|(version, evidence_verified)| {
             UploadResult::new(
                 version,
-                if expected_digest.is_some() && evidence_verified {
+                if evidence_verified {
                     UploadVerification::Verified
                 } else {
                     UploadVerification::Unavailable
@@ -1399,6 +1427,11 @@ impl FilesClient {
                     .as_str()
                     .ok_or_else(|| Error::serialization("missing part upload token"))?
                     .to_owned();
+                if value["fileId"].as_str() != Some(id.as_str()) {
+                    return Err(Error::serialization(
+                        "part upload endpoint file ID does not match",
+                    ));
+                }
                 Ok(PartEndpoint {
                     url,
                     token: crate::Secret::new(token),
