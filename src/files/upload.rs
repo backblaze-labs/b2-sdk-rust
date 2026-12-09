@@ -137,8 +137,9 @@ impl UploadBody for Bytes {
 ///
 /// The SDK reads the source once. Large uploads use bounded part buffers and may retain one
 /// additional lookahead slab; stream chunks supplied by the caller remain owned by the caller's
-/// stream and can be larger than a part. Without a supplied whole-file SHA-1, a multipart
-/// result reports whole-file verification as unavailable.
+/// stream and can be larger than a part. Without a supplied whole-file SHA-1, a matching
+/// real finish digest yields `UploadVerification::Verified`; without a service digest,
+/// verification is `UploadVerification::Unavailable`.
 ///
 /// ```no_run
 /// # async fn upload(client: &b2_sdk::Client, bucket: &b2_sdk::types::BucketId) -> Result<(), b2_sdk::Error> {

@@ -172,6 +172,8 @@ impl FilesClient {
     /// A lost start or finish response can leave the remote outcome unknown. If finish may have
     /// committed, including after an HTTP 500, 502, or 504, the SDK skips cleanup and returns the
     /// error without an unfinished-file ID.
+    /// A contradictory finish digest returns a checksum mismatch after the file is committed.
+    /// The error does not contain the committed file ID.
     pub async fn compose(
         &self,
         bucket: &BucketId,

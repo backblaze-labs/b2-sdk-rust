@@ -3956,3 +3956,47 @@ async fn multipart_part_endpoint_requires_matching_file_before_post() {
         assert_eq!(calls.get("b2_cancel_large_file"), Some(&1));
     }
 }
+
+#[test]
+fn upload_stream_rustdoc_describes_service_digest_verification() {
+    let source = include_str!("../src/files/upload.rs");
+    let (docs, _) = source.split_once("pub struct UploadStream").unwrap();
+    let (_, docs) = docs.rsplit_once("/// A single-use upload source").unwrap();
+    let docs = docs.replace("///", " ");
+    let docs = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(docs.contains("a matching real finish digest yields `UploadVerification::Verified`"));
+    assert!(
+        docs.contains(
+            "without a service digest, verification is `UploadVerification::Unavailable`"
+        )
+    );
+}
+
+#[tokio::test]
+async fn upload_stream_with_matching_finish_digest_is_verified() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("stream-finish-digest");
+    let matching = "226499fa5550aa7c8bdc9bf23d3019cf42d80ed6";
+    let client = client_with_multipart_reply(&sim, MultipartReply::ServiceDigest(matching)).await;
+    let bytes = Bytes::from(vec![1; 5_000_001]);
+    let stream = b2_sdk::UploadStream::new(futures_util::stream::iter([
+        Ok(bytes.slice(..5_000_000)),
+        Ok(bytes.slice(5_000_000..)),
+    ]));
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "streamed",
+            stream,
+            UploadOptions::default().part_size(5_000_000),
+        )
+        .await
+        .unwrap();
+    assert!(!result.file_info.contains_key("large_file_sha1"));
+    assert_eq!(result.content_sha1.to_string(), matching);
+    assert_eq!(
+        result.whole_file_verification(),
+        b2_sdk::UploadVerification::Verified
+    );
+}

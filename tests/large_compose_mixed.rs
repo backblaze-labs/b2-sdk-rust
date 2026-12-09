@@ -1836,3 +1836,16 @@ async fn compose_does_not_finish_after_a_premature_or_malformed_part_response() 
         assert_eq!(sim.calls().get("b2_finish_large_file"), None);
     }
 }
+
+#[test]
+fn compose_rustdoc_describes_post_commit_checksum_mismatch() {
+    let source = include_str!("../src/files/compose.rs");
+    let (docs, _) = source.split_once("pub async fn compose(").unwrap();
+    let (_, docs) = docs.rsplit_once("/// Compose parts sequentially").unwrap();
+    let docs = docs.replace("///", " ");
+    let docs = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(docs.contains(
+        "A contradictory finish digest returns a checksum mismatch after the file is committed"
+    ));
+    assert!(docs.contains("The error does not contain the committed file ID"));
+}
