@@ -2121,8 +2121,7 @@ async fn fresh_unknown_single_pass_resume_cancel_failure_reports_orphan_id() {
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
 }
 
-#[tokio::test]
-async fn resume_without_unfinished_keeps_d7_single_pass_behavior() {
+async fn assert_new_single_pass_without_service_digest(resume: bool) {
     let sim = Simulator::new();
     let bucket = sim.seed("resume-single-pass-new");
     let transport = Arc::new(NoUnfinished {
@@ -2150,7 +2149,7 @@ async fn resume_without_unfinished_keeps_d7_single_pass_behavior() {
             &bucket,
             "target",
             source,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default().part_size(5_000_000).resume(resume),
         )
         .await
         .unwrap();
@@ -2159,8 +2158,19 @@ async fn resume_without_unfinished_keeps_d7_single_pass_behavior() {
         result.whole_file_verification(),
         b2_sdk::UploadVerification::Unavailable
     );
+    assert_eq!(result.content_sha1, b2_sdk::types::ContentSha1::None);
     assert!(!result.file_info.contains_key("large_file_sha1"));
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+}
+
+#[tokio::test]
+async fn resume_without_unfinished_keeps_d7_single_pass_behavior() {
+    assert_new_single_pass_without_service_digest(true).await;
+}
+
+#[tokio::test]
+async fn fresh_known_single_pass_without_service_digest_reports_unavailable() {
+    assert_new_single_pass_without_service_digest(false).await;
 }
 
 async fn seed_unfinished_part(sim: &Simulator, bucket: &b2_sdk::types::BucketId) -> String {
