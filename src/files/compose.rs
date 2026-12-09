@@ -173,7 +173,7 @@ impl FilesClient {
     /// committed, including after an HTTP 500, 502, or 504, the SDK skips cleanup and returns the
     /// error without an unfinished-file ID.
     /// A contradictory finish digest returns a checksum mismatch after the file is committed.
-    /// A contradictory finish length also returns a checksum mismatch after commit.
+    /// A contradictory length in a usable finish response also returns a checksum mismatch.
     /// The committed file ID is available through [`Error::orphaned_file_id`]. Use it to
     /// delete the committed file version if needed.
     pub async fn compose(
