@@ -513,6 +513,28 @@ impl tokio::io::AsyncRead for DownloadReader {
     }
 }
 
+fn response_file_id(
+    headers: &http::HeaderMap,
+    pinned_id: Option<&FileId>,
+) -> Result<Option<FileId>, Error> {
+    if let Some(expected) = pinned_id
+        && headers
+            .get_all("x-bz-file-id")
+            .iter()
+            .any(|actual| actual.as_bytes() != expected.as_str().as_bytes())
+    {
+        return Err(Error::serialization(
+            "response file ID does not match request",
+        ));
+    }
+    headers
+        .get("x-bz-file-id")
+        .and_then(|v| v.to_str().ok())
+        .map(FileId::new)
+        .transpose()
+        .map_err(|_| Error::serialization("invalid file ID"))
+}
+
 impl FilesClient {
     /// Download the visible version of a file by bucket and name.
     ///
@@ -537,6 +559,9 @@ impl FilesClient {
     }
 
     /// Download one immutable file version by its validated file ID.
+    ///
+    /// If the initial response supplies a different file ID, the download fails with a
+    /// non-retryable serialization error. This also applies to an otherwise valid ranged 416.
     ///
     /// For an SSE-C version, supply the same customer key used to encrypt it. The service does not
     /// retain that key. Inspect [`Error::kind`] and [`Error::status`] to classify failures.
@@ -737,13 +762,7 @@ impl FilesClient {
             if object_total.is_some_and(|total| offset < total) {
                 return Err(range_error(offset, "416 for a satisfiable range"));
             }
-            let file_id = response
-                .headers()
-                .get("x-bz-file-id")
-                .and_then(|value| value.to_str().ok())
-                .map(FileId::new)
-                .transpose()
-                .map_err(|_| Error::serialization("invalid file ID"))?;
+            let file_id = response_file_id(response.headers(), pinned_id.as_ref())?;
             return Ok(DownloadReader {
                 metadata: DownloadMetadata {
                     content_length: 0,
@@ -846,22 +865,7 @@ impl FilesClient {
             Some(length)
         };
         let full_object = options.offset == 0 && total == Some(length);
-        if let Some(expected) = pinned_id.as_ref()
-            && headers
-                .get_all("x-bz-file-id")
-                .iter()
-                .any(|actual| actual.as_bytes() != expected.as_str().as_bytes())
-        {
-            return Err(Error::serialization(
-                "response file ID does not match request",
-            ));
-        }
-        let file_id = headers
-            .get("x-bz-file-id")
-            .and_then(|v| v.to_str().ok())
-            .map(FileId::new)
-            .transpose()
-            .map_err(|_| Error::serialization("invalid file ID"))?;
+        let file_id = response_file_id(headers, pinned_id.as_ref())?;
         let content_type = headers
             .get(http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
