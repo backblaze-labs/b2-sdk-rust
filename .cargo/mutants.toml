@@ -17,10 +17,14 @@ exclude_re = [
     '^src/auth/store\.rs:213:48: replace \| with \^ in FileStore::read_locked$',
     # O_NOFOLLOW and O_DIRECTORY are disjoint open flags.
     '^src/auth/store\.rs:395:44: replace \| with \^ in restore_parent_mode$',
-    # The guard only diverges from `true` when the plain open fails with something other than
-    # PermissionDenied. O_PATH bypasses exactly the r/w/x check that yields PermissionDenied, so
-    # for every other error (ENOENT, ENOTDIR, ELOOP) the restore open hits the same failure before
-    # any chmod. The two arms are therefore indistinguishable and the guard can read as `true`.
+    # Equivalent only on Linux/Android, where the sweep runs. There restore_unreadable_parent_mode
+    # opens with O_PATH, which bypasses only the r/w/x check that yields PermissionDenied; every
+    # other open error (ENOENT, ENOTDIR, ELOOP) fails identically whether the guard is the real
+    # check or `true`, so the two arms are indistinguishable. On other unix the restore path is
+    # restore_parent_mode_at_path, which returns InvalidInput for a non-directory instead of the
+    # plain open's NotADirectory, so the mutant IS observable there and is pinned by
+    # restoring_a_regular_file_reports_the_directory_open_error. The exclusion covers only the
+    # Linux-equivalent gate; it is not a claim of cross-platform equivalence.
     '^src/auth/store\.rs:402:27: replace match guard error\.kind\(\) == std::io::ErrorKind::PermissionDenied with true in restore_parent_mode$',
     # O_PATH and O_DIRECTORY are disjoint Linux open flags.
     '^src/auth/store\.rs:427:22: replace \| with \^ in restore_unreadable_parent_mode$',
