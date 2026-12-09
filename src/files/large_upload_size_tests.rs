@@ -330,13 +330,58 @@ fn validates_large_file_size_and_part_count_boundaries() {
     assert!(error.to_string().contains("10 TB"));
 }
 #[test]
-fn rejects_part_size_exceeding_simulated_32_bit_address_space() {
+fn checks_part_size_at_the_single_allocation_boundary() {
     assert_eq!(
-        checked_part_size(4_294_967_295, u32::MAX as u64).unwrap() as u64,
-        4_294_967_295
+        checked_part_size(isize::MAX as u64).unwrap(),
+        isize::MAX as usize
     );
-    assert!(checked_part_size(4_294_967_296, u32::MAX as u64).is_err());
-    assert!(checked_part_size(5_000_000_000, u32::MAX as u64).is_err());
+    assert!(checked_part_size(isize::MAX as u64 + 1).is_err());
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test]
+async fn multipart_rejects_part_size_above_single_allocation_limit() {
+    use bytes::Bytes;
+    use std::sync::Arc;
+
+    let sim = crate::transport::Simulator::new();
+    let bucket = sim.seed("part-allocation-bound");
+    let client = crate::Client::new(
+        "id",
+        "simulator-key",
+        crate::ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let files = client.files();
+    let options = crate::UploadOptions::default().part_size(isize::MAX as u64 + 1);
+    let stream = crate::UploadStream::new(futures_util::stream::iter([Ok(Bytes::from_static(
+        b"small source",
+    ))]));
+
+    // Call the multipart entry points directly: on 64-bit the public service size limit
+    // rejects this configuration before either path can check the platform limit.
+    let known = files
+        .upload_large(&bucket, "known", &Bytes::new(), options.clone(), 0)
+        .await;
+    let unknown = files
+        .upload_unknown(&bucket, "unknown", &stream, options)
+        .await;
+
+    for (path, result) in [("known length", known), ("unknown length", unknown)] {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+        assert!(
+            error.to_string().contains("part size exceeds"),
+            "{path}: {error}"
+        );
+    }
+    let calls = sim.calls();
+    assert_eq!(calls.get("b2_start_large_file"), None);
+    assert_eq!(calls.get("b2_upload_file"), None);
 }
 
 #[tokio::test]

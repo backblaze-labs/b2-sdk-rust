@@ -547,3 +547,83 @@ async fn cancelled_compose_returns_cancelled_after_successful_cleanup() {
     assert_eq!(error.orphaned_file_id(), None);
     assert_eq!(error.kind(), ErrorKind::Cancelled);
 }
+
+#[derive(Debug)]
+struct RedirectStart {
+    simulator: Simulator,
+    destination: crate::types::BucketId,
+    name: &'static str,
+}
+
+impl HttpTransport for RedirectStart {
+    fn execute(
+        &self,
+        mut request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        if request.uri().path().ends_with("/b2_start_large_file") {
+            let mut body: Value = serde_json::from_slice(request.body()).unwrap();
+            body["bucketId"] = json!(self.destination);
+            body["fileName"] = json!(self.name);
+            *request.body_mut() = Bytes::from(body.to_string());
+        }
+        self.simulator.execute(request)
+    }
+
+    fn execute_upload(
+        &self,
+        request: Request<crate::transport::RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        self.simulator.execute_upload(request)
+    }
+}
+
+#[tokio::test]
+async fn multipart_start_rejects_wrong_destination() {
+    for (wrong_bucket, target_name) in [(true, "intended"), (false, "other-name")] {
+        let sim = Simulator::new();
+        let bucket = sim.seed("intended-bucket");
+        let destination = if wrong_bucket {
+            sim.seed("other-bucket")
+        } else {
+            bucket.clone()
+        };
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .transport(Arc::new(RedirectStart {
+                    simulator: sim.clone(),
+                    destination,
+                    name: target_name,
+                }))
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let result = client
+            .files()
+            .upload(
+                &bucket,
+                "intended",
+                Bytes::from(vec![1; 5_000_001]),
+                UploadOptions::default().part_size(5_000_000),
+            )
+            .await;
+
+        let calls = sim.calls();
+        assert_eq!(calls.get("b2_start_large_file"), Some(&1));
+        assert_eq!(
+            calls.get("b2_finish_large_file"),
+            None,
+            "must not finish the mismatched start (wrong bucket: {wrong_bucket})"
+        );
+        assert_eq!(calls.get("b2_get_upload_part_url"), None);
+        assert_eq!(calls.get("b2_upload_part"), None);
+        assert_eq!(calls.get("b2_cancel_large_file"), None);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Serialization);
+        assert!(error.to_string().contains("destination"));
+        assert_eq!(error.orphaned_file_id(), None);
+    }
+}
