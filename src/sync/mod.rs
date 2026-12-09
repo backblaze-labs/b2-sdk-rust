@@ -1123,7 +1123,8 @@ async fn sync_platform(
                                 result.uploaded.push(name);
                                 result.bytes_uploaded = result.bytes_uploaded.saturating_add(size);
                             }
-                            Err(error) if error.kind() == crate::ErrorKind::Cancelled => {},
+                            Err(error) if error.kind() == crate::ErrorKind::Cancelled
+                                && error.orphaned_file_id().is_none() => {},
                             Err(error) => result.failed.push(SyncFileFailure { path, error }),
                         },
                         Err(_) => outcome_unknown = true,
