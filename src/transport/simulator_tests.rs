@@ -13,7 +13,9 @@ async fn raw(
 ) -> Response<Bytes> {
     let mut b = Request::builder().method(method).uri(path);
     for (k, v) in headers {
-        b = b.header(*k, *v);
+        // from_bytes keeps opaque (non-ASCII) values constructible: http 1.6
+        // rejects them through the &str path, which these tests rely on.
+        b = b.header(*k, http::HeaderValue::from_bytes(v.as_bytes()).unwrap());
     }
     sim.execute(b.body(body.into()).unwrap()).await.unwrap()
 }
