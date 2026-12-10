@@ -136,7 +136,9 @@ zero-survivor check. Its OS matrix matches the Go SDK:
 compiles only outside Linux, macOS and Windows, so no matrix runner can execute that branch.
 The portable unit test still checks the error returned by `unsupported_platform_sync`.
 
-CI fails on a missed mutant, timeout, or failed unmutated baseline.
+CI fails on a missed mutant, a build timeout, or a failed unmutated baseline.
+Test-phase timeouts of individual mutants count as caught only when the
+unmutated baseline passed and the mutation report contains no missed mutants.
 Cargo reports mutants that fail to compile as **unviable**. Report them separately from kills.
 
 To reproduce the CI run locally, start in a clean checkout without live B2 credentials:
