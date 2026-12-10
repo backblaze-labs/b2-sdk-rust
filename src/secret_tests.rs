@@ -47,6 +47,18 @@ fn secret_comparison_uses_bytes_and_drop_clears_buffer() {
         dropped_zeroed: Arc::new(AtomicBool::new(false)),
     });
     assert!(left == right);
+    let different = Secret::new(Probe {
+        bytes: *b"diff",
+        dropped_zeroed: Arc::new(AtomicBool::new(false)),
+    });
+    assert!(
+        left != different,
+        "different secret bytes must compare unequal"
+    );
+    assert_ne!(
+        Secret::new("abc".to_string()),
+        Secret::new("abcd".to_string())
+    );
     drop(left);
     assert!(
         cleared.load(Ordering::SeqCst),

@@ -1,2 +1,2 @@
 kind: Fixed
-body: Restrict adopted endpoints to B2 host patterns, limit the simulator host override to development or explicit simulator builds, zeroize wrapped secrets, and omit authorization tokens from ordinary serialization.
+body: Restrict adopted endpoints to documented B2 API, download, S3, and upload-pod host patterns, and limit the permissive host override to development or explicit simulator builds.

@@ -23,7 +23,8 @@ use zeroize::Zeroizing;
 const MAX_BYTES: u64 = 1 << 20;
 
 /// A persisted session snapshot. Carries the token and endpoints, never the application key.
-/// `Debug` and ordinary serialization redact the token; only `FileStore` persists it explicitly.
+/// `Debug` and ordinary serialization redact the token. Use [`Self::to_persisted_json`] only
+/// when saving to a private store that protects bearer credentials.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredSession {
@@ -52,6 +53,29 @@ pub struct StoredSession {
     /// Key expiry, if any.
     #[serde(default)]
     pub application_key_expiration_timestamp: Option<B2TimestampMillis>,
+}
+
+impl StoredSession {
+    /// Encodes a versioned session including its bearer token for private persistence.
+    ///
+    /// The returned JSON contains a live credential. Custom [`SessionStore`] implementations
+    /// that serialize sessions must use this method instead of ordinary `serde_json` serialization,
+    /// protect the result at rest, and avoid logging it. Deserialize it as `StoredSession`.
+    pub fn to_persisted_json(&self) -> Result<Zeroizing<String>, SessionStoreError> {
+        let mut value = serde_json::to_value(self)
+            .map_err(|_| SessionStoreError::Invalid("cannot encode document".into()))?;
+        let document = value
+            .as_object_mut()
+            .ok_or_else(|| SessionStoreError::Invalid("invalid document".into()))?;
+        document.insert(
+            "authorizationToken".into(),
+            self.authorization_token.clone().into(),
+        );
+        document.insert("version".into(), 1.into());
+        serde_json::to_string(&value)
+            .map(Zeroizing::new)
+            .map_err(|_| SessionStoreError::Invalid("cannot encode document".into()))
+    }
 }
 
 impl fmt::Debug for StoredSession {
@@ -109,6 +133,9 @@ impl From<std::io::Error> for SessionStoreError {
 
 /// A cache for authorized sessions. `Invalid` means corrupt data, not an I/O failure.
 /// Methods execute on the client's blocking pool; custom implementations must be thread-safe.
+/// Custom stores that persist JSON must call [`StoredSession::to_persisted_json`] when saving:
+/// ordinary `serde_json` serialization omits the bearer token and cannot be round-tripped.
+/// Protect persisted bytes as credentials and deserialize them as [`StoredSession`].
 pub trait SessionStore: Send + Sync + fmt::Debug {
     /// Load a matching cached session, or return `None` for a missing or different key.
     fn load(&self, application_key_id: &str) -> Result<Option<StoredSession>, SessionStoreError>;
@@ -269,21 +296,7 @@ impl FileStore {
         }
     }
     fn save_locked(&self, session: &StoredSession) -> Result<(), SessionStoreError> {
-        let mut value = serde_json::to_value(session)
-            .map_err(|_| SessionStoreError::Invalid("cannot encode document".into()))?;
-        let document = value
-            .as_object_mut()
-            .ok_or_else(|| SessionStoreError::Invalid("invalid document".into()))?;
-        // Explicit persistence boundary: this private on-disk store is permitted to save the bearer token.
-        document.insert(
-            "authorizationToken".into(),
-            session.authorization_token.clone().into(),
-        );
-        document.insert("version".into(), 1.into());
-        let bytes = Zeroizing::new(
-            serde_json::to_vec(&value)
-                .map_err(|_| SessionStoreError::Invalid("cannot encode document".into()))?,
-        );
+        let bytes = session.to_persisted_json()?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(SessionStoreError::Invalid("oversized document".into()));
         }
@@ -303,7 +316,7 @@ impl FileStore {
             Err(e) => return Err(e.into()),
         }
         let mut temp = create_private_temp_file(self.parent())?;
-        temp.write_all(&bytes)?;
+        temp.write_all(bytes.as_bytes())?;
         temp.as_file().sync_all()?;
         persist_file(temp, &self.path)?;
         Ok(())

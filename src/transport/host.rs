@@ -13,7 +13,10 @@ use http::Uri;
 /// How strictly an adopted endpoint URL is validated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostPolicy {
-    /// Production: `https`, port 443, Backblaze-owned domains, no userinfo, no redirects.
+    /// Production: `https`, port 443, no userinfo or redirects; accepts only
+    /// `api.backblazeb2.com`, `apiNNN.backblazeb2.com`, `fNNN.backblazeb2.com`,
+    /// `s3.backblazeb2.com`, `s3.{us-west|us-east|eu-central|ca-east}-NNN.backblazeb2.com`,
+    /// and `pod-NNN-NNNN-NN.backblaze.com`. Other Backblaze-owned subdomains are not accepted.
     Strict,
     /// Simulator only: also permits `http` and non-443 ports and any host.
     #[cfg(any(debug_assertions, feature = "simulator"))]
