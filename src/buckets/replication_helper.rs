@@ -107,6 +107,9 @@ pub async fn setup_replication(
         .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or_else(|| serde_json::json!({"sourceApplicationKeyId":"", "replicationRules":[]}));
+    if !source_side.is_object() {
+        return Err(Error::serialization("invalid replication source"));
+    }
     let mut destination_side = destination_bucket
         .replication_configuration
         .as_ref()
@@ -115,6 +118,9 @@ pub async fn setup_replication(
         .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or_else(|| serde_json::json!({"sourceToDestinationKeyMapping":{}}));
+    if !destination_side.is_object() {
+        return Err(Error::serialization("invalid replication destination"));
+    }
     let existing_source = source_config
         .as_replication_source
         .unwrap_or_else(|| ReplicationSource::new("", Vec::new()));
