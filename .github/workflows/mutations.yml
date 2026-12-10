@@ -123,6 +123,10 @@ jobs:
             *) exit 1 ;;
           esac
           targets=(-C=--all-targets)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # O_PATH makes this guard substitution equivalent on Linux; macOS tests it.
+            scope+=(-E '^src/auth/store\.rs:[0-9]+:[0-9]+: replace match guard error\.kind\(\) == std::io::ErrorKind::PermissionDenied with true in restore_parent_mode$')
+          fi
           if [[ "$RUNNER_OS" == macOS ]]; then
             # Exercise the native Unix permission path. Linux tests its own O_PATH helper.
             scope+=(-f src/auth/store.rs -F 'restore_parent_mode|private_dir|verify_restored_directory')
@@ -131,7 +135,11 @@ jobs:
             scope+=(-f src/auth/store.rs -F 'persist_file_windows|windows_sharing_violation')
             targets=(-C=--lib -C=--test=client_auth_persistence)
           fi
+          set +e
           cargo mutants --test-tool nextest --all-features --jobs 2 --timeout 600 "${scope[@]}" -C=--locked "${targets[@]}"
+          result=$?
+          set -e
+          python3 scripts/mutation-result.py "$result" mutants.out/outcomes.json
 
   diff_gate:
     name: mutation-diff

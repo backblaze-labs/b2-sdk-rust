@@ -592,21 +592,23 @@ async fn copy_sse_c_error_code_and_request_id_do_not_leak() {
     )
     .await
     .unwrap();
-    let err = client
-        .files()
-        .copy(
-            &source(),
-            &bucket(),
-            "new",
-            CopyOptions::default().source_sse(key(), None),
-        )
-        .await
-        .unwrap_err();
-    let text = format!("{err} {err:?}");
-    assert!(!text.contains("KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio="));
-    assert!(!text.contains("SaaDheEjzuynJH8eW6AEpQ=="));
-    assert_eq!(err.b2_code(), None);
-    assert_eq!(err.request_id(), None);
+    for options in [
+        CopyOptions::default().source_sse(key(), None),
+        CopyOptions::default().destination_sse(key(), None),
+    ] {
+        let err = client
+            .files()
+            .copy(&source(), &bucket(), "new", options)
+            .await
+            .unwrap_err();
+        let text = format!("{err} {err:?}");
+        assert!(text.contains("B2 returned HTTP 403"), "{text}");
+        assert!(!text.contains("denied"), "{text}");
+        assert!(!text.contains("KioqKioqKioqKioqKioqKioqKioqKioqKioqKio="));
+        assert!(!text.contains("SaaDheEjzuynJH8eW6AEpQ=="));
+        assert_eq!(err.b2_code(), None);
+        assert_eq!(err.request_id(), None);
+    }
 }
 #[tokio::test(start_paused = true)]
 async fn copy_sse_c_transport_error_source_does_not_leak() {

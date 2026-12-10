@@ -1237,6 +1237,21 @@ async fn short_parallel_chunk_on_the_last_attempt_returns_its_io_error() {
 }
 
 #[tokio::test]
+async fn pinned_chunk_rejects_a_shorter_result_than_its_planned_range() {
+    let (client, mock) = setup().await;
+    let error =
+        super::fetch_pinned_chunk(client, FileId::new("pinned-id").unwrap(), 4, 5, 5, None, 0)
+            .await
+            .unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
+    assert!(
+        error.to_string().contains("chunk length mismatch"),
+        "{error}"
+    );
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn single_chunk_parallel_download_reports_checksum_mismatch_on_the_stream() {
     let (client, mock) = setup().await;
     *mock.checksum.lock().unwrap() = Some("0000000000000000000000000000000000000000");
