@@ -5,32 +5,24 @@ and the same version published to crates.io. The changelog follows
 [blazer's Changie flow](https://github.com/Backblaze/blazer/blob/main/RELEASE.md): fragments in
 `.changes/unreleased/` are batched and merged by [Changie](https://changie.dev).
 
-The repository is currently private, the crate name is provisional, and `Cargo.toml` contains
-`version = "0.0.0"` and `publish = false`. This setup does not authorize a release. The
-[`Release` workflow](.github/workflows/release.yml) defaults to a publish dry-run; its separate
-upload job requires explicit human enablement and public repository visibility.
+The repository is currently private. The manifest names the crate `b2-sdk`, sets
+`version = "0.1.0"` and `publish = true`. The
+[`Release` workflow](.github/workflows/release.yml) runs a publish dry-run, while its separate
+upload job requires explicit human enablement, public repository visibility and approval in the
+protected `crates-io` environment.
 
 Publishing is a maintainer action. Agent sessions cannot run `cargo publish` (only `--dry-run`); a
 `PreToolUse` hook in `.claude/hooks/publish-gate.sh` denies it.
 
 ## Human prerequisites
 
-Two crate-level decisions must be completed by a human in a reviewed PR:
-
-1. **Choose and reserve the crates.io crate name under Backblaze ownership.** Update
-   `package.name` in `Cargo.toml` and regenerate `Cargo.lock` if the placeholder name changes.
-2. **Authorize package publication.** Change `publish = false` to `publish = true` (or the
-   explicit registry allowlist `publish = ["crates-io"]`). Do not bypass this setting in CI.
-
-Before the first release, a human must also select a real version through Changie and make
-the repository public. Version `0.0.0` is rejected by the tag gate. Cargo itself rejects
-`cargo publish --dry-run` while `publish = false`; use `cargo package --locked` for a local
-packaging check during development. A release tag still cannot cause an upload while the
-repository is private or the publishing opt-in below is absent.
+Before the first release, a human must confirm the crate name is reserved under Backblaze
+ownership and make the repository public. Confirm that the approved version, manifest, lockfile,
+release notes and tag agree. Version `0.0.0` is rejected by the tag gate.
 
 To enable automated publication, a repository administrator must:
 
-- Create a `crates-io` GitHub environment with required maintainer approval and restrict it
+- Verify the `crates-io` GitHub environment requires maintainer approval and is restricted
   to release tags. Configure a crates.io trusted publisher for owner `backblaze-labs`,
   repository `b2-sdk-rust`, workflow `release.yml`, and environment `crates-io`. The official,
   SHA-pinned `rust-lang/crates-io-auth-action` obtains a short-lived publishing token and
@@ -46,14 +38,14 @@ commit for `cargo test --locked`, `cargo clippy --locked --all-targets -- -D war
 `cargo publish --dry-run --locked --registry crates-io`. The dry-run job receives no publishing
 credential or OIDC permission. Only after it succeeds can the opt-in upload job enter the
 protected environment, exchange its OIDC identity for a token, and run `cargo publish`.
-This change does not configure the opt-in, trusted publisher, environment, or repository visibility.
+The environment is configured separately from the repository. The opt-in, trusted publisher and repository visibility must also be configured.
 GitHub checkout authentication is separate from crates.io/OIDC publishing authentication.
 All three jobs can use GitHub's read-only repository token for checkout; only `publish` can
 request an OIDC identity and obtain a crates.io publishing token.
 
 ## Tag verification
 
-Release-tag signing is not required; any provenance control is tracked in
+Release tags are annotated but their signatures are not verified. No release-tag ruleset is currently configured. A repository or organization administrator must establish tag protection. Tag signing is tracked in
 [Backblaze/blazer#605](https://github.com/Backblaze/blazer/issues/605). CI checks out `main` for the
 verifier, so a verifier changed only in a tag cannot authorize that tag. It rejects lightweight tags, a
 release target changed since the push, a renamed tag, commits outside `main`, version mismatches, and
