@@ -1521,10 +1521,17 @@ async fn resume_before_first_byte_accepts_whole_object_but_rejects_changed_total
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn bounded_range_resumes_from_next_unread_byte() {
-    #[derive(Debug, Default)]
-    struct Broken(Mutex<Vec<(String, String)>>);
+async fn bounded_range_resume(
+    continuation_id: &'static str,
+) -> (
+    Result<Bytes, b2_sdk::Error>,
+    b2_sdk::files::download::Verification,
+) {
+    #[derive(Debug)]
+    struct Broken {
+        calls: Mutex<Vec<(String, String)>>,
+        continuation_id: &'static str,
+    }
     impl HttpTransport for Broken {
         fn execute(
             &self,
@@ -1541,7 +1548,7 @@ async fn bounded_range_resumes_from_next_unread_byte() {
             req: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<b2_sdk::transport::ResponseBody>, TransportError>>
         {
-            let mut calls = self.0.lock().unwrap();
+            let mut calls = self.calls.lock().unwrap();
             calls.push((
                 req.uri().path_and_query().unwrap().as_str().into(),
                 req.headers()["range"].to_str().unwrap().into(),
@@ -1553,26 +1560,32 @@ async fn bounded_range_resumes_from_next_unread_byte() {
                     Err(TransportError::new("dropped")),
                 ]))
             } else {
-                Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from_static(
-                    b"de",
-                ))]))
+                let bytes = if self.continuation_id == "id" {
+                    b"de"
+                } else {
+                    b"xy"
+                };
+                Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(bytes))]))
             };
-            let (length, range) = if first {
-                ("3", "bytes 2-4/5")
+            let (length, range, id) = if first {
+                ("3", "bytes 2-4/5", "id")
             } else {
-                ("2", "bytes 3-4/5")
+                ("2", "bytes 3-4/5", self.continuation_id)
             };
             let response = Response::builder()
                 .status(206)
                 .header("content-length", length)
                 .header("content-range", range)
-                .header("x-bz-file-id", "id")
+                .header("x-bz-file-id", id)
                 .body(body)
                 .unwrap();
             Box::pin(async move { Ok(response) })
         }
     }
-    let mock = Arc::new(Broken::default());
+    let mock = Arc::new(Broken {
+        calls: Mutex::new(Vec::new()),
+        continuation_id,
+    });
     let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
         .await
         .unwrap();
@@ -1585,17 +1598,17 @@ async fn bounded_range_resumes_from_next_unread_byte() {
         )
         .await
         .unwrap();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = reader.next().await {
-        bytes.extend_from_slice(&chunk.unwrap());
-    }
-    assert_eq!(bytes, b"cde");
     assert_eq!(
-        reader.verification(),
-        b2_sdk::files::download::Verification::Unavailable
+        reader.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"c")
     );
+    let continuation = reader
+        .next()
+        .await
+        .expect("expected the continuation result");
+    assert!(reader.next().await.is_none());
     assert_eq!(
-        mock.0.lock().unwrap().as_slice(),
+        mock.calls.lock().unwrap().as_slice(),
         &[
             ("/file/bucket/name".into(), "bytes=2-4".into()),
             (
@@ -1603,6 +1616,36 @@ async fn bounded_range_resumes_from_next_unread_byte() {
                 "bytes=3-4".into()
             )
         ]
+    );
+    (continuation, reader.verification())
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounded_range_resumes_from_next_unread_byte() {
+    let (continuation, verification) = bounded_range_resume("id").await;
+    assert_eq!(continuation.unwrap(), Bytes::from_static(b"de"));
+    assert_eq!(
+        verification,
+        b2_sdk::files::download::Verification::Unavailable
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounded_range_resume_rejects_mismatched_file_id() {
+    const OTHER_VERSION: &str = "unexpected-resume-file-id";
+    let (continuation, verification) = bounded_range_resume(OTHER_VERSION).await;
+    let error = continuation.unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+    assert!(!error.is_retryable());
+    assert!(
+        error
+            .to_string()
+            .contains("response file ID does not match request")
+    );
+    assert!(!format!("{error} {error:?}").contains(OTHER_VERSION));
+    assert_eq!(
+        verification,
+        b2_sdk::files::download::Verification::Unavailable
     );
 }
 
