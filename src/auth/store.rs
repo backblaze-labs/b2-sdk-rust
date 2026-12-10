@@ -359,7 +359,10 @@ fn create_private_parent_if_missing(parent: &Path) -> std::io::Result<()> {
 }
 
 fn create_private_parent(parent: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
     let mut builder = std::fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -537,21 +540,11 @@ fn persist_file_windows(
     temp: tempfile::NamedTempFile,
     path: &Path,
 ) -> Result<(), SessionStoreError> {
-    let mut candidate = Some(temp);
-    retry_windows_sharing_violation(|| {
-        match candidate
-            .take()
-            .expect("a failed persist returns the temporary file")
-            .persist(path)
-        {
-            Ok(_) => Ok(()),
-            Err(error) => {
-                candidate = Some(error.file);
-                Err(error.error)
-            }
-        }
-    })
-    .map_err(Into::into)
+    // Close the completed temp file before replacing the destination. On Windows,
+    // std::fs::rename can use FileRenameInfoEx when MoveFileExW cannot replace a
+    // destination held open by another FileStore instance.
+    let temp_path = temp.into_temp_path();
+    retry_windows_sharing_violation(|| std::fs::rename(&temp_path, path)).map_err(Into::into)
 }
 
 #[cfg(any(windows, test))]
