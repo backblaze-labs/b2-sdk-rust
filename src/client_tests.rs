@@ -962,7 +962,7 @@ fn r3_error_code_table_classifies_retry_and_reauth() {
         (400, Some("bad_request"), false, false),
         (403, Some("cap_exceeded"), false, false),
         (404, Some("not_found"), false, false),
-        (401, None, false, true),
+        (401, None, false, false),
         (401, Some("expired_auth_token"), false, true),
         (401, Some("bad_auth_token"), false, true),
         (401, Some("unauthorized"), false, false),

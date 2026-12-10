@@ -24,6 +24,9 @@ use std::future::Future;
 /// pre-transmission transport failure or an explicit 408/429/503 — never a read timeout, 500, 502 or
 /// 504, whose outcome is unknown (R8).
 fn retryable(err: &Error, idempotency: Idempotency) -> bool {
+    if err.refresh_failed() {
+        return false;
+    }
     match idempotency {
         Idempotency::Idempotent => err.is_retryable(),
         Idempotency::NonIdempotent => {
