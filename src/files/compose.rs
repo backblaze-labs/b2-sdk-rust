@@ -465,6 +465,11 @@ async fn send_upload(
                     .as_str()
                     .ok_or_else(|| Error::serialization("missing part upload token"))?
                     .to_owned();
+                if value["fileId"].as_str() != Some(id.as_str()) {
+                    return Err(Error::serialization(
+                        "part upload endpoint file ID does not match",
+                    ));
+                }
                 Ok(PartEndpoint {
                     url,
                     token: crate::Secret::new(token),

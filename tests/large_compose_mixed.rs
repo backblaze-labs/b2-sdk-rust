@@ -1672,6 +1672,99 @@ async fn compose_reader_error_is_preserved_and_cancels_started_file() {
 }
 
 #[tokio::test]
+async fn compose_rejects_mismatched_part_endpoint_before_upload() {
+    use b2_sdk::transport::{HttpTransport, ScriptedFailure};
+    use bytes::Bytes;
+    use serde_json::{Value, json};
+
+    let sim = Simulator::new();
+    let bucket = sim.seed("compose-mismatched-endpoint");
+    let simulator_request = |operation: &str, body: Value| {
+        http::Request::post(format!("/b2api/v4/{operation}"))
+            .header("authorization", "simulator-token")
+            .body(Bytes::from(body.to_string()))
+            .unwrap()
+    };
+    let other = sim
+        .execute(simulator_request(
+            "b2_start_large_file",
+            json!({"bucketId": bucket, "fileName": "other", "contentType": "b2/x-auto"}),
+        ))
+        .await
+        .unwrap();
+    assert!(other.status().is_success());
+    let other: Value = serde_json::from_slice(other.body()).unwrap();
+    let other_id = other["fileId"].as_str().unwrap();
+
+    // Use a non-writable fixture endpoint so the test can detect a POST without
+    // writing to another upload.
+    let sim = sim.with_failures(vec![ScriptedFailure {
+        endpoint: "b2_get_upload_part_url".into(),
+        nth: 1,
+        status: 200,
+        body: json!({
+            "fileId": other_id,
+            "uploadUrl": "http://b2sim.invalid/upload/part/unused",
+            "authorizationToken": "simulator-token"
+        })
+        .to_string(),
+    }]);
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let error = client
+        .files()
+        .compose(
+            &bucket,
+            "out",
+            vec![
+                ComposePart::upload(
+                    Box::new(std::io::Cursor::new(vec![1; 5_000_000])),
+                    5_000_000,
+                ),
+                ComposePart::upload(Box::new(std::io::Cursor::new(b"x")), 1),
+            ],
+            ComposeOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    let calls = sim.calls();
+    assert_eq!(calls.get("b2_get_upload_part_url"), Some(&1));
+    assert_eq!(
+        calls.get("b2_upload_part"),
+        None,
+        "compose attempted a part upload after receiving an endpoint for a different file"
+    );
+    assert_eq!(error.kind(), ErrorKind::Serialization);
+    assert!(
+        error
+            .to_string()
+            .contains("part upload endpoint file ID does not match")
+    );
+    assert_eq!(calls.get("b2_cancel_large_file"), Some(&1));
+    assert_eq!(calls.get("b2_finish_large_file"), None);
+
+    let parts = sim
+        .execute(simulator_request(
+            "b2_list_parts",
+            json!({"fileId": other_id}),
+        ))
+        .await
+        .unwrap();
+    assert!(parts.status().is_success());
+    let parts: Value = serde_json::from_slice(parts.body()).unwrap();
+    assert_eq!(parts["parts"], json!([]));
+}
+
+#[tokio::test]
 async fn compose_rejects_bad_part_endpoint_replies_and_cancels_the_start() {
     use b2_sdk::transport::ScriptedFailure;
     for (status, response, kind, diagnostic) in [
@@ -1701,18 +1794,21 @@ async fn compose_rejects_bad_part_endpoint_replies_and_cancels_the_start() {
         ),
         (
             200,
-            r#"{"uploadUrl":"http://b2sim.invalid/part","authorizationToken":"invalid\ntoken"}"#,
+            r#"{"uploadUrl":"http://b2sim.invalid/part","authorizationToken":"invalid\ntoken","fileId":"FIRST_STARTED_FILE"}"#,
             ErrorKind::InvalidConfig,
             "invalid part token",
         ),
     ] {
-        let sim = Simulator::new().with_failures(vec![ScriptedFailure {
+        let sim = Simulator::new();
+        let bucket = sim.seed("compose-bad-endpoint");
+        // Bucket creation uses sequence 1, so the compose start uses 2.
+        let started_id = format!("4_z{bucket}_f0000000000000002");
+        let sim = sim.with_failures(vec![ScriptedFailure {
             endpoint: "b2_get_upload_part_url".into(),
             nth: 1,
             status,
-            body: response.into(),
+            body: response.replace("FIRST_STARTED_FILE", &started_id),
         }]);
-        let bucket = sim.seed("compose-bad-endpoint");
         let client = Client::new(
             "id",
             "secret",
