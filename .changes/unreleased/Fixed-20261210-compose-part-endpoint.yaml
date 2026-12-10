@@ -1,0 +1,2 @@
+kind: Fixed
+body: Reject a compose upload-part endpoint that targets a different unfinished file before uploading.
