@@ -10,9 +10,9 @@ exclude_re = [
     # Percent escapes also join disjoint high and low hex nibbles.
     '^src/codec\.rs:45:58: replace \| with \^ in decode$',
     # The first two base64 input octets occupy bits 16–23 and 8–15 respectively.
-    '^src/client\.rs:1079:37: replace \| with \^ in base64_encode$',
+    '^src/client\.rs:1085:37: replace \| with \^ in base64_encode$',
     # The third octet occupies bits 0–7, disjoint from both shifted octets.
-    '^src/client\.rs:1079:58: replace \| with \^ in base64_encode$',
+    '^src/client\.rs:1085:58: replace \| with \^ in base64_encode$',
     # O_NOFOLLOW and O_NONBLOCK are disjoint open flags.
     '^src/auth/store\.rs:213:48: replace \| with \^ in FileStore::read_locked$',
     # O_NOFOLLOW and O_DIRECTORY are disjoint open flags.
