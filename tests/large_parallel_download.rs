@@ -86,3 +86,37 @@ async fn simulator_parallel_download_verifies_at_advertised_length() {
     assert_eq!(bytes, b"abc");
     assert_eq!(stream.verification(), Verification::Verified);
 }
+
+#[tokio::test]
+async fn oversized_parallel_chunks_are_rejected_before_download() {
+    let simulator = b2_sdk::transport::Simulator::new();
+    let client = Client::new(
+        "id",
+        "simulator-key",
+        ClientOptions::new()
+            .transport(Arc::new(simulator.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let before = simulator.calls();
+    for size in [isize::MAX as u64 + 1, i64::MAX as u64 + 1] {
+        let result = client
+            .files()
+            .parallel_download(
+                ParallelDownloadTarget::Name {
+                    bucket: BucketName::new("parallel-boundary").unwrap(),
+                    name: "missing".into(),
+                },
+                ParallelDownloadOptions::default().chunk_size(size),
+            )
+            .await;
+        let error = match result {
+            Ok(_) => panic!("oversized chunk accepted"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    }
+    assert_eq!(simulator.calls(), before);
+}
