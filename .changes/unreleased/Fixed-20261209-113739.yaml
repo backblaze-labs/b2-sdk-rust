@@ -1,3 +1,0 @@
-kind: Fixed
-body: Reconcile unreadable multipart finish acknowledgments without cancelling a possibly committed file, and reject a conflicting service checksum. A matching service SHA-1 now verifies resumed uploads and both known- and unknown-length single-pass streams. Start metadata alone leaves resumed uploads unverified.
-time: 2026-12-09T11:37:39.039899-06:00

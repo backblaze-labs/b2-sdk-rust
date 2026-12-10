@@ -5,28 +5,30 @@ and the same version published to crates.io. The changelog follows
 [blazer's Changie flow](https://github.com/Backblaze/blazer/blob/main/RELEASE.md): fragments in
 `.changes/unreleased/` are batched and merged by [Changie](https://changie.dev).
 
-The repository is currently private, the crate name is provisional, and `Cargo.toml` contains
-`version = "0.0.0"` and `publish = false`. This setup does not authorize a release. The
-[`Release` workflow](.github/workflows/release.yml) defaults to a publish dry-run; its separate
-upload job requires explicit human enablement and public repository visibility.
+The repository is currently private and nothing has been published. The crate is named `b2-sdk`,
+and `Cargo.toml` contains `version = "0.1.0"` and `publish = true`. That manifest state does not
+authorize a release by itself. The [`Release` workflow](.github/workflows/release.yml) defaults to
+a publish dry-run; its separate upload job requires explicit human enablement and public
+repository visibility.
 
 Publishing is a maintainer action. Agent sessions cannot run `cargo publish` (only `--dry-run`); a
 `PreToolUse` hook in `.claude/hooks/publish-gate.sh` denies it.
 
 ## Human prerequisites
 
-Two crate-level decisions must be completed by a human in a reviewed PR:
+Two crate-level decisions were completed by a human in reviewed PRs for 0.1.0:
 
-1. **Choose and reserve the crates.io crate name under Backblaze ownership.** Update
-   `package.name` in `Cargo.toml` and regenerate `Cargo.lock` if the placeholder name changes.
-2. **Authorize package publication.** Change `publish = false` to `publish = true` (or the
-   explicit registry allowlist `publish = ["crates-io"]`). Do not bypass this setting in CI.
+1. **Crate name.** `b2-sdk` is the crates.io name (`backblaze-b2` and `b2` are taken). The name
+   is not reserved: crates.io has no reservation, so the first publish claims it. Changing the
+   name requires updating `package.name` in `Cargo.toml` and regenerating `Cargo.lock`.
+2. **Package publication.** `publish = true` is set (the explicit registry allowlist
+   `publish = ["crates-io"]` also works). Do not bypass this setting in CI.
 
-Before the first release, a human must also select a real version through Changie and make
-the repository public. Version `0.0.0` is rejected by the tag gate. Cargo itself rejects
-`cargo publish --dry-run` while `publish = false`; use `cargo package --locked` for a local
-packaging check during development. A release tag still cannot cause an upload while the
-repository is private or the publishing opt-in below is absent.
+Before the first release, a human must also make the repository public. Version `0.0.0` is
+rejected by the tag gate. If `publish = false` is ever restored, Cargo rejects
+`cargo publish --dry-run`; use `cargo package --locked` for a local packaging check. A release
+tag still cannot cause an upload while the repository is private or the publishing opt-in below
+is absent.
 
 To enable automated publication, a repository administrator must:
 
