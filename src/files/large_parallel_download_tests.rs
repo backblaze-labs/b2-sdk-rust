@@ -829,6 +829,25 @@ async fn chunk_retry_is_independent_and_resets_buffer() {
         vec!["bytes=0-1", "bytes=2-3", "bytes=2-3", "bytes=4-4"]
     );
 }
+#[tokio::test(start_paused = true)]
+async fn short_parallel_chunk_without_checksum_is_rejected() {
+    let (client, mock) = setup().await;
+    *mock.checksum.lock().unwrap() = Some("none");
+    *mock.short_once.lock().unwrap() = true;
+    let error =
+        super::fetch_pinned_chunk(client, FileId::new("pinned-id").unwrap(), 2, 3, 5, None, 19)
+            .await
+            .unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::StreamIo);
+    assert!(
+        error
+            .to_string()
+            .contains("download ended before Content-Length")
+    );
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+    assert!(!super::chunk_has_expected_length(1, 2));
+}
+
 #[tokio::test]
 async fn fatal_chunk_error_cancels_siblings() {
     use std::task::Poll;
