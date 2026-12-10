@@ -280,6 +280,10 @@ async fn collect_chunk(
     Ok(bytes.freeze())
 }
 
+pub(super) fn chunk_has_expected_length(actual: usize, expected: u64) -> bool {
+    actual as u64 == expected
+}
+
 async fn fetch_pinned_chunk(
     client: Client,
     id: FileId,
@@ -314,7 +318,9 @@ async fn fetch_pinned_chunk(
         let expected = checksum(reader.metadata());
         reader.defer_verification();
         match collect_chunk(&mut reader).await {
-            Ok(bytes) if bytes.len() as u64 == end - start + 1 => return Ok((bytes, expected)),
+            Ok(bytes) if chunk_has_expected_length(bytes.len(), end - start + 1) => {
+                return Ok((bytes, expected));
+            }
             Ok(_) => {
                 return Err(crate::files::download::range_error(
                     start,

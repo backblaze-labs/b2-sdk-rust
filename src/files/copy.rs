@@ -200,6 +200,10 @@ fn rewrite_key_id(
     }
     Ok(())
 }
+fn copy_has_sse_key(options: &CopyOptions) -> bool {
+    options.source_sse.is_some() || options.destination_sse.is_some()
+}
+
 impl FilesClient {
     /// Copy a file server-side. Retrying a copy can create an additional version if a response is lost.
     pub async fn copy(
@@ -229,7 +233,7 @@ impl FilesClient {
             .map(CopyKey::effective_id)
             .transpose()?
             .flatten();
-        let has_key = options.source_sse.is_some() || options.destination_sse.is_some();
+        let has_key = copy_has_sse_key(&options);
         let mut secret_headers = http::HeaderMap::new();
         for key in [
             options.source_sse.as_ref(),

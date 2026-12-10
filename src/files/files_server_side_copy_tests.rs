@@ -429,6 +429,30 @@ async fn copy_sse_c_canary_not_leaked() {
     assert!(!rendered.contains(fingerprint));
 }
 #[tokio::test]
+async fn destination_only_sse_c_key_is_redacted_from_copy_error() {
+    let (client, mock) = setup().await;
+    let encoded = "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=";
+    mock.replies.lock().unwrap().push_back((
+        403,
+        json!({"code":"access_denied", "message":encoded}).to_string(),
+    ));
+    let options = CopyOptions::default()
+        .metadata(CopyMetadata::Replace {
+            content_type: "text/plain".into(),
+            info: BTreeMap::new(),
+        })
+        .destination_sse(key(), None);
+    assert!(super::copy_has_sse_key(&options));
+    let error = client
+        .files()
+        .copy(&source(), &bucket(), "new", options)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(403));
+    assert!(!format!("{error} {error:?}").contains(encoded));
+}
+
+#[tokio::test]
 async fn copy_too_large_maps_to_typed_error() {
     let (client, mock) = setup().await;
     mock.replies.lock().unwrap().push_back((
