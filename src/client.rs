@@ -566,7 +566,7 @@ impl Client {
             }
             let buffered = Response::from_parts(parts, data.freeze());
             if should_reauth(&buffered) {
-                self.inner.refresh(generation, refreshed).await?;
+                self.inner.refresh(&session, generation, refreshed).await?;
                 continue;
             }
             let (parts, body) = buffered.into_parts();
@@ -674,8 +674,10 @@ impl Client {
     /// `"b2_list_buckets"`), re-authorizing once on a refresh-eligible `401` (R4).
     ///
     /// Returns the response whatever its status; the caller classifies a non-`401` error status.
-    /// Returns an [`crate::ErrorKind::Api`] error only when a refresh-eligible `401` persists after a single
-    /// re-authorize, and an [`crate::ErrorKind::Transport`] error when the exchange cannot complete.
+    /// Returns an [`crate::ErrorKind::Api`] error when a refresh-eligible `401` persists after
+    /// re-authorization or when authorization fails. An authorization failure preserves its
+    /// original status and B2 diagnostics. Exchange failures return a
+    /// [`crate::ErrorKind::Transport`] error.
     pub async fn post_json(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
         self.api_request_versioned(4, endpoint, body, Method::POST, &AtomicBool::new(false))
             .await
@@ -702,7 +704,7 @@ impl Client {
             let mut response = self.inner.transport.execute(request).await?;
 
             if response.status() == StatusCode::UNAUTHORIZED && should_reauth(&response) {
-                self.inner.refresh(generation, refreshed).await?;
+                self.inner.refresh(&session, generation, refreshed).await?;
                 continue;
             }
             if !response.status().is_success() {
@@ -807,6 +809,7 @@ impl ClientInner {
     /// session has already advanced past it, another task refreshed and this one just retries.
     async fn refresh(
         &self,
+        request_session: &Arc<AuthSession>,
         attempt: Arc<RefreshAttempt>,
         refreshed: &AtomicBool,
     ) -> Result<(), Error> {
@@ -837,7 +840,13 @@ impl ClientInner {
             .await
             .as_ref()
             .copied()
-            .map_err(Error::shared_refresh_failure)
+            .or_else(|error| {
+                if Arc::ptr_eq(request_session, &self.current().0) {
+                    Err(error.shared_refresh_failure())
+                } else {
+                    Ok(())
+                }
+            })
     }
 
     async fn refresh_session(&self) -> Result<(), Error> {
