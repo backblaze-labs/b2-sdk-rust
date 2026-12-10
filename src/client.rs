@@ -136,6 +136,7 @@ impl ClientOptions {
 
     /// Relaxes host validation to permit `http`, non-443 ports and any host. For the in-crate
     /// simulator only — never a production option.
+    #[cfg(any(debug_assertions, feature = "simulator"))]
     pub fn danger_accept_any_host(mut self) -> Self {
         self.danger_accept_any_host = true;
         self
@@ -239,11 +240,14 @@ impl Client {
         };
         // R7: a CR/LF or otherwise invalid suffix fails here, before any network call.
         let user_agent = user_agent::build(options.user_agent_suffix.as_deref())?;
+        #[cfg(any(debug_assertions, feature = "simulator"))]
         let host_policy = if options.danger_accept_any_host {
             HostPolicy::Danger
         } else {
             HostPolicy::Strict
         };
+        #[cfg(not(any(debug_assertions, feature = "simulator")))]
+        let host_policy = HostPolicy::Strict;
         let api_base = options
             .api_base
             .unwrap_or_else(|| DEFAULT_API_BASE.to_string());

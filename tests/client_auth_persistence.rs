@@ -22,6 +22,24 @@ fn session() -> StoredSession {
     })).unwrap()
 }
 #[test]
+fn custom_json_store_round_trips_token_via_explicit_persistence() {
+    let original = session();
+    let ordinary = serde_json::to_string(&original).unwrap();
+    assert!(!ordinary.contains("synthetic-token"));
+    assert!(
+        serde_json::from_str::<StoredSession>(&ordinary)
+            .unwrap_err()
+            .to_string()
+            .contains("missing field `authorizationToken`")
+    );
+
+    let persisted = original.to_persisted_json().unwrap();
+    assert!(!format!("{persisted:?}").contains("synthetic-token"));
+    let restored: StoredSession = serde_json::from_str(&persisted).unwrap();
+    assert_eq!(restored.authorization_token, "synthetic-token");
+    assert_eq!(restored.application_key_id, "synthetic-id");
+}
+#[test]
 fn in_memory_store_round_trips_and_clears_only_the_requested_key() {
     let store = InMemoryStore::new();
     let first = session();

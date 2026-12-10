@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 /// The `b2_authorize_account` response.
 ///
-/// `Debug` redacts the authorization token. The public field and JSON serialization
-/// retain the raw credential; expose either only at an intentional request boundary.
+/// `Debug` and ordinary JSON serialization omit the authorization token.
+/// The public field can be accessed at an intentional request boundary.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -14,6 +14,7 @@ pub struct AuthorizeAccountResponse {
     /// The account ID.
     pub account_id: AccountId,
     /// The account authorization token.
+    #[serde(skip_serializing)]
     pub authorization_token: String,
     /// Key expiry; `None` for a key that does not expire.
     pub application_key_expiration_timestamp: Option<B2TimestampMillis>,

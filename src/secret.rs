@@ -6,12 +6,14 @@
 //! [`Secret::expose`], which names the one place a secret is used on purpose.
 
 use std::fmt;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroize;
 
 /// A value kept out of logs, errors and `Debug` output. See the module docs.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret<T>(T);
+#[derive(Clone)]
+pub struct Secret<T: Zeroize>(T);
 
-impl<T> Secret<T> {
+impl<T: Zeroize> Secret<T> {
     /// Wraps `value` so it is redacted everywhere except [`Secret::expose`].
     pub fn new(value: T) -> Self {
         Self(value)
@@ -23,19 +25,33 @@ impl<T> Secret<T> {
     }
 }
 
-impl<T> fmt::Debug for Secret<T> {
+impl<T: Zeroize> Drop for Secret<T> {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<T: Zeroize + AsRef<[u8]>> PartialEq for Secret<T> {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.0.as_ref().ct_eq(other.0.as_ref()))
+    }
+}
+
+impl<T: Zeroize + AsRef<[u8]>> Eq for Secret<T> {}
+
+impl<T: Zeroize> fmt::Debug for Secret<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret([REDACTED])")
     }
 }
 
-impl<T> fmt::Display for Secret<T> {
+impl<T: Zeroize> fmt::Display for Secret<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
     }
 }
 
-impl<T> From<T> for Secret<T> {
+impl<T: Zeroize> From<T> for Secret<T> {
     fn from(value: T) -> Self {
         Self::new(value)
     }

@@ -29,7 +29,7 @@ fn upload_response_debug_redacts_token_and_url() {
 
 #[test]
 fn secret_debug_and_display_use_redaction_marker() {
-    let value = Secret::new("key-canary");
+    let value = Secret::new("key-canary".to_owned());
     redacted(&value, "key-canary");
     assert_eq!(format!("{value}"), "[REDACTED]");
 }
@@ -51,11 +51,31 @@ fn account_response_serializes() {
     let mut value: AuthorizeAccountResponse =
         serde_json::from_str(include_str!("fixtures/v4/authorize_account_master.json")).unwrap();
     value.authorization_token = "wire-token-canary".into();
-    assert_eq!(
-        serde_json::to_value(&value).unwrap()["authorizationToken"],
-        "wire-token-canary"
+    assert!(
+        serde_json::to_value(&value)
+            .unwrap()
+            .get("authorizationToken")
+            .is_none()
     );
     redacted(&value, "wire-token-canary");
+}
+
+#[test]
+fn ordinary_serialization_omits_session_and_response_tokens() {
+    let response: AuthorizeAccountResponse =
+        serde_json::from_str(include_str!("fixtures/v4/authorize_account_master.json")).unwrap();
+    let session: b2_sdk::auth::StoredSession = serde_json::from_value(serde_json::json!({
+        "applicationKeyId":"key-id", "accountId":"account", "authorizationToken":"stored-token-canary",
+        "apiUrl":"https://api.backblazeb2.com", "downloadUrl":"https://f000.backblazeb2.com",
+        "s3ApiUrl":"https://s3.backblazeb2.com", "recommendedPartSize":5000000,
+        "absoluteMinimumPartSize":5000000, "allowed":{"buckets":null,"capabilities":[],"namePrefix":null}
+    })).unwrap();
+    let response_json = serde_json::to_string(&response).unwrap();
+    let session_json = serde_json::to_string(&session).unwrap();
+    assert!(!response_json.contains("authorizationToken"));
+    assert!(!response_json.contains(&response.authorization_token));
+    assert!(!session_json.contains("authorizationToken"));
+    assert!(!session_json.contains("stored-token-canary"));
 }
 
 #[cfg(feature = "unstable-data-plane")]

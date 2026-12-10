@@ -41,6 +41,14 @@ fn roundtrip(name: &str, v: &Value) -> Value {
     }
 }
 
+fn serialized_fixture(name: &str, mut wire: Value) -> Value {
+    // Authorization responses deserialize the bearer token but omit it on ordinary serialization.
+    if name.starts_with("authorize_account") {
+        wire.as_object_mut().unwrap().remove("authorizationToken");
+    }
+    wire
+}
+
 fn enabled_wire_fixtures() -> impl Iterator<Item = &'static str> {
     common::FIXTURES.iter().copied().filter(|name| {
         cfg!(feature = "unstable-data-plane")
@@ -68,7 +76,11 @@ fn inject(v: &mut Value) {
 fn r7_fixtures_round_trip() {
     for name in enabled_wire_fixtures() {
         let orig = common::json(name);
-        assert_eq!(roundtrip(name, &orig), orig, "{name}");
+        assert_eq!(
+            roundtrip(name, &orig),
+            serialized_fixture(name, orig.clone()),
+            "{name}"
+        );
     }
 }
 
@@ -93,7 +105,11 @@ fn r3_unknown_fields_are_ignored() {
         let mut injected = orig.clone();
         inject(&mut injected);
         assert_ne!(injected, orig, "{name}: injection must change the input");
-        assert_eq!(roundtrip(name, &injected), orig, "{name}");
+        assert_eq!(
+            roundtrip(name, &injected),
+            serialized_fixture(name, orig),
+            "{name}"
+        );
     }
 }
 
@@ -113,7 +129,11 @@ fn r4_unknown_capability_round_trips() {
             .capabilities
             .contains(&Capability::Unknown("writeQuantumBuckets".into()))
     );
-    assert_eq!(serde_json::to_value(&parsed).unwrap(), v);
+    assert_eq!(parsed.authorization_token, v["authorizationToken"]);
+    assert_eq!(
+        serde_json::to_value(&parsed).unwrap(),
+        serialized_fixture("authorize_account_master", v)
+    );
 }
 
 #[test]

@@ -596,7 +596,11 @@ async fn r5_secret_canary_no_leak_in_errors_or_debug() {
         to_stored(&client.inner.credentials, &client.inner.current().0)
     ));
     sink.push_str(&format!("{:?}", client.inner.credentials));
-    sink.push_str(&format!("{:?} {}", Secret::new(KEY), Secret::new(KEY)));
+    sink.push_str(&format!(
+        "{:?} {}",
+        Secret::new(KEY.to_owned()),
+        Secret::new(KEY.to_owned())
+    ));
 
     // The real `Client` Debug (with a simulator backend) must not expose the live token.
     let sim = Simulator::new();
