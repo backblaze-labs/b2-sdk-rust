@@ -1,0 +1,2 @@
+kind: Fixed
+body: Restrict adopted endpoints to B2 host patterns, limit the simulator host override to development or explicit simulator builds, zeroize wrapped secrets, and omit authorization tokens from ordinary serialization.

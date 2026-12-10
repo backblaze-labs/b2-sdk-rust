@@ -5,15 +5,47 @@ fn accepts_backblaze_https() {
     assert!(validate("https://api000.backblazeb2.com", HostPolicy::Strict).is_ok());
     assert!(validate("https://f000.backblazeb2.com/file/x", HostPolicy::Strict).is_ok());
     assert!(validate("https://api.backblazeb2.com", HostPolicy::Strict).is_ok());
+    assert!(validate("https://s3.us-west-000.backblazeb2.com", HostPolicy::Strict).is_ok());
+    assert!(
+        validate(
+            "https://s3.eu-central-003.backblazeb2.com",
+            HostPolicy::Strict
+        )
+        .is_ok()
+    );
     assert!(validate("https://api000.backblazeb2.com:443", HostPolicy::Strict).is_ok());
 }
 
 #[test]
-fn resolved_backblaze_domains_accept_trusted_hosts_and_reject_lookalikes() {
+fn rejects_non_api_backblaze_hosts() {
+    for host in [
+        "help.backblaze.com",
+        "www.backblaze.com",
+        "account.backblaze.com",
+        "help.backblazeb2.com",
+        "api.evil.backblazeb2.com",
+        "f12.evil.backblazeb2.com",
+        "pod-help.backblaze.com",
+        "api1.backblazeb2.com",
+        "f12.backblazeb2.com",
+        "s3.us-west-1.backblazeb2.com",
+        "pod-1-2-3.backblaze.com",
+    ] {
+        assert!(
+            validate(
+                &format!("https://{host}/b2api/v4/b2_authorize_account"),
+                HostPolicy::Strict
+            )
+            .is_err(),
+            "accepted non-API host: {host}"
+        );
+    }
+}
+
+#[test]
+fn resolved_backblaze_endpoints_accept_api_hosts_and_reject_lookalikes() {
     for trusted in [
-        "https://backblazeb2.com/path",
         "https://f000.backblazeb2.com/path",
-        "https://backblaze.com/path",
         "https://pod-000-1000-00.backblaze.com/path",
         "https://pod-000-1000-00.backblaze.com:443/path",
     ] {
@@ -23,6 +55,8 @@ fn resolved_backblaze_domains_accept_trusted_hosts_and_reject_lookalikes() {
         );
     }
     for untrusted in [
+        "https://backblazeb2.com/path",
+        "https://backblaze.com/path",
         "http://pod-000-1000-00.backblaze.com/path",
         "https://user:secret@pod-000-1000-00.backblaze.com/path",
         "https://pod.backblaze.com.evil.com/path",
@@ -43,7 +77,7 @@ fn resolved_backblaze_domains_accept_trusted_hosts_and_reject_lookalikes() {
 fn host_matching_is_case_insensitive_and_rejects_mixed_case_lookalikes() {
     for trusted in [
         "https://API000.BackblazeB2.com/path",
-        "https://Pod-000.BACKBLAZE.COM/path",
+        "https://Pod-000-1000-00.BACKBLAZE.COM/path",
     ] {
         assert!(
             validate(trusted, HostPolicy::Strict).is_ok(),

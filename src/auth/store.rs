@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 const MAX_BYTES: u64 = 1 << 20;
 
 /// A persisted session snapshot. Carries the token and endpoints, never the application key.
-/// `Debug` redacts the token and query credentials in signed endpoint URLs; persistence and explicit fields retain raw values.
+/// `Debug` and ordinary serialization redact the token; only `FileStore` persists it explicitly.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredSession {
@@ -35,6 +35,7 @@ pub struct StoredSession {
     /// The authorized account ID.
     pub account_id: AccountId,
     /// The authorization token (secret; redacted in `Debug`, never the application key).
+    #[serde(skip_serializing)]
     pub authorization_token: String,
     /// Base URL for API calls.
     pub api_url: String,
@@ -270,10 +271,15 @@ impl FileStore {
     fn save_locked(&self, session: &StoredSession) -> Result<(), SessionStoreError> {
         let mut value = serde_json::to_value(session)
             .map_err(|_| SessionStoreError::Invalid("cannot encode document".into()))?;
-        value
+        let document = value
             .as_object_mut()
-            .ok_or_else(|| SessionStoreError::Invalid("invalid document".into()))?
-            .insert("version".into(), 1.into());
+            .ok_or_else(|| SessionStoreError::Invalid("invalid document".into()))?;
+        // Explicit persistence boundary: this private on-disk store is permitted to save the bearer token.
+        document.insert(
+            "authorizationToken".into(),
+            session.authorization_token.clone().into(),
+        );
+        document.insert("version".into(), 1.into());
         let bytes = Zeroizing::new(
             serde_json::to_vec(&value)
                 .map_err(|_| SessionStoreError::Invalid("cannot encode document".into()))?,

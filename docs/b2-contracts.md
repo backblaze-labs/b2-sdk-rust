@@ -37,7 +37,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 | Try counts | 5 / 20 retries after the first attempt (6 / 21 tries) | 5 / 20 total tries | Core SDKs §9 |
 | `Retry-After` scope | positive value on any status retries | honored only on 408, 429 and 5xx | `foundation/errors-retries` R6 |
 | 401 handling | reauthorize on any 401 | reauthorize only for `expired_auth_token` or `bad_auth_token` | `foundation/transport-auth` R4 |
-| Host validation | scheme only | `https`, port 443, `backblazeb2.com` or `backblaze.com` and their subdomains, no redirects | `foundation/transport-auth` R6 |
+| Host validation | scheme only | `https`, port 443, documented B2 API, download, S3 and upload-pod host patterns, no redirects | `foundation/transport-auth` R6 |
 | Upload threshold / part size | fixed `ChunkSize` 1e8 | recommended part size from authorize (100 MB if unknown), 5 MB floor | `files-upload`, `large-multipart` |
 | Concurrent uploads default | 1 | 4, range 1 to 32 | `large-concurrent-parts` |
 | Cancel on failure | opt-in `WithCancelOnError` | cancel the unfinished large file on every failure by default | `large-multipart` |
@@ -213,7 +213,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   `foundation/transport-auth` R4; test: 16 concurrent calls assert exactly 1 refresh and 16 retried
   successes.
 - Endpoints adopted from an authorize response (`apiUrl`, `downloadUrl`, `uploadUrl`) are accepted only as
-  `https` on port 443 with a host equal to or a subdomain of `backblazeb2.com` or `backblaze.com`, and redirects are disabled, so a token cannot
+  `https` on port 443 with a documented B2 API (`api` or `apiNNN`), download (`fNNN`), S3 (`s3.<region>`), or upload-pod (`pod-NNN-NNNN-NN`) host, and redirects are disabled, so a token cannot
   be sent to a look-alike host. A saved session whose URLs fail the check is discarded. spec:
   `foundation/transport-auth` R6.
 
