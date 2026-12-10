@@ -27,8 +27,11 @@ const MAX_BYTES: u64 = 1 << 20;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredSession {
-    /// The application key ID this session authorizes; a cached session is reused only for a match.
+    /// The application key ID this session authorizes.
     pub application_key_id: String,
+    /// SHA-256 fingerprint of the application key. Missing fingerprints from older caches cause a miss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_key_hash: Option<String>,
     /// The authorized account ID.
     pub account_id: AccountId,
     /// The authorization token (secret; redacted in `Debug`, never the application key).

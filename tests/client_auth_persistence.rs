@@ -179,6 +179,11 @@ async fn restart_reuses_and_never_persists_application_key() {
     .await
     .unwrap();
     assert_eq!(first.calls().get("b2_authorize_account"), Some(&1));
+    let cached = store.load("synthetic-id").unwrap().unwrap();
+    assert_eq!(
+        cached.application_key_hash.as_deref(),
+        Some("b78f15ff47cbe38fa4c17b8a0b7e2c13db42b6df5a2e0e5e8277d073b9229481")
+    );
     assert!(
         !String::from_utf8_lossy(&std::fs::read(&path).unwrap())
             .contains("synthetic-application-key")
@@ -196,6 +201,38 @@ async fn restart_reuses_and_never_persists_application_key() {
     .await
     .unwrap();
     assert!(!second.calls().contains_key("b2_authorize_account"));
+}
+#[tokio::test]
+async fn different_application_key_with_same_id_reauthorizes() {
+    let dir = private_tempdir();
+    let store = Arc::new(FileStore::new(dir.path().join("session.json")));
+    let first = Simulator::new();
+    Client::new(
+        "synthetic-id",
+        "first-application-key",
+        ClientOptions::new()
+            .transport(Arc::new(first.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(store.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.calls().get("b2_authorize_account"), Some(&1));
+
+    let second = Simulator::new();
+    Client::new(
+        "synthetic-id",
+        "different-application-key",
+        ClientOptions::new()
+            .transport(Arc::new(second.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host()
+            .session_store(store),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.calls().get("b2_authorize_account"), Some(&1));
 }
 #[tokio::test]
 #[cfg(unix)]
@@ -266,10 +303,14 @@ async fn cached_tampered_api_host_is_not_used() {
             Box::pin(async move { Ok(Response::new(body)) })
         }
     }
+    let mut cached_session = session();
+    // SHA-256 of the key supplied to Client::new below.
+    cached_session.application_key_hash =
+        Some("b78f15ff47cbe38fa4c17b8a0b7e2c13db42b6df5a2e0e5e8277d073b9229481".into());
     {
         let dir = private_tempdir();
         let store = Arc::new(FileStore::new(dir.path().join("session.json")));
-        store.save(&session()).unwrap();
+        store.save(&cached_session).unwrap();
         let mock = Arc::new(Mock::default());
         let client = Client::new(
             "synthetic-id",
@@ -294,7 +335,7 @@ async fn cached_tampered_api_host_is_not_used() {
         let dir = private_tempdir();
         let path = dir.path().join("session.json");
         let store = Arc::new(FileStore::new(&path));
-        let mut tampered = session();
+        let mut tampered = cached_session.clone();
         match field {
             "api" => tampered.api_url = "https://attacker.invalid".into(),
             "download" => tampered.download_url = "https://attacker.invalid".into(),
