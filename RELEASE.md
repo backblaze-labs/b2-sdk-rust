@@ -78,6 +78,8 @@ changie picks the bump from the fragment kinds (`Added`, `Changed`, `Deprecated`
 deliberate `changie batch v1.0.0`, never `auto`. Entries starting with `**Breaking:**` tell the release
 manager what callers must change.
 
+A security or bug-fix patch never ships bundled with a breaking change. If both are ready, cut the patch release first and alone; the breaking change follows in its own release. Pre-1.0 patch releases contain only the fix, nothing marked breaking.
+
 ## Security and quality gate
 
 A release is held while any solvable security or quality finding is open on the
