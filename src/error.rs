@@ -69,7 +69,7 @@ pub enum ErrorKind {
 }
 
 /// The heap-allocated body of an [`Error`]. Private: the public surface is the accessors.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ErrorImpl {
     kind: ErrorKind,
     status: Option<u16>,
@@ -81,7 +81,8 @@ struct ErrorImpl {
     delete_lock_refusal: bool,
     #[cfg(feature = "unstable-data-plane")]
     orphaned_file_id: Option<crate::types::FileId>,
-    source: Option<BoxError>,
+    refresh_failed: bool,
+    source: Option<std::sync::Arc<dyn StdError + Send + Sync>>,
 }
 
 /// Sanitized diagnostics attached to an API response that is returned to a caller for classification.
@@ -118,6 +119,7 @@ impl Error {
             delete_lock_refusal: false,
             #[cfg(feature = "unstable-data-plane")]
             orphaned_file_id: None,
+            refresh_failed: false,
             source: None,
         }))
     }
@@ -193,6 +195,16 @@ impl Error {
         error.with_source(Box::new(source))
     }
 
+    pub(crate) fn shared_refresh_failure(&self) -> Self {
+        let mut inner = self.0.clone();
+        inner.refresh_failed = true;
+        Self(inner)
+    }
+
+    pub(crate) fn refresh_failed(&self) -> bool {
+        self.0.refresh_failed
+    }
+
     /// An API-level error at `status` with `message`, no parsed body code.
     pub(crate) fn api_status(status: u16, message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Api, message).with_status(status)
@@ -212,7 +224,7 @@ impl Error {
 
     /// Attaches the underlying cause for the [`source`](StdError::source) chain (R4).
     pub(crate) fn with_source(mut self, source: BoxError) -> Self {
-        self.0.source = Some(source);
+        self.0.source = Some(source.into());
         self
     }
 
@@ -271,7 +283,7 @@ impl Error {
             .extensions()
             .get::<ApiDiagnostics>()
             .cloned()
-            .unwrap_or_else(|| Self::api_diagnostics(response, None));
+            .unwrap_or_else(|| Self::api_diagnostics(response, None, &[]));
         let retry_after_secs = header_str(response, "retry-after").and_then(parse_retry_after_secs);
         Error(Box::new(ErrorImpl {
             kind: ErrorKind::Api,
@@ -284,6 +296,7 @@ impl Error {
             delete_lock_refusal: false,
             #[cfg(feature = "unstable-data-plane")]
             orphaned_file_id: None,
+            refresh_failed: false,
             source: None,
         }))
     }
@@ -294,17 +307,32 @@ impl Error {
         request_headers: &http::HeaderMap,
         request_body: &[u8],
     ) {
-        let diagnostics = Self::api_diagnostics(response, Some((request_headers, request_body)));
+        let diagnostics =
+            Self::api_diagnostics(response, Some((request_headers, request_body)), &[]);
         response.extensions_mut().insert(diagnostics);
+    }
+
+    pub(crate) fn from_authorize_response(
+        response: &mut Response<Bytes>,
+        headers: &http::HeaderMap,
+        app_key: &str,
+    ) -> Self {
+        let diagnostics = Self::api_diagnostics(response, Some((headers, &[])), &[app_key]);
+        response.extensions_mut().insert(diagnostics);
+        Self::from_api_response(response).without_response_message()
     }
 
     fn api_diagnostics(
         response: &Response<Bytes>,
         request: Option<(&http::HeaderMap, &[u8])>,
+        secrets: &[&str],
     ) -> ApiDiagnostics {
         let status = response.status().as_u16();
         let body = serde_json::from_slice::<Value>(response.body()).ok();
         let mut credentials = HashSet::new();
+        for secret in secrets {
+            add_credential(secret, &mut credentials);
+        }
         if let Some(body) = &body {
             collect_credentials(body, false, &mut credentials);
         }
@@ -353,7 +381,6 @@ impl Error {
     }
 
     /// Remove server-provided message text from a credential-issuing API error.
-    #[cfg(feature = "unstable-data-plane")]
     pub(crate) fn without_response_message(mut self) -> Self {
         if self.0.kind == ErrorKind::Api {
             self.0.message = self.0.status.map_or_else(

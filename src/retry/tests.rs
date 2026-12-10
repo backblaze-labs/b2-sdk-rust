@@ -728,3 +728,25 @@ fn jitter_advances_for_zero_seed() {
         "jitter stream is stuck at {first}"
     );
 }
+
+#[cfg(feature = "unstable-data-plane")]
+#[tokio::test]
+async fn finish_refused_before_refresh_never_reconciles_auth_failure() {
+    for error in [Error::timeout("authorize timed out"), api_err(502, None)] {
+        let result = super::run_finish_with_outcome(
+            &RetryPolicy::default(),
+            &RecordingSleeper::default(),
+            1,
+            |attempt| {
+                assert_eq!(attempt, 1);
+                std::future::ready(Err::<(), _>(error.shared_refresh_failure()))
+            },
+            || async { panic!("unexpected lookup") },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(super::FinishFailure::BeforeReconciliation(_))
+        ));
+    }
+}

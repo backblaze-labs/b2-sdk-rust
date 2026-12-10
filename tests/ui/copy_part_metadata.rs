@@ -1,0 +1,4 @@
+use b2_sdk::files::copy::{CopyMetadata, CopyPartOptions};
+fn main() {
+    let _ = CopyPartOptions::default().metadata(CopyMetadata::Copy);
+}

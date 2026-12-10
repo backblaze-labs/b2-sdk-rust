@@ -7,12 +7,9 @@
 //! (or reuses a cached session) and populates the session (R1, R8).
 //!
 //! On a non-upload `401`, [`Client::post_json`] re-authorizes **at most once per operation** and
-//! coalesces concurrent refreshes onto a single `b2_authorize_account` using a generation counter
-//! held with the session: the first task to reach the gate at the generation that produced the 401
-//! re-authorizes and bumps the generation; every later task sees a newer generation and retries
-//! without a second login (R4). A `401` whose B2 code is `unauthorized` or `access_denied` is a
-//! permission/lock refusal and triggers no refresh; a second refresh-eligible `401` in the same operation is
-//! an error; and `b2_authorize_account` is never itself re-logged-in.
+//! shares each refresh result among requests that used the same session generation.
+//! Only `bad_auth_token` and `expired_auth_token` trigger a refresh. A second eligible
+//! 401 in the same operation is returned as an error.
 
 use crate::auth::store::StoredSession;
 use crate::auth::{AuthSession, InMemoryStore, SessionStore, SessionStoreError};
@@ -152,12 +149,14 @@ struct Credentials {
     key: Secret<String>,
 }
 
+type RefreshAttempt = tokio::sync::OnceCell<Result<(), Error>>;
+
 /// The session plus the generation that produced it; both move together under one lock so a reader
 /// never pairs a session with the wrong generation.
 #[derive(Debug)]
 struct SessionState {
     session: Arc<AuthSession>,
-    generation: u64,
+    generation: Arc<RefreshAttempt>,
 }
 
 /// The shared client state behind the `Arc`.
@@ -299,7 +298,7 @@ impl Client {
                 persistence_warnings: Arc::new(Mutex::new(PersistenceWarnings::default())),
                 session: RwLock::new(SessionState {
                     session: Arc::new(session),
-                    generation: 0,
+                    generation: Arc::default(),
                 }),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 policy: RetryPolicy::default(),
@@ -567,7 +566,7 @@ impl Client {
             }
             let buffered = Response::from_parts(parts, data.freeze());
             if should_reauth(&buffered) {
-                self.inner.refresh(generation, refreshed).await?;
+                self.inner.refresh(&session, generation, refreshed).await?;
                 continue;
             }
             let (parts, body) = buffered.into_parts();
@@ -675,8 +674,10 @@ impl Client {
     /// `"b2_list_buckets"`), re-authorizing once on a refresh-eligible `401` (R4).
     ///
     /// Returns the response whatever its status; the caller classifies a non-`401` error status.
-    /// Returns an [`crate::ErrorKind::Api`] error only when a refresh-eligible `401` persists after a single
-    /// re-authorize, and an [`crate::ErrorKind::Transport`] error when the exchange cannot complete.
+    /// Returns an [`crate::ErrorKind::Api`] error when a refresh-eligible `401` persists after
+    /// re-authorization or when authorization fails. An authorization failure preserves its
+    /// original status and B2 diagnostics. Exchange failures return a
+    /// [`crate::ErrorKind::Transport`] error.
     pub async fn post_json(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
         self.api_request_versioned(4, endpoint, body, Method::POST, &AtomicBool::new(false))
             .await
@@ -703,7 +704,7 @@ impl Client {
             let mut response = self.inner.transport.execute(request).await?;
 
             if response.status() == StatusCode::UNAUTHORIZED && should_reauth(&response) {
-                self.inner.refresh(generation, refreshed).await?;
+                self.inner.refresh(&session, generation, refreshed).await?;
                 continue;
             }
             if !response.status().is_success() {
@@ -755,12 +756,19 @@ impl Client {
         body: Bytes,
     ) -> Result<Response<Bytes>, Error> {
         let idempotency = retry::idempotency_of(endpoint);
+        // Finishing is the final step of a transfer. Preserve its non-idempotent
+        // classification while giving explicit transient refusals the transfer budget.
+        let class = if endpoint == "b2_finish_large_file" {
+            CallClass::Transfer
+        } else {
+            CallClass::Api
+        };
         let seed = self.inner.next_seed();
         let refreshed = AtomicBool::new(false);
         retry::run(
             &self.inner.policy,
             self.inner.sleeper.as_ref(),
-            CallClass::Api,
+            class,
             idempotency,
             seed,
             |_| async {
@@ -792,14 +800,19 @@ fn is_retryable_status(status: u16) -> bool {
 
 impl ClientInner {
     /// Snapshots the current session and its generation atomically.
-    fn current(&self) -> (Arc<AuthSession>, u64) {
+    fn current(&self) -> (Arc<AuthSession>, Arc<RefreshAttempt>) {
         let state = self.session.read().unwrap_or_else(|e| e.into_inner());
-        (state.session.clone(), state.generation)
+        (state.session.clone(), state.generation.clone())
     }
 
     /// Coalesced re-authorize (R4). The caller passes the generation that produced its 401; if the
     /// session has already advanced past it, another task refreshed and this one just retries.
-    async fn refresh(&self, captured_generation: u64, refreshed: &AtomicBool) -> Result<(), Error> {
+    async fn refresh(
+        &self,
+        request_session: &Arc<AuthSession>,
+        attempt: Arc<RefreshAttempt>,
+        refreshed: &AtomicBool,
+    ) -> Result<(), Error> {
         // Spend the operation's budget even if authorize itself returns a transient failure.
         if refreshed.swap(true, Ordering::Relaxed) {
             return Err(Error::api_status(
@@ -807,15 +820,36 @@ impl ClientInner {
                 "request remained unauthorized after re-authorizing",
             ));
         }
-        let _guard = self.refresh_lock.lock().await;
-        // The generation check is the coalescing gate: without it every concurrent 401 would start
-        // its own b2_authorize_account (a refresh storm). Covered by the barrier test in R4.
-        {
-            let state = self.session.read().unwrap_or_else(|e| e.into_inner());
-            if state.generation != captured_generation {
-                return Ok(());
-            }
-        }
+        attempt
+            .get_or_init(|| async {
+                let _guard = self.refresh_lock.lock().await;
+                if !Arc::ptr_eq(&self.current().1, &attempt) {
+                    return Ok(());
+                }
+                let result = self.refresh_session().await;
+                if result.is_err() {
+                    // Existing request snapshots retain this failed attempt. New requests
+                    // may try again even though the session itself has not changed.
+                    self.session
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .generation = Arc::default();
+                }
+                result
+            })
+            .await
+            .as_ref()
+            .copied()
+            .or_else(|error| {
+                if Arc::ptr_eq(request_session, &self.current().0) {
+                    Err(error.shared_refresh_failure())
+                } else {
+                    Ok(())
+                }
+            })
+    }
+
+    async fn refresh_session(&self) -> Result<(), Error> {
         let store = self.store.clone();
         let key_id = self.credentials.key_id.as_str().to_owned();
         let warnings = self.persistence_warnings.clone();
@@ -854,7 +888,7 @@ impl ClientInner {
         {
             let mut state = self.session.write().unwrap_or_else(|e| e.into_inner());
             state.session = Arc::new(session);
-            state.generation += 1;
+            state.generation = Arc::default();
         }
         let store = self.store.clone();
         let warnings = self.persistence_warnings.clone();
@@ -946,17 +980,27 @@ async fn do_authorize(
         .body(Bytes::new())
         .map_err(|e| Error::invalid_config(format!("building authorize request: {e}")))?;
 
-    let response = transport.execute(request).await?;
-    if !response.status().is_success() {
-        // Deliberately excludes the body and token: just the status.
-        return Err(Error::api_status(
-            response.status().as_u16(),
-            format!(
-                "b2_authorize_account returned HTTP {}",
-                response.status().as_u16()
-            ),
-        ));
-    }
+    static AUTHORIZE_SEED: AtomicU64 = AtomicU64::new(0);
+    let response = retry::run(
+        &RetryPolicy::default(),
+        &TokioSleeper,
+        CallClass::Api,
+        retry::Idempotency::Idempotent,
+        AUTHORIZE_SEED.fetch_add(1, Ordering::Relaxed),
+        |_| async {
+            let mut response = transport.execute(request.clone()).await?;
+            if response.status().is_success() {
+                Ok(response)
+            } else {
+                Err(Error::from_authorize_response(
+                    &mut response,
+                    request.headers(),
+                    credentials.key.expose(),
+                ))
+            }
+        },
+    )
+    .await?;
     let parsed: AuthorizeAccountResponse = serde_json::from_slice(response.body())
         .map_err(|e| Error::serialization(format!("parsing authorize response: {e}")))?;
     session_from_response(parsed, host_policy)
@@ -1050,13 +1094,12 @@ fn to_stored(credentials: &Credentials, session: &AuthSession) -> StoredSession 
     }
 }
 
-/// Whether a `401` warrants a re-authorize: every code except the permission/lock refusals
-/// `unauthorized` and `access_denied`; a missing or unparseable code re-authorizes (R4).
+/// Only an expired or invalid account token warrants reauthorization.
 fn should_reauth(response: &Response<Bytes>) -> bool {
-    match b2_code(response.body()) {
-        Some(code) => code != "unauthorized" && code != "access_denied",
-        None => true,
-    }
+    matches!(
+        b2_code(response.body()).as_deref(),
+        Some("expired_auth_token" | "bad_auth_token")
+    )
 }
 
 /// Extracts the B2 error code from a response body, if present and parseable.
@@ -1167,7 +1210,7 @@ mod operation_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn api_post_failed_refresh_also_spends_the_budget() {
+    async fn api_post_transient_authorize_retries_share_the_refresh_budget() {
         let sim = Simulator::new().with_failures(vec![
             ScriptedFailure::new(ENDPOINT, 1, 401, EXPIRED, "expired"),
             ScriptedFailure::new(
@@ -1181,7 +1224,8 @@ mod operation_tests {
         ]);
         let client = scripted_client(&sim).await;
         let result = client.send_api(ENDPOINT, Bytes::from_static(b"{}")).await;
-        assert_single_refresh(&sim, result);
+        assert_eq!(result.unwrap_err().status(), Some(401));
+        assert_eq!(sim.calls()["b2_authorize_account"], 3);
         assert_eq!(sim.calls()[ENDPOINT], 2);
     }
 

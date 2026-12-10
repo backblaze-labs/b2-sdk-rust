@@ -53,14 +53,9 @@ research and the Core SDKs page disagree, the Core SDKs page wins.
   cached and shared across cloned `Client` handles. — Verify: clone a client, assert both handles issue
   requests without a second authorize call (mock transport counts authorizes).
 - **R4.** On HTTP 401 from any non-upload endpoint, the SDK MUST re-authorize at most once per operation
-  and coalesce concurrent refreshes into a single `b2_authorize_account` call, unless the B2 code is
-  `unauthorized` or `access_denied` (permission/lock failures; no re-auth). A 401 with
-  `expired_auth_token`, `bad_auth_token`, or a missing/unparseable code re-authorizes. It MUST NOT re-login
-  if `b2_authorize_account` itself returned 401. (Blazer re-authorizes on any such 401 regardless of code,
-  `base/base.go` `Action` case 401, and coalesces by generation, `b2/backend.go` `withReauth` /
-  `reauthorizeIfUnchanged`; the `unauthorized` carve-out is the Core SDKs table and `access_denied` is the
-  governance-lock refusal verified live for `files-delete-version` — both deliberate narrowings so a
-  permission failure is not masked by a wasted re-login.) — Verify: a barrier-synchronized test where 16
+  when B2 reports `expired_auth_token` or `bad_auth_token`. Other codes and bodyless 401s
+  surface directly. Concurrent requests share the refresh result, including a transient authorize
+  failure after its retry budget is spent. An authorize 401 is terminal. — Verify: a barrier-synchronized test where 16
   in-flight calls receive 401 simultaneously asserts exactly 1 refresh and 16 retried successes; a second
   consecutive 401 returns `Err`; a 401 `access_denied` triggers no re-authorize and surfaces the error.
 - **R5.** Credentials MUST use a redacting wrapper type: never appear in `Debug`, `Display`, error

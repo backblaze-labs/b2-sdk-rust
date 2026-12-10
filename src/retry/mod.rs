@@ -24,6 +24,9 @@ use std::future::Future;
 /// pre-transmission transport failure or an explicit 408/429/503 — never a read timeout, 500, 502 or
 /// 504, whose outcome is unknown (R8).
 fn retryable(err: &Error, idempotency: Idempotency) -> bool {
+    if err.refresh_failed() {
+        return false;
+    }
     match idempotency {
         Idempotency::Idempotent => err.is_retryable(),
         Idempotency::NonIdempotent => {
@@ -86,8 +89,7 @@ where
 /// Whether an upload failure warrants a fresh upload URL rather than a sleep-and-reuse (R7).
 ///
 /// A 401 on the upload token, 408, any 5xx, a transport failure or timeout with unknown outcome, or a 400 whose
-/// message starts with `more than one upload using auth token` renews the URL. A 429 or a positive
-/// `Retry-After` is handled before this (sleep and reuse the same URL).
+/// message starts with `more than one upload using auth token` renews the URL. A 429 is handled before this (sleep and reuse the same URL).
 #[cfg(feature = "unstable-data-plane")]
 fn renew_upload_url(err: &Error) -> bool {
     match err.kind() {
@@ -109,7 +111,7 @@ fn renew_upload_url(err: &Error) -> bool {
 /// `fetch_url()` obtains an upload URL (`b2_get_upload_url` / `b2_get_upload_part_url`); it is called
 /// once up front and again on each renewal, up to `upload_url_attempts`, and **never**
 /// `b2_authorize_account`. `upload(&url, n)` performs the `n`-th upload try against the current URL.
-/// A 429 or positive `Retry-After` sleeps and reuses the same URL; a renew-worthy failure fetches a
+/// A 429 sleeps and reuses the same URL; a renew-worthy failure fetches a
 /// fresh URL after backoff; anything else returns.
 #[cfg(feature = "unstable-data-plane")]
 pub async fn run_upload<U, T, GF, UF, G, Up>(
@@ -137,11 +139,7 @@ where
                 if n >= policy.transfer_tries {
                     return Err(err);
                 }
-                // Retry-After / 429 win over renewal: sleep and reuse the same URL (blazer's order).
-                let reuse_same_url = matches!(err.status(), Some(429))
-                    || (err.retry_after().is_some()
-                        && err.status().is_some_and(honors_retry_after));
-                if reuse_same_url {
+                if err.status() == Some(429) {
                     let sleep = next_sleep(policy, &mut jitter, n, &err);
                     sleeper.sleep(sleep).await;
                     n += 1;
@@ -221,6 +219,7 @@ where
 {
     let original = match finish(1).await {
         Ok(value) => return Ok(value),
+        Err(err) if err.refresh_failed() => return Err(FinishFailure::BeforeReconciliation(err)),
         Err(err) if err.kind() == ErrorKind::Timeout => err,
         // R8 classifies these statuses as ambiguous for non-idempotent requests.
         Err(err) if matches!(err.status(), Some(500 | 502 | 504)) => {
@@ -236,7 +235,7 @@ where
 
     match finish(2).await {
         Ok(value) => Ok(value),
-        Err(err) if err.status() == Some(400) => match get_info().await {
+        Err(err) if !err.refresh_failed() && err.status() == Some(400) => match get_info().await {
             Ok(Some(finalized)) => Ok(finalized),
             Ok(None) => Err(FinishFailure::OutcomeUnknown(original)),
             Err(err) if err.status() == Some(404) => Err(FinishFailure::LookupNotFound(original)),

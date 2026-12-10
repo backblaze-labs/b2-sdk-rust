@@ -105,10 +105,8 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
 - **R7.** On an upload failure (401 on the upload token, 408, 5xx, broken pipe or reset, or a 400 whose
   message starts with `more than one upload using auth token`) the executor MUST discard the upload URL
   and call `b2_get_upload_url` / `b2_get_upload_part_url` (up to 5 attempts) and MUST NOT call
-  `b2_authorize_account` in response. A 429, or any response carrying a positive `Retry-After`, instead
-  sleeps and retries the same upload URL. Verified against blazer `base/base.go` `Action` and
-  `MaxReuploads` (5 re-uploads for `b2_upload_file`/`b2_upload_part`); the `Retry-After`-before-status
-  ordering is blazer's. A 401 from `b2_get_upload_url` itself follows the
+  `b2_authorize_account` in response. A 429 sleeps and retries the same upload URL. A 408 or 5xx honors
+  `Retry-After` before obtaining a fresh URL. A 401 from `b2_get_upload_url` itself follows the
   non-upload refresh path. — Verify: a mock-transport test fails an upload with 503 and asserts a new
   upload-URL call, zero authorize calls, and a different upload URL on the retry.
 - **R8.** The executor MUST retry a single upload only when its body is replayable (`Bytes`, a slice, or a
@@ -127,7 +125,7 @@ the page wins over the Go guide): (1) blazer caps `Retry-After` at 30s (`base/ba
   treats it as non-idempotent and has no reconciliation). — Verify: one test with a
   single-pass stream asserts exactly one attempt and the non-retryable error; one asserts zero retries of
   `b2_create_key` after a read timeout and one retry after a 429.
-- **R9.** On a timeout from `b2_finish_large_file`, the SDK MUST retry once with the same file ID and
+- **R9.** Multipart finish uses the transfer try budget for retryable failures under R8. On a timeout from `b2_finish_large_file`, the SDK MUST retry once with the same file ID and
   ordered part SHA-1s. A successful retry confirms those parts. If the retry returns HTTP 400,
   the SDK MUST call `b2_get_file_info` and accept the result only when the file ID and byte length
   match, the action is `upload`, and content identity matches. A service-verified `contentSha1`

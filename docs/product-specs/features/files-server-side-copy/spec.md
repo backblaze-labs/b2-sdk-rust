@@ -89,7 +89,7 @@ identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in
   errors or tracing, including request-body logging. — Verify: `copy_sse_c_canary_not_leaked` asserting
   substring count 0.
 - **R8.** `b2_copy_part` MUST be exposed as a primitive taking `sourceFileId`, `largeFileId`, `partNumber` and
-  an optional inclusive range, with no SSE-C argument in v1, returning the part's `fileId`, `partNumber`,
+  an optional inclusive range, with optional source and destination SSE-C keys, returning the part's `fileId`, `partNumber`,
   `contentLength` and `contentSha1`; part numbers outside 1..=10,000 MUST be rejected locally (recommendation:
   blazer does not check), and a response with a different `fileId` or `partNumber`, a non-positive or
   over-5,000,000,000 `contentLength`, or an empty `contentSha1` MUST be an error (blazer [base/base.go](https://github.com/Backblaze/blazer/blob/main/base/base.go)
@@ -105,8 +105,7 @@ identity"; Go SDK usage guide, "Copy files server-side"; the SSE-C wire rules in
 ## Design
 
 `copy_file` takes `CopyOptions` (`range`, metadata directive, source and destination `SseCustomerKey`).
-`copy_part` takes a distinct `CopyPartOptions` containing only `range`, so metadata and SSE-C options cannot
-be passed and silently ignored.
+`copy_part` takes a distinct `CopyPartOptions` with a range and optional source and destination SSE-C keys. Part copies do not set file metadata.
 The SSE-C types and body derivation live with `enc-sse-c`. The metadata directive is an enum with `Copy` and
 `Replace { content_type, info }`, so replace without a content type is unrepresentable at the call site and
 validated at the boundary for deserialized input; `Copy` carries no content type or info. The re-key path is a

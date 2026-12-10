@@ -305,7 +305,7 @@ fn api_ingress_preserves_safe_structured_diagnostics_on_one_line() {
     assert_eq!(error.message(), "bad requesttry again");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn custom_transport_does_not_expose_opaque_auth_diagnostics() {
     use crate::transport::{BoxFuture, HttpTransport, TransportError};
 
@@ -856,4 +856,27 @@ fn api_error_preserves_ordinary_signing_suffix() {
     let error = Error::from_api_response(&resp(400, &body.to_string(), &[]));
     assert_eq!(error.message(), "designingSecret=blue");
     assert_eq!(error.b2_code(), Some("bad_request"));
+}
+
+#[test]
+fn exhausted_authorize_preserves_retry_after_and_redacts_credentials() {
+    let mut response = http::Response::builder()
+        .status(503)
+        .header("retry-after", "17")
+        .header("x-bz-request-id", "echo-app-key-marker")
+        .body(bytes::Bytes::from_static(
+            br#"{"code":"service_unavailable","message":"echo app-key-marker"}"#,
+        ))
+        .unwrap();
+    let error =
+        Error::from_authorize_response(&mut response, &http::HeaderMap::new(), "app-key-marker")
+            .shared_refresh_failure();
+    assert_eq!(error.status(), Some(503));
+    assert_eq!(error.b2_code(), Some("service_unavailable"));
+    assert_eq!(
+        error.retry_after(),
+        Some(std::time::Duration::from_secs(17))
+    );
+    assert_eq!(error.request_id(), None);
+    assert!(!format!("{error} {error:?}").contains("app-key-marker"));
 }

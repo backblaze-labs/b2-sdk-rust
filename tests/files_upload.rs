@@ -398,11 +398,24 @@ async fn upload_body_read_error_surfaces_cause_without_retry() {
 
 #[tokio::test(start_paused = true)]
 async fn upload_503_fetches_new_url_without_reauthorize() {
+    assert_upload_renews_url(503, None).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_upload_renews_url_after_retry_after() {
+    for status in [408, 503] {
+        let start = tokio::time::Instant::now();
+        assert_upload_renews_url(status, Some("3".into())).await;
+        assert!(start.elapsed() >= std::time::Duration::from_secs(3));
+    }
+}
+
+async fn assert_upload_renews_url(status: u16, retry_after: Option<String>) {
     let mock = Arc::new(UploadMock::default());
     mock.responses
         .lock()
         .unwrap()
-        .push_back((503, "try again".into(), None));
+        .push_back((status, "try again".into(), retry_after));
     let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
         .await
         .unwrap();
@@ -5073,4 +5086,50 @@ async fn multipart_stream_reserves_checksum_metadata_and_finishes_at_an_exact_bo
     assert_eq!(result.into_version().file_name, "object");
     assert_eq!(sim.calls().get("b2_upload_part"), Some(&2));
     assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&1));
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn multipart_finish_retries_transient_503_before_cleanup() {
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+    let failures = u64::from(b2_sdk::retry::RetryPolicy::default().api_tries);
+    let sim = Simulator::new().with_failures(
+        (1..=failures)
+            .map(|nth| {
+                ScriptedFailure::new(
+                    "b2_finish_large_file",
+                    nth,
+                    503,
+                    "service_unavailable",
+                    "busy",
+                )
+            })
+            .collect(),
+    );
+    let bucket = sim.seed("finish-retry");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    client
+        .files()
+        .upload(
+            &bucket,
+            "retry",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sim.calls().get("b2_finish_large_file"),
+        Some(&(failures + 1))
+    );
+    assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }

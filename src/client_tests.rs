@@ -169,6 +169,18 @@ impl HttpTransport for Canned {
         };
         Box::pin(async move { Ok(reply(status, body)) })
     }
+
+    fn execute_stream(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>> {
+        Box::pin(async move {
+            Ok(self.execute(request).await?.map(|body| {
+                Box::pin(futures_util::stream::once(async { Ok(body) }))
+                    as crate::transport::ResponseBody
+            }))
+        })
+    }
 }
 
 /// Always fails the exchange (connect-level failure).
@@ -542,7 +554,7 @@ async fn r4_authorize_itself_401_is_not_relogged() {
 
 // --- R5: credentials never leak --------------------------------------------
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn r5_secret_canary_no_leak_in_errors_or_debug() {
     const KEY: &str = "KEYMARKER_do_not_leak";
     const TOKEN: &str = "TOKENMARKER_do_not_leak";
@@ -955,7 +967,7 @@ fn r3_error_code_table_classifies_retry_and_reauth() {
         (400, Some("bad_request"), false, false),
         (403, Some("cap_exceeded"), false, false),
         (404, Some("not_found"), false, false),
-        (401, None, false, true),
+        (401, None, false, false),
         (401, Some("expired_auth_token"), false, true),
         (401, Some("bad_auth_token"), false, true),
         (401, Some("unauthorized"), false, false),
@@ -1323,4 +1335,151 @@ async fn session_store_panics_during_construction_surface_as_session_errors() {
         assert!(error.to_string().contains("session store task failed"));
         assert_eq!(calls.load(Ordering::SeqCst), usize::from(!load));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn authorize_retries_throttling_and_unavailable() {
+    let sim = Simulator::new().with_failures(vec![
+        ScriptedFailure::new("b2_authorize_account", 1, 429, "too_many_requests", "busy"),
+        ScriptedFailure::new(
+            "b2_authorize_account",
+            2,
+            503,
+            "service_unavailable",
+            "busy",
+        ),
+    ]);
+    let _client = sim_client(&sim, "app-key").await;
+    assert_eq!(sim.calls()["b2_authorize_account"], 3);
+}
+
+#[cfg(feature = "unstable-data-plane")]
+#[tokio::test]
+async fn refusal_and_empty_head_preserve_original_401() {
+    for (method, body, expected_code) in [
+        (http::Method::HEAD, "", None),
+        (
+            http::Method::GET,
+            r#"{"code":"email_not_verified","message":"verify email"}"#,
+            Some("email_not_verified"),
+        ),
+    ] {
+        let mock = Arc::new(Canned::new((200, MASTER), (401, body)));
+        let client = Client::new("id", "key", ClientOptions::new().transport(mock.clone()))
+            .await
+            .unwrap();
+        let (response, _) = client
+            .download_with_method(method, "/file/bucket/name", None, 1, None)
+            .await;
+        let response = response.unwrap();
+        assert_eq!(response.status(), 401);
+        let err = client
+            .download_error(response, "/file/bucket/name", None)
+            .await;
+        assert_eq!(err.status(), Some(401));
+        assert_eq!(err.b2_code(), expected_code);
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_expirations_share_exhausted_authorize_error() {
+    const N: usize = 8;
+    let tries = crate::retry::RetryPolicy::default().api_tries;
+    let sim = Simulator::new().with_failures(
+        (2..=tries + 1)
+            .map(|n| {
+                ScriptedFailure::new(
+                    "b2_authorize_account",
+                    u64::from(n),
+                    503,
+                    "service_unavailable",
+                    "busy",
+                )
+            })
+            .collect(),
+    );
+    let transport = Arc::new(BarrierTransport {
+        inner: sim.clone(),
+        barrier: tokio::sync::Barrier::new(N),
+        seen: AtomicUsize::new(0),
+        gate_n: N,
+    });
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .transport(transport)
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let results = futures_util::future::join_all(
+        (0..N).map(|_| client.send_api("b2_list_buckets", empty_body())),
+    )
+    .await;
+    for result in results {
+        let err = result.unwrap_err();
+        assert_eq!(err.status(), Some(503));
+        assert_eq!(err.b2_code(), Some("service_unavailable"));
+    }
+    assert_eq!(sim.calls()["b2_authorize_account"], u64::from(tries) + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_failed_refresh_yields_to_newer_successful_session() {
+    let tries = crate::retry::RetryPolicy::default().api_tries;
+    let sim = Simulator::new().with_failures(
+        (2..=tries + 1)
+            .map(|nth| {
+                ScriptedFailure::new(
+                    "b2_authorize_account",
+                    u64::from(nth),
+                    503,
+                    "service_unavailable",
+                    "busy",
+                )
+            })
+            .collect(),
+    );
+    let client = sim_client(&sim, "app-key").await;
+    let (old_session, old_attempt) = client.inner.current();
+
+    // B holds the G1 request snapshot while A fails and C repairs the session.
+    let (release_b, wait_b) = tokio::sync::oneshot::channel();
+    let b_client = client.clone();
+    let b_session = old_session.clone();
+    let b_attempt = old_attempt.clone();
+    let b_task = tokio::spawn(async move {
+        wait_b.await.unwrap();
+        let refreshed = AtomicBool::new(false);
+        b_client
+            .inner
+            .refresh(&b_session, b_attempt, &refreshed)
+            .await?;
+        b_client.send_api("b2_list_buckets", empty_body()).await
+    });
+    let a = AtomicBool::new(false);
+    assert_eq!(
+        client
+            .inner
+            .refresh(&old_session, old_attempt.clone(), &a)
+            .await
+            .unwrap_err()
+            .status(),
+        Some(503)
+    );
+    let (_, next_attempt) = client.inner.current();
+    let c = AtomicBool::new(false);
+    client
+        .inner
+        .refresh(&old_session, next_attempt, &c)
+        .await
+        .unwrap();
+    assert!(!Arc::ptr_eq(&old_session, &client.inner.current().0));
+
+    release_b.send(()).unwrap();
+    let response = b_task.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(sim.calls()["b2_authorize_account"], u64::from(tries) + 2);
 }
