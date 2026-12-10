@@ -14,14 +14,14 @@ use std::time::Duration;
 
 const LARGE_FILE_LIMIT_BYTES: u64 = 10_000_000_000_000;
 
-fn checked_part_size(size: u64, address_limit: u64) -> Result<usize, Error> {
-    if size > address_limit {
+fn checked_part_size(size: u64) -> Result<usize, Error> {
+    // A byte buffer cannot exceed isize::MAX even when its length fits in usize.
+    if size > isize::MAX as u64 {
         return Err(Error::invalid_config(
-            "part size exceeds the platform address space",
+            "part size exceeds the platform allocation limit",
         ));
     }
-    usize::try_from(size)
-        .map_err(|_| Error::invalid_config("part size exceeds the platform address space"))
+    Ok(size as usize)
 }
 
 fn validate_large_layout(length: u64, part_size: u64) -> Result<u64, Error> {
@@ -251,7 +251,7 @@ impl FilesClient {
         let part_size = options
             .part_size
             .unwrap_or_else(|| self.client.recommended_part_size());
-        let part_size_bytes = checked_part_size(part_size, usize::MAX as u64)?;
+        let part_size_bytes = checked_part_size(part_size)?;
         validate_large_layout(length, part_size)?;
         if options
             .file_info
@@ -877,18 +877,27 @@ impl FilesClient {
             ));
         }
         #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct StartedFile {
-            #[serde(rename = "fileId")]
             file_id: FileId,
+            bucket_id: BucketId,
+            file_name: String,
         }
 
         let invalid = || Error::serialization("invalid start large file response");
         let body = response.body();
-        // Require a named fileId. Serde also accepts positional arrays for structs.
+        // Require named fields. Serde also accepts positional arrays for structs.
         if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
             return Err(invalid());
         }
-        let StartedFile { file_id } = serde_json::from_slice(body).map_err(|_| invalid())?;
+        let started: StartedFile = serde_json::from_slice(body).map_err(|_| invalid())?;
+        if started.bucket_id != *bucket || started.file_name != name {
+            // A mismatched ID must not be used even for cleanup.
+            return Err(Error::serialization(
+                "start large file destination mismatch",
+            ));
+        }
+        let file_id = started.file_id;
         let metadata_check = serde_json::from_slice::<FileVersion>(body)
             .map(|_| ())
             .map_err(|_| invalid());
@@ -1193,17 +1202,16 @@ impl FilesClient {
         max_parts: usize,
         max_bytes: u64,
     ) -> Result<UploadResult, Error> {
+        let part_size = checked_part_size(
+            options
+                .part_size
+                .unwrap_or_else(|| self.client.recommended_part_size()),
+        )?;
         let expected_digest = match options.whole_file_sha1.or_else(|| body.checksum()) {
             Some(digest) => Some(digest),
             None if body.replayable() => Some(hash_source(body, None, max_bytes).await?),
             None => None,
         };
-        let part_size = checked_part_size(
-            options
-                .part_size
-                .unwrap_or_else(|| self.client.recommended_part_size()),
-            usize::MAX as u64,
-        )?;
         let mut stream = body
             .open()
             .await

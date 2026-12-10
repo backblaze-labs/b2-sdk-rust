@@ -1,0 +1,2 @@
+kind: Fixed
+body: Validate the multipart start destination and bound part size by the platform allocation limit.
