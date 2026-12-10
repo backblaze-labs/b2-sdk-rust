@@ -426,7 +426,7 @@ impl FilesClient {
         options: ParallelDownloadOptions,
     ) -> Result<ParallelDownload, Error> {
         if options.chunk_size == 0
-            || options.chunk_size > i64::MAX as u64
+            || options.chunk_size > isize::MAX as u64
             || !(1..=32).contains(&options.concurrency)
         {
             return Err(Error::invalid_config(
