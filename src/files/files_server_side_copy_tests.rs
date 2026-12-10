@@ -1016,3 +1016,20 @@ async fn copy_returns_provider_failures_and_rejects_malformed_successes() {
         .unwrap_err();
     assert_eq!(error.kind(), crate::ErrorKind::Serialization);
 }
+
+#[tokio::test]
+async fn copy_part_sends_both_customer_keys() {
+    let (client, mock) = setup().await;
+    let options = CopyPartOptions::default()
+        .source_sse(crate::encryption::SseCustomerKey::new([42; 32]))
+        .destination_sse(crate::encryption::SseCustomerKey::new([43; 32]));
+    client.files().copy_part(&source(), &FileId::new("large-id").unwrap(), 2, options).await.unwrap();
+    let calls = mock.calls.lock().unwrap();
+    let body = &calls[0].1;
+    for (field, key, digest) in [
+        ("sourceServerSideEncryption", "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=", "SaaDheEjzuynJH8eW6AEpQ=="),
+        ("destinationServerSideEncryption", "KysrKysrKysrKysrKysrKysrKysrKysrKysrKysrKys=", "/e9H4wcrcTrQCZ/b8TKDqg=="),
+    ] {
+        assert_eq!(body[field], json!({"mode":"SSE-C", "algorithm":"AES256", "customerKey": key, "customerKeyMd5": digest}));
+    }
+}
