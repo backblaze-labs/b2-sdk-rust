@@ -106,6 +106,8 @@ skip there. Run `make zizmor` after editing a workflow.
 - Agents never approve or merge their own PRs. Human approvals follow the risk
   tier from the `review-risk` check (docs/review-process.md). The person directing
   an agent owns its PR: they approve it and fix what it breaks.
+- Ship security or bug-fix patches first and alone; breaking changes get a separate release.
+  Pre-1.0 patches contain only the fix, nothing marked breaking.
 - `cargo publish` is gated by a hook (`.claude/hooks/publish-gate.sh`):
   releases follow [RELEASE.md](RELEASE.md), never an agent session. The tag workflow
   stays in rehearsal mode until a human enables `CARGO_PUBLISH_ENABLED`; a private
