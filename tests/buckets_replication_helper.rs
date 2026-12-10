@@ -18,6 +18,7 @@ struct Capture {
     concurrent_update: Mutex<Option<String>>,
     hidden: Mutex<Option<String>>,
     fail_read: Mutex<Option<String>>,
+    non_object: Mutex<Option<(String, Value)>>,
 }
 impl HttpTransport for Capture {
     fn execute(
@@ -80,6 +81,20 @@ impl HttpTransport for Capture {
                         .unwrap())
                 });
             }
+            let override_side = self.non_object.lock().unwrap().clone();
+            if let Some((target, config)) = override_side.filter(|(target, _)| target == id) {
+                let _ = target;
+                return Box::pin(async move {
+                    let response = self.simulator.execute(request).await?;
+                    let mut value: Value = serde_json::from_slice(response.body()).unwrap();
+                    value["buckets"][0]["replicationConfiguration"] =
+                        json!({"isClientAuthorizedToRead": true, "value": config});
+                    Ok(Response::builder()
+                        .status(200)
+                        .body(Bytes::from(value.to_string()))
+                        .unwrap())
+                });
+            }
             let reads = self
                 .calls
                 .lock()
@@ -123,6 +138,7 @@ async fn setup() -> (Client, Arc<Capture>) {
         concurrent_update: Mutex::new(None),
         hidden: Mutex::new(None),
         fail_read: Mutex::new(None),
+        non_object: Mutex::new(None),
     });
     let client = Client::new(
         "id",
@@ -839,4 +855,39 @@ async fn replica_setup_rejects_missing_bucket_and_empty_rule_name_without_writes
             .iter()
             .any(|(path, _)| path.ends_with("b2_update_bucket"))
     );
+}
+
+#[tokio::test]
+async fn non_object_replication_sides_return_serialization_errors() {
+    for source_side in [false, true] {
+        let (client, capture) = setup().await;
+        let source = capture.simulator.seed("non-object-source");
+        let destination = capture.simulator.seed("non-object-destination");
+        let (target, config) = if source_side {
+            (&source, json!({"asReplicationSource": ["", []]}))
+        } else {
+            (&destination, json!({"asReplicationDestination": [{}]}))
+        };
+        *capture.non_object.lock().unwrap() = Some((target.as_str().to_owned(), config));
+        let error = setup_replication(
+            &client.buckets(),
+            &source,
+            &client.buckets(),
+            &destination,
+            "source-key",
+            "dest-key",
+            ReplicationOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), b2_sdk::ErrorKind::Serialization);
+        assert!(
+            !capture
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(path, _)| path.ends_with("b2_update_bucket"))
+        );
+    }
 }
