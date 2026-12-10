@@ -307,12 +307,15 @@ impl Error {
         request_headers: &http::HeaderMap,
         request_body: &[u8],
     ) {
-        let diagnostics = Self::api_diagnostics(response, Some((request_headers, request_body)), &[]);
+        let diagnostics =
+            Self::api_diagnostics(response, Some((request_headers, request_body)), &[]);
         response.extensions_mut().insert(diagnostics);
     }
 
     pub(crate) fn from_authorize_response(
-        response: &mut Response<Bytes>, headers: &http::HeaderMap, app_key: &str,
+        response: &mut Response<Bytes>,
+        headers: &http::HeaderMap,
+        app_key: &str,
     ) -> Self {
         let diagnostics = Self::api_diagnostics(response, Some((headers, &[])), &[app_key]);
         response.extensions_mut().insert(diagnostics);
@@ -327,7 +330,9 @@ impl Error {
         let status = response.status().as_u16();
         let body = serde_json::from_slice::<Value>(response.body()).ok();
         let mut credentials = HashSet::new();
-        for secret in secrets { add_credential(secret, &mut credentials); }
+        for secret in secrets {
+            add_credential(secret, &mut credentials);
+        }
         if let Some(body) = &body {
             collect_credentials(body, false, &mut credentials);
         }

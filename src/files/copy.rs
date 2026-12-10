@@ -129,13 +129,25 @@ impl CopyOptions {
         self
     }
 }
-/// Options for copying a part; metadata and encryption are not supported here.
+/// Options for copying a part of a file version.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct CopyPartOptions {
     range: Option<CopyRange>,
+    source_sse: Option<SseCustomerKey>,
+    destination_sse: Option<SseCustomerKey>,
 }
 impl CopyPartOptions {
+    /// Supply the customer key used to encrypt the source version.
+    pub fn source_sse(mut self, key: SseCustomerKey) -> Self {
+        self.source_sse = Some(key);
+        self
+    }
+    /// Supply the customer key used to start the destination large file.
+    pub fn destination_sse(mut self, key: SseCustomerKey) -> Self {
+        self.destination_sse = Some(key);
+        self
+    }
     /// Copy only this inclusive range.
     pub fn range(mut self, range: CopyRange) -> Self {
         self.range = Some(range);
@@ -338,12 +350,35 @@ impl FilesClient {
         if let Some(range) = options.range {
             body["range"] = range.wire().into();
         }
+        let mut secret_headers = http::HeaderMap::new();
+        for (field, key) in [
+            ("sourceServerSideEncryption", options.source_sse.as_ref()),
+            (
+                "destinationServerSideEncryption",
+                options.destination_sse.as_ref(),
+            ),
+        ] {
+            if let Some(key) = key {
+                body[field] = encryption_body(key)?;
+                for (name, value) in &key.headers()? {
+                    secret_headers.append(name, value.clone());
+                }
+            }
+        }
+        let redact = |error: Error| {
+            if secret_headers.is_empty() {
+                error
+            } else {
+                error.redact_sse_response(&secret_headers)
+            }
+        };
         let response = self
             .client
             .send_api("b2_copy_part", Bytes::from(body.to_string()))
-            .await?;
+            .await
+            .map_err(redact)?;
         if !response.status().is_success() {
-            return Err(Error::from_api_response(&response));
+            return Err(redact(Error::from_api_response(&response)));
         }
         let result: CopiedPart = serde_json::from_slice(response.body())
             .map_err(|_| Error::serialization("parsing copied part"))?;

@@ -5092,16 +5092,44 @@ async fn multipart_stream_reserves_checksum_metadata_and_finishes_at_an_exact_bo
 #[tokio::test(start_paused = true)]
 async fn multipart_finish_retries_transient_503_before_cleanup() {
     use b2_sdk::transport::{ScriptedFailure, Simulator};
-    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
-        "b2_finish_large_file", 1, 503, "service_unavailable", "busy",
-    )]);
+    let failures = u64::from(b2_sdk::retry::RetryPolicy::default().api_tries);
+    let sim = Simulator::new().with_failures(
+        (1..=failures)
+            .map(|nth| {
+                ScriptedFailure::new(
+                    "b2_finish_large_file",
+                    nth,
+                    503,
+                    "service_unavailable",
+                    "busy",
+                )
+            })
+            .collect(),
+    );
     let bucket = sim.seed("finish-retry");
-    let client = Client::new("id", "secret", ClientOptions::new()
-        .transport(Arc::new(SmallPartSimulator(sim.clone())))
-        .danger_accept_any_host()).await.unwrap();
-    client.files().upload(&bucket, "retry", Bytes::from(vec![1; 5_000_001]),
-        UploadOptions::default()).await.unwrap();
-    assert_eq!(sim.calls().get("b2_finish_large_file"), Some(&2));
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    client
+        .files()
+        .upload(
+            &bucket,
+            "retry",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sim.calls().get("b2_finish_large_file"),
+        Some(&(failures + 1))
+    );
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }

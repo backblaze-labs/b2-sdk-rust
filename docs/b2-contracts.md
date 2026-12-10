@@ -36,13 +36,13 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 | Backoff | 500ms base, +/-1% jitter | 1s base, 64s cap, +/-10% jitter | `foundation/errors-retries` R5 |
 | Try counts | 5 / 20 retries after the first attempt (6 / 21 tries) | 5 / 20 total tries | Core SDKs §9 |
 | `Retry-After` scope | positive value on any status retries | honored only on 408, 429 and 5xx | `foundation/errors-retries` R6 |
-| 401 handling | reauthorize on any 401 | no reauth for `unauthorized` or `access_denied` | `foundation/transport-auth` R4 |
+| 401 handling | reauthorize on any 401 | reauthorize only for `expired_auth_token` or `bad_auth_token` | `foundation/transport-auth` R4 |
 | Host validation | scheme only | `https`, port 443, `backblazeb2.com` or `backblaze.com` and their subdomains, no redirects | `foundation/transport-auth` R6 |
 | Upload threshold / part size | fixed `ChunkSize` 1e8 | recommended part size from authorize (100 MB if unknown), 5 MB floor | `files-upload`, `large-multipart` |
 | Concurrent uploads default | 1 | 4, range 1 to 32 | `large-concurrent-parts` |
 | Cancel on failure | opt-in `WithCancelOnError` | cancel the unfinished large file on every failure by default | `large-multipart` |
 | List page size | 100 default | 1,000 default, 0 rejected, clamp to 10,000 | `files-list` |
-| `b2_finish_large_file` retry | non-idempotent, no reconciliation | reconcile via `b2_get_file_info` | `foundation/errors-retries` R9 |
+| `b2_finish_large_file` retry | non-idempotent, no reconciliation | use the transfer budget for explicit retryable refusals and reconcile timeouts via `b2_get_file_info` | `foundation/errors-retries` R9 |
 | Download by ID | one unranged, unverified request | shared `DownloadReader`: range, strict validation, SHA-1 | `files-download-by-id` |
 | Unfinished large files in listing | filtered out | yielded as `Started` entries | `files-list` |
 
@@ -193,7 +193,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   `foundation/errors-retries` R6.
 - A failed upload gets a fresh upload URL (`b2_get_upload_url` or `b2_get_upload_part_url`, up to 5
   attempts) on 401 for the upload token, 408, 5xx, reset or a 400 that signals a bad upload URL, and never calls
-  `b2_authorize_account` for it. A 429 or any positive `Retry-After` instead sleeps and retries the same URL.
+  `b2_authorize_account` for it. A 429 sleeps and retries the same URL. On 408 and 5xx, honor `Retry-After` before fetching the next URL.
   Later parts keep using the new URL. spec: `foundation/errors-retries` R7.
 - Non-idempotent calls are retried only on pre-transmission failures or an explicit 408, 429 or 503, never
   after a read timeout, 500, 502 or 504, because the outcome is unknown. The idempotent set is blazer's:
@@ -205,7 +205,7 @@ The specs chose these on purpose; do not "fix" them toward blazer.
 - `b2_finish_large_file` is the one reconciled exception: on an ambiguous failure report success only if
   `b2_get_file_info` shows the file finalized, otherwise return the original error. spec:
   `foundation/errors-retries` R9.
-- An expired or invalid token (401 `expired_auth_token`, `bad_auth_token`, or a missing or unparseable code)
+- An expired or invalid token (401 `expired_auth_token` or `bad_auth_token`)
   triggers one reauthorization per operation. A 401 `unauthorized` or `access_denied` (a permission or lock
   refusal) does not, and a 403 does not. A second consecutive 401 is an error, and a 401 from
   `b2_authorize_account` itself is never re-logged-in. Simultaneous 401s share one reauthorization. There is

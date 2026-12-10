@@ -219,6 +219,7 @@ where
 {
     let original = match finish(1).await {
         Ok(value) => return Ok(value),
+        Err(err) if err.refresh_failed() => return Err(FinishFailure::BeforeReconciliation(err)),
         Err(err) if err.kind() == ErrorKind::Timeout => err,
         // R8 classifies these statuses as ambiguous for non-idempotent requests.
         Err(err) if matches!(err.status(), Some(500 | 502 | 504)) => {
@@ -234,7 +235,7 @@ where
 
     match finish(2).await {
         Ok(value) => Ok(value),
-        Err(err) if err.status() == Some(400) => match get_info().await {
+        Err(err) if !err.refresh_failed() && err.status() == Some(400) => match get_info().await {
             Ok(Some(finalized)) => Ok(finalized),
             Ok(None) => Err(FinishFailure::OutcomeUnknown(original)),
             Err(err) if err.status() == Some(404) => Err(FinishFailure::LookupNotFound(original)),

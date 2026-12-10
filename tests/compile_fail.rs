@@ -35,7 +35,7 @@ fn sse_customer_key_is_not_default_serializable_or_displayable() {
 fn copy_metadata_and_part_options_cannot_accept_inapplicable_fields() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/ui/copy_metadata_fields.rs");
-    cases.compile_fail("tests/ui/copy_part_sse.rs");
+    cases.compile_fail("tests/ui/copy_part_metadata.rs");
 }
 
 #[cfg(feature = "unstable-data-plane")]

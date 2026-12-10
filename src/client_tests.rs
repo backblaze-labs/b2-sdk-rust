@@ -170,12 +170,17 @@ impl HttpTransport for Canned {
         Box::pin(async move { Ok(reply(status, body)) })
     }
 
-    fn execute_stream(&self, request: Request<Bytes>) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>> {
+    fn execute_stream(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<crate::transport::ResponseBody>, TransportError>> {
         Box::pin(async move {
-            Ok(self.execute(request).await?.map(|body| Box::pin(futures_util::stream::once(async { Ok(body) })) as crate::transport::ResponseBody))
+            Ok(self.execute(request).await?.map(|body| {
+                Box::pin(futures_util::stream::once(async { Ok(body) }))
+                    as crate::transport::ResponseBody
+            }))
         })
     }
-
 }
 
 /// Always fails the exchange (connect-level failure).
@@ -549,7 +554,7 @@ async fn r4_authorize_itself_401_is_not_relogged() {
 
 // --- R5: credentials never leak --------------------------------------------
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn r5_secret_canary_no_leak_in_errors_or_debug() {
     const KEY: &str = "KEYMARKER_do_not_leak";
     const TOKEN: &str = "TOKENMARKER_do_not_leak";
@@ -1336,7 +1341,13 @@ async fn session_store_panics_during_construction_surface_as_session_errors() {
 async fn authorize_retries_throttling_and_unavailable() {
     let sim = Simulator::new().with_failures(vec![
         ScriptedFailure::new("b2_authorize_account", 1, 429, "too_many_requests", "busy"),
-        ScriptedFailure::new("b2_authorize_account", 2, 503, "service_unavailable", "busy"),
+        ScriptedFailure::new(
+            "b2_authorize_account",
+            2,
+            503,
+            "service_unavailable",
+            "busy",
+        ),
     ]);
     let _client = sim_client(&sim, "app-key").await;
     assert_eq!(sim.calls()["b2_authorize_account"], 3);
@@ -1345,14 +1356,25 @@ async fn authorize_retries_throttling_and_unavailable() {
 #[cfg(feature = "unstable-data-plane")]
 #[tokio::test]
 async fn refusal_and_empty_head_preserve_original_401() {
-    for (method, body) in [(http::Method::HEAD, ""), (http::Method::GET,
-        r#"{"code":"email_not_verified","message":"verify email"}"#)] {
+    for (method, body) in [
+        (http::Method::HEAD, ""),
+        (
+            http::Method::GET,
+            r#"{"code":"email_not_verified","message":"verify email"}"#,
+        ),
+    ] {
         let mock = Arc::new(Canned::new((200, MASTER), (401, body)));
-        let client = Client::new("id","key",ClientOptions::new().transport(mock.clone())).await.unwrap();
-        let (response, _) = client.download_with_method(method, "/file/bucket/name", None, 1, None).await;
+        let client = Client::new("id", "key", ClientOptions::new().transport(mock.clone()))
+            .await
+            .unwrap();
+        let (response, _) = client
+            .download_with_method(method, "/file/bucket/name", None, 1, None)
+            .await;
         let response = response.unwrap();
         assert_eq!(response.status(), 401);
-        let err = client.download_error(response, "/file/bucket/name", None).await;
+        let err = client
+            .download_error(response, "/file/bucket/name", None)
+            .await;
         assert_eq!(err.b2_code(), super::b2_code(body.as_bytes()).as_deref());
         assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
     }
@@ -1362,17 +1384,38 @@ async fn refusal_and_empty_head_preserve_original_401() {
 async fn concurrent_expirations_share_exhausted_authorize_error() {
     const N: usize = 8;
     let tries = crate::retry::RetryPolicy::default().api_tries;
-    let sim = Simulator::new().with_failures((2..=tries+1).map(|n|
-        ScriptedFailure::new("b2_authorize_account", u64::from(n), 503, "service_unavailable", "busy")
-    ).collect());
+    let sim = Simulator::new().with_failures(
+        (2..=tries + 1)
+            .map(|n| {
+                ScriptedFailure::new(
+                    "b2_authorize_account",
+                    u64::from(n),
+                    503,
+                    "service_unavailable",
+                    "busy",
+                )
+            })
+            .collect(),
+    );
     let transport = Arc::new(BarrierTransport {
-        inner: sim.clone(), barrier: tokio::sync::Barrier::new(N),
-        seen: AtomicUsize::new(0), gate_n: N,
+        inner: sim.clone(),
+        barrier: tokio::sync::Barrier::new(N),
+        seen: AtomicUsize::new(0),
+        gate_n: N,
     });
-    let client = Client::new("id","key",ClientOptions::new().transport(transport).danger_accept_any_host()).await.unwrap();
-    let results = futures_util::future::join_all((0..N).map(|_|
-        client.send_api("b2_list_buckets",empty_body())
-    )).await;
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .transport(transport)
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let results = futures_util::future::join_all(
+        (0..N).map(|_| client.send_api("b2_list_buckets", empty_body())),
+    )
+    .await;
     for result in results {
         let err = result.unwrap_err();
         assert_eq!(err.status(), Some(503));

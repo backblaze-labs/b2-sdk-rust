@@ -1,0 +1,5 @@
+error[E0599]: no method named `metadata` found for struct `CopyPartOptions` in the current scope
+ --> tests/ui/copy_part_metadata.rs:3:40
+  |
+3 |     let _ = CopyPartOptions::default().metadata(CopyMetadata::Copy);
+  |                                        ^^^^^^^^ method not found in `CopyPartOptions`
