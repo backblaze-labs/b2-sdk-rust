@@ -32,8 +32,8 @@ jobs:
       - name: Check live credentials
         id: creds
         env:
-          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
-          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_TEST_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_TEST_APPLICATION_KEY }}
         run: |
           if [[ -z "$B2_APPLICATION_KEY_ID" || -z "$B2_APPLICATION_KEY" ]]; then
             echo '::error::The live-tests environment requires B2_APPLICATION_KEY_ID and B2_APPLICATION_KEY.'
@@ -51,8 +51,8 @@ jobs:
       - name: Remove stale test buckets
         id: pre
         env:
-          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
-          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_TEST_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_TEST_APPLICATION_KEY }}
           LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
         run: &sweep |
           for attempt in 1 2 3; do
@@ -67,8 +67,8 @@ jobs:
       - name: Run live integration tests
         id: live
         env:
-          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
-          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_TEST_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_TEST_APPLICATION_KEY }}
           LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
         run: |
           timeout 8m "$LIVE_TEST_BIN" --ignored --skip live_fixture_sweep --nocapture |
@@ -81,8 +81,8 @@ jobs:
         id: post
         if: ${{ always() && steps.creds.outcome == 'success' && steps.build.outcome == 'success' }}
         env:
-          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
-          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_TEST_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_TEST_APPLICATION_KEY }}
           LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
         run: *sweep
       - name: Report live test results
