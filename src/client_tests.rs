@@ -581,7 +581,7 @@ async fn r5_secret_canary_no_leak_in_errors_or_debug() {
     sink.push_str(&format!("{:?}", client.inner.current().0)); // AuthSession Debug
     sink.push_str(&format!(
         "{:?}",
-        to_stored(&client.inner.credentials.key_id, &client.inner.current().0)
+        to_stored(&client.inner.credentials, &client.inner.current().0)
     ));
     sink.push_str(&format!("{:?}", client.inner.credentials));
     sink.push_str(&format!("{:?} {}", Secret::new(KEY), Secret::new(KEY)));

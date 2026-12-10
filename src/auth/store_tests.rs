@@ -23,6 +23,7 @@ pub(super) fn private_temp_dir() -> tempfile::TempDir {
 fn session() -> StoredSession {
     StoredSession {
         application_key_id: "test-key-id".into(),
+        application_key_hash: Some("test-key-hash".into()),
         account_id: AccountId::new("test-account").unwrap(),
         authorization_token: "test-bearer-token".into(),
         api_url: "https://api.example.test".into(),

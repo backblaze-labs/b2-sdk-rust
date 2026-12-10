@@ -27,6 +27,7 @@ use crate::types::auth::AuthorizeAccountResponse;
 use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use sha2::Digest;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -257,12 +258,16 @@ impl Client {
         // anything else (absent, corrupt, key-mismatched, bad host) falls back to a fresh authorize.
         let key_id = credentials.key_id.as_str().to_owned();
         let read_store = store.clone();
+        let key_hash = application_key_hash(&credentials.key);
         let cached = match tokio::task::spawn_blocking(move || read_store.load(&key_id))
             .await
             .map_err(|_| Error::new(crate::ErrorKind::SessionStore, "session store task failed"))?
         {
             Ok(value) => value
-                .filter(|stored| stored.application_key_id == credentials.key_id.as_str())
+                .filter(|stored| {
+                    stored.application_key_id == credentials.key_id.as_str()
+                        && stored.application_key_hash.as_deref() == Some(key_hash.as_str())
+                })
                 .and_then(|stored| session_from_stored(stored, host_policy).ok()),
             Err(SessionStoreError::Invalid(_)) => None,
             Err(error) => return Err(store_error(error)),
@@ -278,7 +283,7 @@ impl Client {
                     host_policy,
                 )
                 .await?;
-                save_store(store.clone(), to_stored(&credentials.key_id, &session)).await?;
+                save_store(store.clone(), to_stored(&credentials, &session)).await?;
                 session
             }
         };
@@ -845,7 +850,7 @@ impl ClientInner {
             self.host_policy,
         )
         .await?;
-        let snapshot = to_stored(&self.credentials.key_id, &session);
+        let snapshot = to_stored(&self.credentials, &session);
         {
             let mut state = self.session.write().unwrap_or_else(|e| e.into_inner());
             state.session = Arc::new(session);
@@ -1023,10 +1028,16 @@ fn session_from_stored(
     ))
 }
 
+/// Fingerprints the secret without storing the application key itself.
+fn application_key_hash(key: &Secret<String>) -> String {
+    format!("{:x}", sha2::Sha256::digest(key.expose().as_bytes()))
+}
+
 /// Snapshots a live session into a persistable document (never the application key, R8).
-fn to_stored(key_id: &ApplicationKeyId, session: &AuthSession) -> StoredSession {
+fn to_stored(credentials: &Credentials, session: &AuthSession) -> StoredSession {
     StoredSession {
-        application_key_id: key_id.as_str().to_string(),
+        application_key_id: credentials.key_id.as_str().to_string(),
+        application_key_hash: Some(application_key_hash(&credentials.key)),
         account_id: session.account_id.clone(),
         authorization_token: session.token().to_string(),
         api_url: session.api_url.clone(),
