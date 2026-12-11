@@ -25,6 +25,7 @@ use crate::types::error_body::ErrorBody;
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use sha2::Digest;
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -307,7 +308,7 @@ impl Client {
                 refresh_lock: tokio::sync::Mutex::new(()),
                 policy: RetryPolicy::default(),
                 sleeper: Arc::new(TokioSleeper),
-                seed: AtomicU64::new(0),
+                seed: AtomicU64::new(std::collections::hash_map::RandomState::new().hash_one(())),
                 #[cfg(feature = "unstable-data-plane")]
                 upload_urls: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
