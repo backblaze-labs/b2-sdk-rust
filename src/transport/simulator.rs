@@ -552,7 +552,31 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         "b2_get_bucket_notification_rules" | "b2_list_unfinished_large_files" | "b2_list_parts" => {
             true
         }
-        _ if op.starts_with("b2_") => req.method() == Method::POST,
+        "b2_create_key"
+        | "b2_list_keys"
+        | "b2_delete_key"
+        | "b2_create_bucket"
+        | "b2_list_buckets"
+        | "b2_update_bucket"
+        | "b2_delete_bucket"
+        | "b2_get_download_authorization"
+        | "b2_set_bucket_notification_rules"
+        | "b2_get_upload_url"
+        | "b2_upload_file"
+        | "b2_start_large_file"
+        | "b2_get_upload_part_url"
+        | "b2_upload_part"
+        | "b2_finish_large_file"
+        | "b2_cancel_large_file"
+        | "b2_hide_file"
+        | "b2_copy_file"
+        | "b2_copy_part"
+        | "b2_list_file_names"
+        | "b2_list_file_versions"
+        | "b2_get_file_info"
+        | "b2_update_file_retention"
+        | "b2_update_file_legal_hold"
+        | "b2_delete_file_version" => req.method() == Method::POST,
         _ => true,
     };
     if !valid_method {
