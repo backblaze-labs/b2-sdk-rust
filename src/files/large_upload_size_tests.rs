@@ -458,12 +458,10 @@ mod listing_regression_tests {
                     .expect("unexpected extra part request");
                 return Box::pin(async move { Ok(Response::new(Bytes::from(page.to_string()))) });
             }
-            if path.ends_with("b2_list_unfinished_large_files") {
-                if let Some(page) = self.unfinished_pages.lock().unwrap().pop_front() {
-                    return Box::pin(
-                        async move { Ok(Response::new(Bytes::from(page.to_string()))) },
-                    );
-                }
+            if path.ends_with("b2_list_unfinished_large_files")
+                && let Some(page) = self.unfinished_pages.lock().unwrap().pop_front()
+            {
+                return Box::pin(async move { Ok(Response::new(Bytes::from(page.to_string()))) });
             }
             self.simulator.execute(request)
         }
