@@ -395,11 +395,11 @@ async fn configured_simulator_rejects_upload_without_content_type() {
 }
 
 #[tokio::test]
-async fn simulator_rejects_missing_and_wrong_upload_lengths() {
+async fn simulator_rejects_declared_upload_lengths() {
     let sim = Simulator::new();
     let bucket = sim.seed("wrong-length");
     let sha = hex_sha1(b"abc");
-    for length in [None, Some("2"), Some("invalid")] {
+    for length in [None, Some("2"), Some("invalid"), Some("4")] {
         let mut headers = vec![
             ("authorization", UPLOAD_TOKEN),
             ("x-bz-file-name", "f"),
