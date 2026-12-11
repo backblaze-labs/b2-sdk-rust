@@ -51,3 +51,19 @@ async fn list_unfinished_large_files_follows_pages() {
     assert_eq!(files[1].file_id, second);
     assert_eq!(sim.calls().get("b2_list_unfinished_large_files"), Some(&2));
 }
+
+#[tokio::test]
+async fn list_parts_reads_an_unfinished_upload() {
+    use b2_sdk::files::ListPartsOptions;
+    use futures_util::TryStreamExt;
+    let (client, sim, bucket) = setup().await;
+    let id = start(&client, &bucket).await;
+    let parts: Vec<_> = client.files().list_parts(&id, ListPartsOptions::default())
+        .unwrap().try_collect().await.unwrap();
+    assert!(parts.is_empty());
+    assert_eq!(sim.calls().get("b2_list_parts"), Some(&1));
+    client.files().cancel_large_file(&id).await.unwrap();
+    let result: Result<Vec<_>, _> = client.files().list_parts(&id, ListPartsOptions::default())
+        .unwrap().try_collect().await;
+    assert!(result.is_err());
+}
