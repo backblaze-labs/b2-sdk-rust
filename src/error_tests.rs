@@ -25,6 +25,17 @@ fn resp(status: u16, body: &str, headers: &[(&str, &str)]) -> Response<Bytes> {
 // --- R2: the accessors over synthetic payloads -----------------------------
 
 #[test]
+fn server_text_display_strips_all_c0_controls() {
+    let controls: String = (0_u8..32).map(char::from).collect();
+    let body = serde_json::json!({"code": format!("bad{controls}code"), "message": format!("before{controls}after")}).to_string();
+    let error = Error::from_api_response(&resp(400, &body, &[]));
+    assert_eq!(
+        error.to_string(),
+        "B2 API error (HTTP 400 badcode): beforeafter"
+    );
+}
+
+#[test]
 fn missing_application_key_is_not_found_but_other_bad_requests_are_not() {
     let missing = Error::from_api_response(&resp(
         400,

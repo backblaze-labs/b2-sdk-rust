@@ -160,6 +160,34 @@ async fn ranged_416_rejects_mismatched_response_file_ids() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn resume_budget_resets_only_after_nonempty_progress() {
+    let mut reader = download_client(Some("bytes=3-"), "bytes */3", &[])
+        .await
+        .files()
+        .download_by_id(
+            &FileId::new("file-id").unwrap(),
+            DownloadOptions::default().range(3, -1),
+        )
+        .await
+        .unwrap();
+    reader.finished = false;
+    reader.remaining = Some(2);
+    reader.attempts = 19;
+    reader.allow_resume = true;
+    reader.body = Box::pin(futures_util::stream::iter([
+        Ok(Bytes::new()),
+        Ok(Bytes::from_static(b"a")),
+    ]));
+    assert_eq!(reader.next().await.unwrap().unwrap(), Bytes::new());
+    assert_eq!(reader.attempts, 19);
+    assert_eq!(
+        reader.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"a")
+    );
+    assert_eq!(reader.attempts, 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn repeated_short_resume_responses_share_the_request_budget() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -183,7 +211,10 @@ async fn repeated_short_resume_responses_share_the_request_budget() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
             let attempt = self.0.fetch_add(1, Ordering::Relaxed);
-            assert!(attempt < 20, "download exceeded its 20-request budget");
+            assert!(
+                attempt < 21,
+                "download exceeded its 20-request budget after progress"
+            );
             let response = if attempt == 0 {
                 assert!(!request.headers().contains_key(header::RANGE));
                 Response::builder()
@@ -230,7 +261,7 @@ async fn repeated_short_resume_responses_share_the_request_budget() {
             .to_string()
             .contains("download ended before Content-Length")
     );
-    assert_eq!(transport.0.load(Ordering::Relaxed), 20);
+    assert_eq!(transport.0.load(Ordering::Relaxed), 21);
     assert!(reader.next().await.is_none());
     assert_eq!(reader.verification(), Verification::Unavailable);
 }

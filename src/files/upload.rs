@@ -489,9 +489,8 @@ impl UploadOptions {
     /// With an SSE-C key, supplying that name requires an ID attached via
     /// [`SseCustomerKey::with_key_id`](crate::encryption::SseCustomerKey::with_key_id), and the
     /// value must match the attached ID; otherwise the upload fails before any request.
-    /// Encoded name and metadata
-    /// headers together must fit the B2 wire limit: 7,000 bytes normally, or 2,048 bytes with
-    /// server-side encryption (SSE-B2 or SSE-C) or Object Lock settings. Invalid options fail before any request.
+    /// Encoded name and metadata headers together must fit 2,048 bytes, allowing for
+    /// bucket-default encryption or Object Lock. Invalid options fail before any request.
     pub fn file_info(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.file_info.push((name.into(), value.into()));
         self
@@ -600,14 +599,7 @@ impl UploadOptions {
         }
         HeaderValue::from_str(&self.content_type)
             .map_err(|_| Error::invalid_config("invalid upload content type"))?;
-        let secure = self.sse_b2
-            || self.customer_key.is_some()
-            || self.file_retention.is_some()
-            || self.legal_hold.is_some();
         let mut size = "X-Bz-File-Name".len() + encoded_name.len();
-        if !secure {
-            size += 4;
-        }
         let mut headers = http::HeaderMap::new();
         if self.sse_b2 && self.customer_key.is_some() {
             return Err(Error::invalid_config("SSE-B2 and SSE-C cannot be combined"));
@@ -630,7 +622,7 @@ impl UploadOptions {
             }
             let value = crate::codec::encode_info(value);
             size = size
-                .checked_add(header_name.as_str().len() + value.len() + if secure { 0 } else { 4 })
+                .checked_add(header_name.as_str().len() + value.len())
                 .ok_or_else(|| Error::invalid_config("file information too large"))?;
             headers.insert(
                 header_name,
@@ -638,7 +630,7 @@ impl UploadOptions {
                     .map_err(|_| Error::invalid_config("invalid file information value"))?,
             );
         }
-        if size > if secure { 2048 } else { 7000 } {
+        if size > 2048 {
             return Err(Error::invalid_config("file information too large"));
         }
         if let Some(key) = &self.customer_key {

@@ -378,6 +378,9 @@ impl DownloadReader {
                         *left -= n as u64;
                     }
                     self.transferred += n as u64;
+                    if self.allow_resume && n > 0 {
+                        self.attempts = 0;
+                    }
                     self.hasher.update(&chunk[..n]);
                     if self.remaining == Some(0) {
                         return Poll::Ready(Some(self.finish().map(|()| chunk.slice(..n))));

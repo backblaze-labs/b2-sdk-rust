@@ -438,6 +438,28 @@ async fn assert_upload_renews_url(status: u16, retry_after: Option<String>) {
 }
 
 #[tokio::test]
+async fn upload_without_explicit_security_rejects_oversized_info() {
+    let mock = Arc::new(UploadMock::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "file",
+            Bytes::new(),
+            UploadOptions::default().file_info("a", "x".repeat(3000)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert!(mock.api.lock().unwrap().is_empty());
+    assert_eq!(*mock.upload_attempts.lock().unwrap(), 0);
+}
+
+#[tokio::test]
 async fn upload_validates_encoded_info_limits_before_network() {
     use b2_sdk::encryption::SseCustomerKey;
     let mock = Arc::new(UploadMock::default());
@@ -446,9 +468,9 @@ async fn upload_validates_encoded_info_limits_before_network() {
         .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let base_name = "x";
-    let normal_overhead = "X-Bz-File-Name: x\r\n".len() + "X-Bz-Info-a: \r\n".len();
+    let normal_overhead = "X-Bz-File-Name".len() + 1 + "X-Bz-Info-a".len();
     let normal_at_limit =
-        UploadOptions::default().file_info("a", "x".repeat(7000 - normal_overhead));
+        UploadOptions::default().file_info("a", "x".repeat(2048 - normal_overhead));
     client
         .files()
         .upload(&bucket, base_name, Bytes::new(), normal_at_limit)
@@ -456,7 +478,7 @@ async fn upload_validates_encoded_info_limits_before_network() {
         .unwrap();
     let before = *mock.upload_attempts.lock().unwrap();
     let api_before = mock.api.lock().unwrap().len();
-    let too_long = UploadOptions::default().file_info("a", "x".repeat(7001 - normal_overhead));
+    let too_long = UploadOptions::default().file_info("a", "x".repeat(2049 - normal_overhead));
     assert_eq!(
         client
             .files()
