@@ -11,6 +11,173 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const MASTER: &str = include_str!("transport/fixtures/authorize_account_master.json");
+
+#[test]
+fn configurable_timeouts_reject_zero_and_custom_transport_conflicts() {
+    use std::time::Duration;
+    for options in [
+        ClientOptions::new().connect_timeout(Duration::ZERO),
+        ClientOptions::new().timeout_api(Duration::ZERO),
+        ClientOptions::new().timeout_transfer(Duration::ZERO),
+    ] {
+        assert_eq!(
+            options.build().unwrap_err().kind(),
+            ErrorKind::InvalidConfig
+        );
+    }
+    let transport = Arc::new(Canned::new((200, MASTER), (200, "{}")));
+    for options in [
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .connect_timeout(Duration::from_secs(1)),
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .timeout_api(Duration::from_secs(1)),
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .timeout_transfer(Duration::from_secs(1)),
+    ] {
+        let error = options.build().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+        assert!(error.to_string().contains("custom transport"));
+    }
+}
+
+#[cfg(feature = "reqwest-backend")]
+#[tokio::test]
+async fn built_in_client_uses_configured_connect_timeout() {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut hello = [0; 4096];
+        assert!(peer.read(&mut hello).await.unwrap() > 0);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    });
+    let result = tokio::time::timeout(
+        Duration::from_millis(500),
+        Client::new(
+            "id",
+            "key",
+            ClientOptions::new()
+                .with_api_base(format!("https://{address}"))
+                .with_danger_accept_any_host()
+                .retry_policy(RetryPolicy {
+                    api_tries: 1,
+                    ..Default::default()
+                })
+                .connect_timeout(Duration::from_millis(40))
+                .timeout_api(Duration::from_secs(2)),
+        ),
+    )
+    .await
+    .expect("configured connect deadline must precede test deadline");
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::Transport);
+    server.abort();
+}
+
+#[cfg(feature = "reqwest-backend")]
+#[tokio::test]
+async fn built_in_client_uses_configured_api_timeout() {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(peer.read(&mut request).await.unwrap() > 0);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    });
+    let result = tokio::time::timeout(
+        Duration::from_millis(500),
+        Client::new(
+            "id",
+            "key",
+            ClientOptions::new()
+                .with_api_base(format!("http://{address}"))
+                .with_danger_accept_any_host()
+                .retry_policy(RetryPolicy {
+                    api_tries: 1,
+                    ..Default::default()
+                })
+                .connect_timeout(Duration::from_secs(2))
+                .timeout_api(Duration::from_millis(40)),
+        ),
+    )
+    .await
+    .expect("configured API deadline must precede test deadline");
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::Timeout);
+    server.abort();
+}
+
+#[cfg(all(feature = "reqwest-backend", feature = "unstable-data-plane"))]
+#[tokio::test]
+async fn client_options_transfer_timeout_reaches_builtin_transport() {
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut auth, _) = listener.accept().await.unwrap();
+        let mut bytes = [0u8; 4096];
+        assert!(auth.read(&mut bytes).await.unwrap() > 0);
+        let base = format!("http://{address}");
+        let authorization = MASTER
+            .replace("https://api000.backblazeb2.com", &base)
+            .replace("https://f000.backblazeb2.com", &base)
+            .replace("https://s3.us-west-000.backblazeb2.com", &base);
+        auth.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                authorization.len(),
+                authorization
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let (mut download, _) = listener.accept().await.unwrap();
+        assert!(download.read(&mut bytes).await.unwrap() > 0);
+        download
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\na")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    });
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .with_api_base(format!("http://{address}"))
+            .with_danger_accept_any_host()
+            .timeout_transfer(Duration::from_millis(30)),
+    )
+    .await
+    .unwrap();
+    let mut body = client
+        .download_response(
+            Method::GET,
+            "/file/bucket/name",
+            None,
+            None,
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap()
+        .into_body();
+    assert_eq!(
+        body.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"a")
+    );
+    let error = tokio::time::timeout(Duration::from_millis(300), body.next())
+        .await
+        .expect("configured timeout must fire before the outer bound")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(Error::from(error).kind(), ErrorKind::Timeout);
+    server.abort();
+}
 const SINGLE: &str = include_str!("../tests/fixtures/v4/authorize_account_single_bucket.json");
 const MULTI: &str = include_str!("../tests/fixtures/v4/authorize_account_multi_bucket.json");
 const DELETED: &str = include_str!("../tests/fixtures/v4/authorize_account_deleted_bucket.json");
@@ -1378,6 +1545,514 @@ async fn authorize_retries_throttling_and_unavailable() {
     ]);
     let _client = sim_client(&sim, "app-key").await;
     assert_eq!(sim.calls()["b2_authorize_account"], 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn configured_api_try_budget_bounds_initial_authorize() {
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_authorize_account",
+        1,
+        503,
+        "service_unavailable",
+        "busy",
+    )]);
+    let policy = crate::retry::RetryPolicy {
+        api_tries: 1,
+        ..Default::default()
+    };
+    let error = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .with_transport(Arc::new(sim.clone()))
+            .retry_policy(policy)
+            .with_danger_accept_any_host(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.status(), Some(503));
+    assert_eq!(sim.calls()["b2_authorize_account"], 1);
+}
+
+#[derive(Debug)]
+struct StalledRefreshTransport {
+    authorizes: AtomicUsize,
+    api_calls: AtomicUsize,
+    barrier: tokio::sync::Barrier,
+}
+
+#[test]
+fn refresh_restarts_persistence_worker_after_original_runtime_drops() {
+    #[derive(Debug)]
+    struct ExpireOnce {
+        authorizes: AtomicUsize,
+        api_calls: AtomicUsize,
+    }
+    impl HttpTransport for ExpireOnce {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async move {
+                if request.uri().path().ends_with("b2_authorize_account") {
+                    self.authorizes.fetch_add(1, Ordering::SeqCst);
+                    return Ok(reply(200, Bytes::from_static(MASTER.as_bytes())));
+                }
+                let call = self.api_calls.fetch_add(1, Ordering::SeqCst);
+                if call == 0 {
+                    Ok(reply(401, expired_401_body()))
+                } else {
+                    Ok(reply(200, Bytes::from_static(b"{}")))
+                }
+            })
+        }
+    }
+    let transport = Arc::new(ExpireOnce {
+        authorizes: AtomicUsize::new(0),
+        api_calls: AtomicUsize::new(0),
+    });
+    let first = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = first
+        .block_on(Client::new(
+            "id",
+            "key",
+            ClientOptions::new()
+                .with_transport(transport.clone())
+                .with_danger_accept_any_host(),
+        ))
+        .unwrap();
+    drop(first);
+    let second = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    second
+        .block_on(client.send_api("b2_list_buckets", empty_body()))
+        .unwrap();
+    assert_eq!(transport.authorizes.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.api_calls.load(Ordering::SeqCst), 2);
+}
+
+impl HttpTransport for StalledRefreshTransport {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        Box::pin(async move {
+            if request.uri().path().ends_with("b2_authorize_account") {
+                let n = self.authorizes.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 2 {
+                    std::future::pending::<()>().await;
+                }
+                return Ok(reply(200, Bytes::from_static(MASTER.as_bytes())));
+            }
+            let n = self.api_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n <= 16 {
+                self.barrier.wait().await;
+            }
+            if n <= 17 {
+                Ok(reply(401, expired_401_body()))
+            } else {
+                Ok(reply(200, Bytes::from_static(b"{}")))
+            }
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_refresh_bounds_sixteen_waiters_and_allows_new_generation() {
+    for tries in [1, 3] {
+        let transport = Arc::new(StalledRefreshTransport {
+            authorizes: AtomicUsize::new(0),
+            api_calls: AtomicUsize::new(0),
+            barrier: tokio::sync::Barrier::new(16),
+        });
+        let policy = RetryPolicy {
+            api_tries: tries,
+            base: Duration::from_millis(10),
+            cap: Duration::from_millis(20),
+            ..Default::default()
+        };
+        let mut client = Client::new(
+            "id",
+            "key",
+            ClientOptions::new()
+                .with_transport(transport.clone())
+                .retry_policy(policy)
+                .with_danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        Arc::get_mut(&mut client.inner).unwrap().timeout_api = Duration::from_millis(50);
+        let started = tokio::time::Instant::now();
+        let results = futures_util::future::join_all((0..16).map(|_| {
+            let client = client.clone();
+            async move { client.send_api("b2_list_buckets", empty_body()).await }
+        }))
+        .await;
+        assert_eq!(
+            tokio::time::Instant::now() - started,
+            Duration::from_millis(50 * tries as u64 + 20 * (tries as u64 - 1)),
+            "authorize wait budget must include each API try and capped backoff"
+        );
+        for result in results {
+            assert_eq!(result.unwrap_err().kind(), ErrorKind::RefreshStalled);
+        }
+        assert_eq!(transport.authorizes.load(Ordering::SeqCst), 2);
+        client
+            .clone()
+            .send_api("b2_list_buckets", empty_body())
+            .await
+            .unwrap();
+        assert_eq!(transport.authorizes.load(Ordering::SeqCst), 3);
+    }
+}
+
+#[tokio::test]
+async fn late_authorize_cannot_replace_a_newer_session() {
+    #[derive(Debug)]
+    struct WarnClear;
+    impl SessionStore for WarnClear {
+        fn load(&self, _: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+            Ok(None)
+        }
+        fn save(&self, _: &StoredSession) -> Result<(), SessionStoreError> {
+            Ok(())
+        }
+        fn clear(&self, _: &str) -> Result<(), SessionStoreError> {
+            Err(SessionStoreError::Io(std::io::Error::other("clear failed")))
+        }
+    }
+    #[derive(Debug)]
+    struct LateAuthorize {
+        calls: AtomicUsize,
+        started: tokio::sync::Notify,
+        release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+    impl HttpTransport for LateAuthorize {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async move {
+                if request.uri().path().ends_with("b2_authorize_account") {
+                    let nth = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if nth == 2 {
+                        let release = self.release.lock().unwrap().take().unwrap();
+                        self.started.notify_one();
+                        release.await.unwrap();
+                    }
+                    let token = format!("token-{nth}");
+                    return Ok(reply(
+                        200,
+                        Bytes::from(auth_json(
+                            "https://api000.backblazeb2.com",
+                            "https://f000.backblazeb2.com",
+                            &token,
+                        )),
+                    ));
+                }
+                Ok(reply(200, Bytes::from_static(b"{}")))
+            })
+        }
+    }
+    for scenario in [2, 0, 1] {
+        let (release, waiting) = tokio::sync::oneshot::channel();
+        let transport = Arc::new(LateAuthorize {
+            calls: AtomicUsize::new(0),
+            started: tokio::sync::Notify::new(),
+            release: std::sync::Mutex::new(Some(waiting)),
+        });
+        let client = Client::new(
+            "id",
+            "key",
+            ClientOptions::new()
+                .with_transport(transport.clone())
+                .with_session_store(Arc::new(WarnClear))
+                .with_danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        let (old_session, old_attempt) = client.inner.current();
+        let old_client = client.clone();
+        let old_snapshot = old_session.clone();
+        let old_generation = old_attempt.clone();
+        let old = tokio::spawn(async move {
+            old_client
+                .inner
+                .refresh_session(&old_snapshot, &old_generation)
+                .await
+        });
+        transport.started.notified().await;
+        match scenario {
+            0 => {
+                // Only the session identity advances.
+                client.inner.session.write().unwrap().session = Arc::new((*old_session).clone());
+            }
+            1 => {
+                // Only the generation identity advances.
+                client.inner.session.write().unwrap().generation = Arc::default();
+            }
+            _ => {
+                let next_attempt = {
+                    let mut state = client.inner.session.write().unwrap();
+                    state.generation = Arc::default();
+                    state.generation.clone()
+                };
+                client
+                    .inner
+                    .refresh_session(&old_session, &next_attempt)
+                    .await
+                    .unwrap();
+                assert_eq!(client.inner.current().0.token(), "token-3");
+            }
+        }
+        let protected = client.inner.current();
+        release.send(()).unwrap();
+        old.await.unwrap().unwrap();
+        let current = client.inner.current();
+        if scenario == 2 {
+            assert_eq!(
+                current.0.token(),
+                "token-3",
+                "stale refresh installed token-2"
+            );
+        }
+        assert!(
+            Arc::ptr_eq(&current.0, &protected.0),
+            "late authorize replaced the current session in scenario {scenario}"
+        );
+        assert!(
+            Arc::ptr_eq(&current.1, &protected.1),
+            "late authorize replaced the current generation in scenario {scenario}"
+        );
+        assert!(
+            client
+                .take_persistence_warnings()
+                .warnings
+                .iter()
+                .any(|warning| warning.operation == PersistenceOperation::Clear)
+        );
+    }
+}
+
+async fn newer_generation_survives_old_refresh(late_failure: bool) {
+    #[derive(Debug)]
+    struct DeferredAuthorize {
+        calls: AtomicUsize,
+        started: tokio::sync::Notify,
+        release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+        late_failure: bool,
+    }
+    impl HttpTransport for DeferredAuthorize {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async move {
+                if request.uri().path().ends_with("b2_authorize_account") {
+                    if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Ok(reply(200, Bytes::from_static(MASTER.as_bytes())));
+                    }
+                    self.started.notify_one();
+                    if self.late_failure {
+                        let release = self.release.lock().unwrap().take().unwrap();
+                        release.await.unwrap();
+                        return Ok(reply(
+                            503,
+                            Bytes::from_static(
+                                br#"{"status":503,"code":"service_unavailable","message":"busy"}"#,
+                            ),
+                        ));
+                    }
+                    std::future::pending::<Result<Response<Bytes>, TransportError>>().await
+                } else {
+                    Ok(reply(200, empty_body()))
+                }
+            })
+        }
+    }
+    let (release, waiting) = tokio::sync::oneshot::channel();
+    let transport = Arc::new(DeferredAuthorize {
+        calls: AtomicUsize::new(0),
+        started: tokio::sync::Notify::new(),
+        release: std::sync::Mutex::new(Some(waiting)),
+        late_failure,
+    });
+    let mut client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .retry_policy(RetryPolicy {
+                api_tries: 1,
+                ..Default::default()
+            })
+            .with_danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    Arc::get_mut(&mut client.inner).unwrap().timeout_api = Duration::from_millis(50);
+    let (session, old_attempt) = client.inner.current();
+    let old_client = client.clone();
+    let old = tokio::spawn(async move {
+        old_client
+            .inner
+            .refresh(&session, old_attempt, &AtomicBool::new(false))
+            .await
+    });
+    transport.started.notified().await;
+    let next_attempt = {
+        let mut state = client.inner.session.write().unwrap();
+        state.generation = Arc::default();
+        state.generation.clone()
+    };
+    if late_failure {
+        release.send(()).unwrap();
+    } else {
+        tokio::time::advance(Duration::from_millis(60)).await;
+    }
+    assert!(old.await.unwrap().is_err());
+    assert!(
+        Arc::ptr_eq(&client.inner.current().1, &next_attempt),
+        "old refresh cleared the newer generation"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_old_refresh_keeps_newer_generation() {
+    newer_generation_survives_old_refresh(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_out_old_refresh_keeps_newer_generation() {
+    newer_generation_survives_old_refresh(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timed_out_store_clear_cannot_erase_newer_refresh_save() {
+    #[derive(Debug)]
+    struct BlockingStore {
+        saved: std::sync::Mutex<Option<StoredSession>>,
+        saves: AtomicUsize,
+        clears: AtomicUsize,
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        finished: std::sync::mpsc::Sender<()>,
+    }
+    impl SessionStore for BlockingStore {
+        fn load(&self, _: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+            Ok(self.saved.lock().unwrap().clone())
+        }
+        fn save(&self, snapshot: &StoredSession) -> Result<(), SessionStoreError> {
+            *self.saved.lock().unwrap() = Some(snapshot.clone());
+            self.saves.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn clear(&self, _: &str) -> Result<(), SessionStoreError> {
+            if self.clears.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.entered.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+                *self.saved.lock().unwrap() = None;
+                self.finished.send(()).unwrap();
+                return Err(SessionStoreError::Io(std::io::Error::other(
+                    "late clear failed",
+                )));
+            }
+            *self.saved.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+    #[derive(Debug, Default)]
+    struct TwoRefreshes(AtomicUsize);
+    impl HttpTransport for TwoRefreshes {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let response = if request.uri().path().ends_with("b2_authorize_account") {
+                reply(200, Bytes::from_static(MASTER.as_bytes()))
+            } else if self.0.fetch_add(1, Ordering::SeqCst) < 2 {
+                reply(401, expired_401_body())
+            } else {
+                reply(200, empty_body())
+            };
+            Box::pin(async move { Ok(response) })
+        }
+    }
+    let (entered_send, entered_recv) = std::sync::mpsc::channel();
+    let (release_send, release_recv) = std::sync::mpsc::channel();
+    let (finished_send, finished_recv) = std::sync::mpsc::channel();
+    let store = Arc::new(BlockingStore {
+        saved: std::sync::Mutex::new(None),
+        saves: AtomicUsize::new(0),
+        clears: AtomicUsize::new(0),
+        entered: entered_send,
+        release: std::sync::Mutex::new(release_recv),
+        finished: finished_send,
+    });
+    let policy = RetryPolicy {
+        api_tries: 1,
+        ..Default::default()
+    };
+    let mut client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .with_transport(Arc::new(TwoRefreshes::default()))
+            .with_session_store(store.clone())
+            .retry_policy(policy)
+            .with_danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    Arc::get_mut(&mut client.inner).unwrap().timeout_api = Duration::from_millis(30);
+    let first_client = client.clone();
+    let first =
+        tokio::spawn(async move { first_client.send_api("b2_list_buckets", empty_body()).await });
+    tokio::task::spawn_blocking(move || entered_recv.recv_timeout(Duration::from_secs(2)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.await.unwrap().unwrap_err().kind(),
+        ErrorKind::RefreshStalled
+    );
+    Arc::get_mut(&mut client.inner).unwrap().timeout_api = Duration::from_secs(2);
+    let second_client = client.clone();
+    let second = tokio::spawn(async move {
+        second_client
+            .send_api("b2_list_buckets", empty_body())
+            .await
+    });
+    // The former detached clear lets the second save finish first. The ordered worker
+    // may hold the second refresh here until the old clear is released.
+    let _ = tokio::time::timeout(Duration::from_millis(100), async {
+        while store.saves.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    release_send.send(()).unwrap();
+    tokio::task::spawn_blocking(move || {
+        finished_recv.recv_timeout(Duration::from_secs(2)).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(second.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert!(
+        store.saved.lock().unwrap().is_some(),
+        "late clear erased the newer save"
+    );
+    assert!(
+        client
+            .take_persistence_warnings()
+            .warnings
+            .iter()
+            .any(|w| w.operation == PersistenceOperation::Clear)
+    );
 }
 
 #[cfg(feature = "unstable-data-plane")]

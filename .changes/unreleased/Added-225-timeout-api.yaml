@@ -1,0 +1,2 @@
+kind: Added
+body: Allow configuring the API response idle timeout.

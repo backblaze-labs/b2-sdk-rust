@@ -66,6 +66,8 @@ pub fn idempotency_of(method: &str) -> Idempotency {
 
 /// The retry/backoff configuration. Constructed once per client; cheap to copy.
 /// Start with `RetryPolicy::default()` and assign the fields you need.
+/// Out-of-range values such as zero tries or a jitter fraction above one are currently accepted;
+/// callers should use positive try counts and a jitter fraction in `0.0..=1.0`.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct RetryPolicy {
