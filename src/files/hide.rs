@@ -1,8 +1,9 @@
 //! Hide and reveal file names using versioned hide markers.
 //!
-//! Hiding creates a new marker; it does not delete older data or stop storage charges. Each hide
-//! creates another marker. Revealing is a non-atomic read followed by deletion of only the marker's
-//! exact version ID; concurrent writers can change which version is newest.
+//! Hiding creates a marker; it does not delete older data or stop storage charges. A consecutive
+//! hide on an already-hidden file is rejected with HTTP 400 `already_hidden` and creates no marker.
+//! Revealing is a non-atomic read followed by deletion of only the marker's exact version ID;
+//! concurrent writers can change which version is newest.
 use crate::error::Error;
 use crate::files::FilesClient;
 use crate::types::{B2TimestampMillis, BucketId, FileAction, FileId};

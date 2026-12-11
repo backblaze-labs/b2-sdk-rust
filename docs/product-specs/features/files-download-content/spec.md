@@ -77,8 +77,8 @@ disagree, blazer is the parity target and the Core SDKs page wins on retry defau
   bytes, and MUST NOT be retried. — Verify: `range_validation_rejects_bad_replies` table test (200 at offset
   > 0, 200 overlong, wrong `Content-Range` start, `+` sign, `total <= end`, wrong end, missing or mismatched
   `Content-Length`, 200 with chunked/no length).
-- **R4a.** A 416 reply to the first request MUST yield an empty stream (no error, `verification: Unavailable`).
-  — Verify: `range_past_end_yields_empty_stream` (blazer `b2/baseline.go` `downloadFileByName`).
+- **R4a.** An unranged initial 416 MUST return an error. A ranged by-name 416 may yield an empty stream only when the response has `Content-Range: bytes */0` or metadata reports length 0.
+  — Verify: whole-object 416 rejection and parallel by-name empty-object evidence tests.
 - **R5.** An `unverified:`-prefixed SHA-1 is normalized to its 40-hex digest in metadata and is still
   checked against downloaded bytes; the prefix means the service did not verify the upload. After a complete
   full-object read with a 40-hex SHA-1 available, the SDK MUST compare the
@@ -146,7 +146,7 @@ one pure helper, `validate_range_reply`, unit-tested without I/O and shared with
 All resolved (see the intent for source and rationale):
 
 - Mid-stream retry resumption: re-issue a ranged request by file ID from the next unread byte. (R8)
-- Reading past the end: 416 on the first request yields an empty stream. (R4a)
+- Reading past the end: an unranged initial 416 is an error; a ranged by-name 416 is empty only with positive evidence of an empty object. (R4a)
 - Error names: `ErrorKind::ChecksumMismatch`; `ErrorKind::StreamIo` with the `InvalidRangeResponse` source for
   a bad range reply, not retryable. (R4, R5)
 
