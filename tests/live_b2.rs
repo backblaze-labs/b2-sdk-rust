@@ -64,10 +64,11 @@ async fn live_large_file_upload_finish() -> FixtureResult {
 // Exercises two b2_upload_part calls, one b2_copy_part and b2_finish_large_file
 // on B2; does not cover encrypted copies or retries. Three 5,000,001-byte
 // parts follow https://www.backblaze.com/docs/cloud-storage-create-large-files-with-the-native-api
-// The three-part round trip has a 90-second timeout; setup and cleanup have
-// separate 90-second caps. The live job runs six fixtures with three test
-// threads under one 8-minute limit: two full 90-second round-trip waves use
-// 3 minutes, leaving 5 minutes for authorization, setup and cleanup.
+// The three-part round trip has a 90-second timeout. Six fixtures run with
+// three threads under the live job's shared 8-minute limit: two full 90-second
+// round-trip waves use 3 minutes, leaving 5 minutes for authorization, setup
+// and cleanup. Those phases have separate 90-second caps, so their worst-case
+// sum exceeds 8 minutes; the job fails if their combined time uses the reserve.
 #[tokio::test]
 #[ignore = "requires a throwaway B2 account with bucket and file permissions"]
 async fn live_large_file_copy_finish() -> FixtureResult {
@@ -896,15 +897,42 @@ mod simulator_checks {
         let simulator = Simulator::new();
         let name = "rust-sdk-ci-stalefixture1234";
         let bucket = simulator.seed(name);
+        let unrelated_bucket = simulator.seed("unrelated-bucket");
         let setup = simulate(&simulator).await;
         seed_stale_file(&setup, &bucket, "key-fixture").await;
         seed_stale_notification(&setup, &bucket).await;
         let options = CreateKeyOptions::builder(vec![Capability::ReadFiles])
-            .with_bucket_id(bucket)
+            .with_bucket_id(bucket.clone())
             .build()
             .unwrap();
         let created = setup.keys().create(name, options).await.unwrap();
         let key_id = created.key.application_key_id;
+        let other_name = setup
+            .keys()
+            .create(
+                "unrelated-key",
+                CreateKeyOptions::builder(vec![Capability::ReadFiles])
+                    .with_bucket_id(bucket)
+                    .build()
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .key
+            .application_key_id;
+        let other_bucket = setup
+            .keys()
+            .create(
+                name,
+                CreateKeyOptions::builder(vec![Capability::ReadFiles])
+                    .with_bucket_id(unrelated_bucket)
+                    .build()
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .key
+            .application_key_id;
         let rule_cleared = Arc::new(AtomicBool::new(false));
         let cleanup = Client::new(
             "id",
@@ -924,12 +952,16 @@ mod simulator_checks {
 
         let keys = setup.keys().list(Some(100)).unwrap();
         pin_mut!(keys);
+        let mut remaining = Vec::new();
         while let Some(key) = keys.try_next().await.unwrap() {
-            assert_ne!(key.application_key_id, key_id);
+            remaining.push(key.application_key_id);
         }
+        assert!(!remaining.contains(&key_id));
+        assert!(remaining.contains(&other_name));
+        assert!(remaining.contains(&other_bucket));
         assert!(rule_cleared.load(Ordering::SeqCst));
         assert_eq!(simulator.calls().get("b2_delete_key"), Some(&1));
-        assert!(simulator.buckets().is_empty());
+        assert_eq!(simulator.buckets(), ["unrelated-bucket"]);
     }
 
     #[tokio::test]
