@@ -634,10 +634,11 @@ async fn raw_name_download_sets_host_and_reconnects_after_close() {
         let request = Request::get(format!("http://{address}{path}"))
             .body(Bytes::new())
             .unwrap();
-        let response = tokio::time::timeout(Duration::from_secs(3), transport.execute_stream(request))
-            .await
-            .unwrap()
-            .unwrap();
+        let response =
+            tokio::time::timeout(Duration::from_secs(3), transport.execute_stream(request))
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(response.status(), 200);
         let mut body = response.into_body();
         while let Some(chunk) = body.next().await {
@@ -646,7 +647,10 @@ async fn raw_name_download_sets_host_and_reconnects_after_close() {
         tokio::task::yield_now().await;
     }
     for request in server.join().unwrap() {
-        assert!(request.contains(&format!("host: {address}\r\n")), "{request}");
+        assert!(
+            request.contains(&format!("host: {address}\r\n")),
+            "{request}"
+        );
     }
 }
 

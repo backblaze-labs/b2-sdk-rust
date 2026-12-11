@@ -1,8 +1,22 @@
-use super::{CONNECT_TIMEOUT, ConnectTimeout, buffer_response_body, buffered_file_limit};
+use super::{
+    CONNECT_TIMEOUT, ConnectTimeout, POOL_IDLE_TIMEOUT, buffer_response_body, buffered_file_limit,
+    pooled_sender_is_fresh,
+};
 use bytes::Bytes;
 use std::future::{Pending, pending};
 use std::task::{Context, Poll};
 use tower::Service;
+
+#[test]
+fn pooled_sender_expires_at_exact_idle_deadline() {
+    let now = tokio::time::Instant::now();
+    let idle_since = now - POOL_IDLE_TIMEOUT;
+    assert!(!pooled_sender_is_fresh(idle_since, now));
+    assert!(pooled_sender_is_fresh(
+        idle_since + std::time::Duration::from_nanos(1),
+        now
+    ));
+}
 
 #[test]
 fn transport_builder_rejects_each_zero_timeout() {

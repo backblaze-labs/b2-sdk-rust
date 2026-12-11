@@ -196,6 +196,10 @@ struct SenderPoolState {
 }
 type SenderPool = Arc<Mutex<SenderPoolState>>;
 
+fn pooled_sender_is_fresh(idle_since: tokio::time::Instant, now: tokio::time::Instant) -> bool {
+    now.duration_since(idle_since) < POOL_IDLE_TIMEOUT
+}
+
 fn return_sender(pool: &SenderPool, key: http::Uri, mut sender: PooledSender) {
     let Ok(mut state) = pool.lock() else { return };
     sender.idle_since = tokio::time::Instant::now();
@@ -212,7 +216,8 @@ fn return_sender(pool: &SenderPool, key: http::Uri, mut sender: PooledSender) {
             let Ok(mut state) = pool.lock() else { break };
             state.entries.retain(|_, senders| {
                 senders.retain(|sender| {
-                    sender.idle_since.elapsed() < POOL_IDLE_TIMEOUT && !sender.sender.is_closed()
+                    pooled_sender_is_fresh(sender.idle_since, tokio::time::Instant::now())
+                        && !sender.sender.is_closed()
                 });
                 !senders.is_empty()
             });
@@ -293,7 +298,8 @@ where
             .get_mut(&pool_key)
             .and_then(|senders| {
                 while let Some(pooled) = senders.pop() {
-                    if pooled.idle_since.elapsed() < POOL_IDLE_TIMEOUT && !pooled.sender.is_closed()
+                    if pooled_sender_is_fresh(pooled.idle_since, tokio::time::Instant::now())
+                        && !pooled.sender.is_closed()
                     {
                         return Some(pooled);
                     }
