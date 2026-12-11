@@ -27,7 +27,7 @@ fn configurable_timeouts_reject_zero_and_custom_transport_conflicts() {
     }
     let transport = Arc::new(Canned::new((200, MASTER), (200, "{}")));
     let error = ClientOptions::new()
-        .transport(transport)
+        .with_transport(transport)
         .timeout_transfer(Duration::from_secs(1))
         .build()
         .unwrap_err();
@@ -1420,9 +1420,9 @@ async fn configured_api_try_budget_bounds_initial_authorize() {
         "id",
         "key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
+            .with_transport(Arc::new(sim.clone()))
             .retry_policy(policy)
-            .danger_accept_any_host(),
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap_err();
@@ -1478,9 +1478,9 @@ async fn stalled_refresh_bounds_sixteen_waiters_and_allows_new_generation() {
         "id",
         "key",
         ClientOptions::new()
-            .transport(transport.clone())
+            .with_transport(transport.clone())
             .retry_policy(policy)
-            .danger_accept_any_host(),
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();

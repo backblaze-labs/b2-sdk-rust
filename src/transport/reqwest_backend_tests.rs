@@ -4,6 +4,58 @@ use std::future::{Pending, pending};
 use std::task::{Context, Poll};
 use tower::Service;
 
+#[test]
+fn transport_builder_rejects_each_zero_timeout() {
+    for build in [
+        super::ReqwestTransport::builder().connect_timeout(std::time::Duration::ZERO),
+        super::ReqwestTransport::builder().timeout_api(std::time::Duration::ZERO),
+        super::ReqwestTransport::builder().timeout_transfer(std::time::Duration::ZERO),
+    ] {
+        assert!(build.build().is_err());
+    }
+}
+
+#[tokio::test]
+async fn response_consumer_pause_then_steady_chunks_does_not_count_as_idle() {
+    use crate::transport::{HostPolicy, HttpTransport};
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release, proceed) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        socket.read(&mut request).await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        proceed.await.unwrap();
+        for _ in 0..12 {
+            socket.write_all(b"x").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .timeout_transfer(std::time::Duration::from_millis(30))
+        .build()
+        .unwrap();
+    let request = http::Request::get(format!("http://{address}/file/bucket/name"))
+        .body(Bytes::new())
+        .unwrap();
+    let mut body = transport.execute_stream(request).await.unwrap().into_body();
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    release.send(()).unwrap();
+    let mut received = Vec::new();
+    while let Some(chunk) = body.next().await {
+        received.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(received, b"xxxxxxxxxxxx");
+    server.await.unwrap();
+}
+
 #[tokio::test]
 async fn api_response_header_stall_uses_configured_idle_timeout() {
     use crate::error::{Error, ErrorKind};
