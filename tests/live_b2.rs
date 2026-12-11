@@ -1,20 +1,27 @@
-//! Live B2 re-key and multipart coverage, plus offline fixture lifecycle checks.
+//! Live B2 re-key, multipart, key, retention and notification coverage, plus
+//! offline fixture lifecycle checks.
 #![cfg(all(feature = "reqwest-backend", feature = "unstable-data-plane"))]
 
+use b2_sdk::buckets::notifications::{
+    NotificationEvent, NotificationRule, NotificationTarget, WebhookTarget,
+};
 use b2_sdk::buckets::{Bucket, BucketCreate, BucketFilter};
+
 use b2_sdk::encryption::SseCustomerKey;
 use b2_sdk::files::compose::{ComposeOptions, ComposePart};
 use b2_sdk::files::copy::{CopyOptions, CopyRange};
-use b2_sdk::files::delete::DeleteVersionOptions;
+use b2_sdk::files::delete::{BypassGovernance, DeleteVersionOptions};
 use b2_sdk::files::download::{DownloadOptions, Verification};
+use b2_sdk::files::retention::{FileRetention, FileRetentionState, UpdateRetentionOptions};
 use b2_sdk::files::upload::UploadVerification;
 use b2_sdk::files::{FileEntry, ListOptions};
-use b2_sdk::types::BucketId;
+use b2_sdk::keys::CreateKeyOptions;
+use b2_sdk::types::{BucketId, Capability, LegalHold, RetentionMode};
 use b2_sdk::{Client, ClientOptions, UploadOptions};
 use bytes::Bytes;
 use futures_util::{FutureExt, TryStreamExt, pin_mut};
 use std::panic::AssertUnwindSafe;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 
@@ -25,10 +32,6 @@ const FIXTURE_PREFIX: &str = "rust-sdk-ci-";
 const FIXTURE_SUFFIX_LEN: usize = 16;
 const PAYLOAD: &[u8] = b"B2 Rust SDK live re-key fixture";
 const LARGE_PART_BYTES: usize = 5_000_001;
-
-// #235 Round B: application-key, object-lock/retention (including legal hold),
-// and notification-rule live groups are covered by PR #267. The live-tests key
-// has all capabilities, including those needed for these groups.
 
 #[tokio::test]
 #[ignore = "requires a throwaway B2 account with bucket and file permissions"]
@@ -62,6 +65,9 @@ async fn live_large_file_upload_finish() -> FixtureResult {
 // Exercises b2_copy_part twice and b2_finish_large_file on B2; does not cover
 // encrypted copies or retries. Expected two copied parts of 5,000,001 bytes
 // follow https://www.backblaze.com/docs/cloud-storage-create-large-files-with-the-native-api
+// The round trip has a 90-second timeout. Six fixtures run with three threads
+// under the live job's shared 8-minute limit; authorization, setup and
+// cleanup have separate 90-second caps per fixture.
 #[tokio::test]
 #[ignore = "requires a throwaway B2 account with bucket and file permissions"]
 async fn live_large_file_copy_finish() -> FixtureResult {
@@ -73,6 +79,45 @@ async fn live_large_file_copy_finish() -> FixtureResult {
         .map_err(|error| live_diagnostic(&*error))?;
     println!("B2 verified multipart copy/finish and zero fixture buckets remaining");
     Ok(())
+}
+
+// Exercises b2_create_key, b2_list_keys and b2_delete_key with a bucket-scoped,
+// short-lived key. Does not test authorizing with that key or multi-bucket scope.
+// The one-hour lifetime is below B2's <1000-day b2_create_key limit:
+// https://www.backblaze.com/apidocs/b2-create-key
+#[tokio::test]
+#[ignore = "requires the live key's writeKeys, listKeys and deleteKeys capabilities"]
+async fn live_bucket_scoped_key_lifecycle() -> FixtureResult {
+    run_live_case(FixtureCase::Keys).await
+}
+
+// Exercises b2_update_file_retention and b2_update_file_legal_hold, then fixture
+// cleanup with bypassGovernance. Does not test compliance retention or expiry.
+// Two days is within B2's documented 1-3000-day Object Lock range:
+// https://help.backblaze.com/hc/en-us/articles/1260804786409-Default-Bucket-Retention-Immutability
+#[tokio::test]
+#[ignore = "requires the live key's retention, legal-hold and bypassGovernance capabilities"]
+async fn live_governance_retention_and_legal_hold() -> FixtureResult {
+    run_live_case(FixtureCase::Retention).await
+}
+
+// Exercises b2_set_bucket_notification_rules and readback, then clears the rule.
+// Does not test webhook delivery. The single rule, HTTPS non-Backblaze target and
+// 32-character alphanumeric secret stay within B2's 25-rule limit and target constraints:
+// https://www.backblaze.com/apidocs/b2-set-bucket-notification-rules
+#[tokio::test]
+#[ignore = "requires the live key's writeBucketNotifications and readBucketNotifications capabilities"]
+async fn live_bucket_notification_rule() -> FixtureResult {
+    run_live_case(FixtureCase::Notifications).await
+}
+
+async fn run_live_case(case: FixtureCase) -> FixtureResult {
+    let name = fixture_name()?;
+    println!("B2 fixture bucket: {name}");
+    let client = live_client().await?;
+    run_fixture_case(&client, &name, case)
+        .await
+        .map_err(|error| live_diagnostic(&*error).into())
 }
 
 fn fixture_name() -> FixtureResult<String> {
@@ -156,6 +201,9 @@ enum FixtureCase {
     Rekey,
     LargeUpload,
     LargeCopy,
+    Keys,
+    Retention,
+    Notifications,
 }
 
 async fn run_fixture(client: &Client, name: &str) -> FixtureResult {
@@ -171,7 +219,13 @@ async fn run_fixture_case(client: &Client, name: &str, case: FixtureCase) -> Fix
     }
     let created = timeout(
         FIXTURE_TIMEOUT,
-        client.buckets().create(name, BucketCreate::default()),
+        client.buckets().create(
+            name,
+            BucketCreate {
+                file_lock_enabled: matches!(case, FixtureCase::Retention).then_some(true),
+                ..BucketCreate::default()
+            },
+        ),
     )
     .await;
     let test_result = match created {
@@ -185,6 +239,15 @@ async fn run_fixture_case(client: &Client, name: &str, case: FixtureCase) -> Fix
                     }
                     FixtureCase::LargeCopy => {
                         large_copy_roundtrip(client, &created.bucket.bucket_id).await
+                    }
+                    FixtureCase::Keys => {
+                        key_roundtrip(client, &created.bucket.bucket_id, name).await
+                    }
+                    FixtureCase::Retention => {
+                        retention_roundtrip(client, &created.bucket.bucket_id).await
+                    }
+                    FixtureCase::Notifications => {
+                        notification_roundtrip(client, &created.bucket.bucket_id).await
                     }
                 }
             })
@@ -307,6 +370,134 @@ async fn large_copy_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResu
     Ok(())
 }
 
+async fn key_roundtrip(client: &Client, bucket: &BucketId, name: &str) -> FixtureResult {
+    client
+        .files()
+        .upload(
+            bucket,
+            "key-fixture",
+            Bytes::from_static(PAYLOAD),
+            UploadOptions::default(),
+        )
+        .await?;
+    let keys = client.keys();
+    let options = CreateKeyOptions::builder(vec![Capability::ReadFiles])
+        .with_bucket_id(bucket.clone())
+        .with_lifetime(Duration::from_secs(3600))
+        .build()?;
+    let created = keys.create(name, options).await?;
+    let id = created.key.application_key_id.clone();
+    let check: FixtureResult = async {
+        if created.key.bucket_id.as_ref() != Some(bucket)
+            || created.key.capabilities != [Capability::ReadFiles]
+        {
+            return Err("created key was not bucket scoped".into());
+        }
+        let listed = keys.list(Some(100))?;
+        pin_mut!(listed);
+        let mut found = false;
+        while let Some(key) = listed.try_next().await? {
+            if key.application_key_id == id {
+                found = key.key_name == name
+                    && key.bucket_id.as_ref() == Some(bucket)
+                    && key.capabilities == [Capability::ReadFiles];
+                break;
+            }
+        }
+        if !found {
+            return Err("created key was absent from scoped key listing".into());
+        }
+        Ok(())
+    }
+    .await;
+    let deleted = keys.delete(&id).await?;
+    if deleted.application_key_id != id {
+        return Err("deleted key identity mismatch".into());
+    }
+    check
+}
+
+async fn retention_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
+    let files = client.files();
+    let name = "retention-fixture";
+    let uploaded = files
+        .upload(
+            bucket,
+            name,
+            Bytes::from_static(PAYLOAD),
+            UploadOptions::default(),
+        )
+        .await?;
+    let before = SystemTime::now();
+    let until = before + Duration::from_secs(2 * 86_400);
+    let updated = files
+        .update_retention(
+            &uploaded.file_id,
+            name,
+            Some(FileRetention::new(RetentionMode::Governance, until)),
+            UpdateRetentionOptions::default(),
+        )
+        .await?;
+    if !matches!(updated.retention, FileRetentionState::Set(ref setting)
+        if setting.mode == RetentionMode::Governance
+            && setting.retain_until >= before + Duration::from_secs(86_400)
+            && setting.retain_until <= before + Duration::from_secs(3 * 86_400))
+    {
+        return Err("governance retention was not reported".into());
+    }
+    let held = files
+        .update_legal_hold(&uploaded.file_id, name, LegalHold::On)
+        .await?;
+    if held.legal_hold != LegalHold::On {
+        return Err("legal hold was not enabled".into());
+    }
+    let released = files
+        .update_legal_hold(&uploaded.file_id, name, LegalHold::Off)
+        .await?;
+    if released.legal_hold != LegalHold::Off {
+        return Err("legal hold was not released".into());
+    }
+    // run_fixture_case calls clean_up, which must delete this retained version.
+    Ok(())
+}
+
+async fn notification_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
+    client
+        .files()
+        .upload(
+            bucket,
+            "notification-fixture",
+            Bytes::from_static(PAYLOAD),
+            UploadOptions::default(),
+        )
+        .await?;
+    let buckets = client.buckets();
+    let mut rule = NotificationRule::new(
+        "sdk-live-notification",
+        vec![NotificationEvent::ObjectCreatedUpload],
+        NotificationTarget::Webhook(
+            WebhookTarget::new("https://example.com/b2-rust-ci")
+                .with_signing_secret("0123456789abcdef0123456789abcdef"),
+        ),
+    );
+    rule.object_name_prefix = "notification-only/".into();
+    let set = buckets.set_notification_rules(bucket, vec![rule]).await?;
+    let read = buckets.notification_rules(bucket).await?;
+    let check = if set.len() == 1
+        && read.len() == 1
+        && read[0].name == "sdk-live-notification"
+        && read[0].event_types == [NotificationEvent::ObjectCreatedUpload]
+        && read[0].object_name_prefix == "notification-only/"
+        && matches!(&read[0].target_configuration, NotificationTarget::Webhook(target) if target.url() == "https://example.com/b2-rust-ci")
+    {
+        Ok(())
+    } else {
+        Err("notification rule was not returned".into())
+    };
+    buckets.set_notification_rules(bucket, vec![]).await?;
+    check
+}
+
 async fn clean_up(client: &Client, name: &str) -> FixtureResult {
     let Some(bucket) = find_bucket(client, name).await? else {
         return Ok(());
@@ -322,6 +513,54 @@ async fn clean_up(client: &Client, name: &str) -> FixtureResult {
             FileEntry::HideMarker(marker) => uploaded.push((marker.file_id, marker.file_name)),
             FileEntry::Started(marker) => started.push(marker.file_id),
             _ => return Err("unexpected version in live fixture".into()),
+        }
+    }
+    // A marker uploaded before creating a key lets a later sweep find a key whose
+    // creation response was lost. Other fixtures need no key-management calls.
+    if uploaded
+        .iter()
+        .any(|(_, file_name)| file_name == "key-fixture")
+    {
+        let fixture_keys: Result<_, b2_sdk::Error> = async {
+            let keys = client.keys().list(Some(100))?;
+            pin_mut!(keys);
+            let mut fixture_keys = Vec::new();
+            while let Some(key) = keys.try_next().await? {
+                if key.key_name == name && key.bucket_id.as_ref() == Some(&bucket.bucket_id) {
+                    fixture_keys.push(key.application_key_id);
+                }
+            }
+            Ok(fixture_keys)
+        }
+        .await;
+        match fixture_keys {
+            Ok(ids) => {
+                for id in ids {
+                    client.keys().delete(&id).await?;
+                }
+            }
+            Err(error) => eprintln!(
+                "Could not list fixture keys for {name}: {}",
+                live_diagnostic(&error)
+            ),
+        }
+    }
+    if uploaded
+        .iter()
+        .any(|(_, file_name)| file_name == "notification-fixture")
+    {
+        match client.buckets().notification_rules(&bucket.bucket_id).await {
+            Ok(rules) if !rules.is_empty() => {
+                client
+                    .buckets()
+                    .set_notification_rules(&bucket.bucket_id, vec![])
+                    .await?;
+            }
+            Err(error) => eprintln!(
+                "Could not read fixture notification rules for {name}: {}",
+                live_diagnostic(&error)
+            ),
+            _ => {}
         }
     }
     // The simulator stores starts separately; B2 may also report them in version listings.
@@ -340,9 +579,15 @@ async fn clean_up(client: &Client, name: &str) -> FixtureResult {
         }
     }
     for (id, name) in uploaded {
-        if let Err(error) = files
-            .delete_version(&id, &name, DeleteVersionOptions::default())
-            .await
+        if name == "retention-fixture" {
+            files.update_legal_hold(&id, &name, LegalHold::Off).await?;
+        }
+        let options = if name == "retention-fixture" {
+            DeleteVersionOptions::default().with_bypass_governance(BypassGovernance)
+        } else {
+            DeleteVersionOptions::default()
+        };
+        if let Err(error) = files.delete_version(&id, &name, options).await
             && !error.is_not_found()
         {
             return Err(error.into());
@@ -368,8 +613,9 @@ fn live_diagnostic(error: &(dyn std::error::Error + 'static)) -> String {
 #[cfg(feature = "simulator")]
 mod simulator_checks {
     use super::*;
-    use b2_sdk::transport::{HttpTransport, ScriptedFailure, Simulator};
+    use b2_sdk::transport::{HttpTransport, RequestBody, ResponseBody, ScriptedFailure, Simulator};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     async fn simulate(simulator: &Simulator) -> Client {
         Client::new(
@@ -399,6 +645,358 @@ mod simulator_checks {
         assert_eq!(calls.get("b2_copy_file"), Some(&1));
         assert_eq!(calls.get("b2_download_file_by_id"), Some(&1));
         assert_eq!(calls.get("b2_delete_file_version"), Some(&2));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[derive(Debug)]
+    struct RestrictedCleanup(Simulator);
+
+    impl HttpTransport for RestrictedCleanup {
+        fn execute_upload(
+            &self,
+            req: http::Request<RequestBody>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            self.0.execute_upload(req)
+        }
+
+        fn execute_stream(
+            &self,
+            req: http::Request<Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<ResponseBody>, b2_sdk::transport::TransportError>,
+        > {
+            self.0.execute_stream(req)
+        }
+
+        fn execute(
+            &self,
+            req: http::Request<Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            let path = req.uri().path();
+            let needs_extra_capability = path.ends_with("/b2_list_keys")
+                || path.ends_with("/b2_get_bucket_notification_rules")
+                || (path.ends_with("/b2_delete_file_version")
+                    && serde_json::from_slice::<serde_json::Value>(req.body())
+                        .ok()
+                        .and_then(|body| body.get("bypassGovernance").and_then(|v| v.as_bool()))
+                        == Some(true));
+            Box::pin(async move {
+                if needs_extra_capability {
+                    return Ok(http::Response::builder()
+                        .status(403)
+                        .body(Bytes::from_static(
+                            br#"{"status":403,"code":"access_denied","message":"capability unavailable"}"#,
+                        ))
+                        .unwrap());
+                }
+                self.0.execute(req).await
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_fixture_cleanup_needs_no_key_notification_or_bypass_capabilities() {
+        let simulator = Simulator::new();
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_transport(Arc::new(RestrictedCleanup(simulator.clone()))),
+        )
+        .await
+        .unwrap();
+
+        run_fixture(&client, "rust-sdk-ci-restricted")
+            .await
+            .unwrap();
+
+        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&2));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fixture_creates_lists_and_deletes_scoped_key() {
+        let simulator = Simulator::new();
+        run_fixture_case(
+            &simulate(&simulator).await,
+            "rust-sdk-ci-keytest12345678",
+            FixtureCase::Keys,
+        )
+        .await
+        .unwrap();
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_create_key"), Some(&1));
+        assert!(calls.get("b2_list_keys").copied().unwrap_or(0) >= 1);
+        assert_eq!(calls.get("b2_delete_key"), Some(&1));
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fixture_releases_hold_and_bypasses_governance_cleanup() {
+        let simulator = Simulator::new();
+        run_fixture_case(
+            &simulate(&simulator).await,
+            "rust-sdk-ci-locktest1234567",
+            FixtureCase::Retention,
+        )
+        .await
+        .unwrap();
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_update_file_retention"), Some(&1));
+        assert!(calls.get("b2_update_file_legal_hold").copied().unwrap_or(0) >= 2);
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fixture_sets_reads_and_clears_notification_rule() {
+        let simulator = Simulator::new();
+        run_fixture_case(
+            &simulate(&simulator).await,
+            "rust-sdk-ci-notifytest123456",
+            FixtureCase::Notifications,
+        )
+        .await
+        .unwrap();
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_set_bucket_notification_rules"), Some(&2));
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
+        assert!(
+            calls
+                .get("b2_get_bucket_notification_rules")
+                .copied()
+                .unwrap_or(0)
+                >= 1
+        );
+        assert!(simulator.buckets().is_empty());
+    }
+
+    async fn seed_stale_file(client: &Client, bucket: &BucketId, name: &str) {
+        client
+            .files()
+            .upload(
+                bucket,
+                name,
+                Bytes::from_static(PAYLOAD),
+                UploadOptions::default(),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn seed_stale_notification(client: &Client, bucket: &BucketId) {
+        seed_stale_file(client, bucket, "notification-fixture").await;
+        let rule = NotificationRule::new(
+            "sdk-live-notification",
+            vec![NotificationEvent::ObjectCreatedUpload],
+            NotificationTarget::Webhook(WebhookTarget::new("https://example.com/b2-rust-ci")),
+        );
+        client
+            .buckets()
+            .set_notification_rules(bucket, vec![rule])
+            .await
+            .unwrap();
+    }
+
+    #[derive(Debug)]
+    struct TrackRuleClear(Simulator, Arc<AtomicBool>);
+
+    impl HttpTransport for TrackRuleClear {
+        fn execute_upload(
+            &self,
+            req: http::Request<RequestBody>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            self.0.execute_upload(req)
+        }
+
+        fn execute(
+            &self,
+            req: http::Request<Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            if req
+                .uri()
+                .path()
+                .ends_with("/b2_set_bucket_notification_rules")
+            {
+                let body: serde_json::Value = serde_json::from_slice(req.body()).unwrap();
+                if body["eventNotificationRules"] == serde_json::json!([]) {
+                    self.1.store(true, Ordering::SeqCst);
+                }
+            }
+            self.0.execute(req)
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_reaps_stale_key_and_notification_fixtures() {
+        let simulator = Simulator::new();
+        let name = "rust-sdk-ci-stalefixture1234";
+        let bucket = simulator.seed(name);
+        let unrelated_bucket = simulator.seed("unrelated-bucket");
+        let setup = simulate(&simulator).await;
+        seed_stale_file(&setup, &bucket, "key-fixture").await;
+        seed_stale_notification(&setup, &bucket).await;
+        let options = CreateKeyOptions::builder(vec![Capability::ReadFiles])
+            .with_bucket_id(bucket.clone())
+            .build()
+            .unwrap();
+        let created = setup.keys().create(name, options).await.unwrap();
+        let key_id = created.key.application_key_id;
+        let other_name = setup
+            .keys()
+            .create(
+                "unrelated-key",
+                CreateKeyOptions::builder(vec![Capability::ReadFiles])
+                    .with_bucket_id(bucket)
+                    .build()
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .key
+            .application_key_id;
+        let other_bucket = setup
+            .keys()
+            .create(
+                name,
+                CreateKeyOptions::builder(vec![Capability::ReadFiles])
+                    .with_bucket_id(unrelated_bucket)
+                    .build()
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .key
+            .application_key_id;
+        let rule_cleared = Arc::new(AtomicBool::new(false));
+        let cleanup = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_transport(Arc::new(TrackRuleClear(
+                    simulator.clone(),
+                    rule_cleared.clone(),
+                ))),
+        )
+        .await
+        .unwrap();
+
+        clean_up(&cleanup, name).await.unwrap();
+
+        let keys = setup.keys().list(Some(100)).unwrap();
+        pin_mut!(keys);
+        let mut remaining = Vec::new();
+        while let Some(key) = keys.try_next().await.unwrap() {
+            remaining.push(key.application_key_id);
+        }
+        assert!(!remaining.contains(&key_id));
+        assert!(remaining.contains(&other_name));
+        assert!(remaining.contains(&other_bucket));
+        assert!(rule_cleared.load(Ordering::SeqCst));
+        assert_eq!(simulator.calls().get("b2_delete_key"), Some(&1));
+        assert_eq!(simulator.buckets(), ["unrelated-bucket"]);
+    }
+
+    #[tokio::test]
+    async fn cleanup_continues_when_key_listing_is_denied() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_list_keys",
+            1,
+            403,
+            "access_denied",
+            "listKeys unavailable",
+        )]);
+        let name = "rust-sdk-ci-keydenied1234567";
+        let bucket = simulator.seed(name);
+        let client = simulate(&simulator).await;
+        seed_stale_file(&client, &bucket, "key-fixture").await;
+
+        clean_up(&client, name).await.unwrap();
+
+        assert_eq!(simulator.calls().get("b2_list_keys"), Some(&1));
+        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cleanup_continues_when_notification_read_is_denied() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_get_bucket_notification_rules",
+            1,
+            403,
+            "access_denied",
+            "readBucketNotifications unavailable",
+        )]);
+        let name = "rust-sdk-ci-notifydenied1234";
+        let bucket = simulator.seed(name);
+        let client = simulate(&simulator).await;
+        seed_stale_notification(&client, &bucket).await;
+
+        clean_up(&client, name).await.unwrap();
+
+        assert_eq!(
+            simulator.calls().get("b2_get_bucket_notification_rules"),
+            Some(&1)
+        );
+        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_notification_roundtrip_clears_rule_during_cleanup() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_get_bucket_notification_rules",
+            1,
+            403,
+            "access_denied",
+            "simulated interrupted roundtrip",
+        )]);
+        let name = "rust-sdk-ci-notifyfailed1234";
+        let rule_cleared = Arc::new(AtomicBool::new(false));
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_transport(Arc::new(TrackRuleClear(
+                    simulator.clone(),
+                    rule_cleared.clone(),
+                ))),
+        )
+        .await
+        .unwrap();
+        let error = run_fixture_case(&client, name, FixtureCase::Notifications)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.downcast_ref::<b2_sdk::Error>().unwrap().status(),
+            Some(403)
+        );
+        assert_eq!(
+            simulator.calls().get("b2_set_bucket_notification_rules"),
+            Some(&2)
+        );
+        assert!(rule_cleared.load(Ordering::SeqCst));
         assert!(simulator.buckets().is_empty());
     }
 

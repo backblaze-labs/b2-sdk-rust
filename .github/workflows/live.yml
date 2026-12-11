@@ -71,7 +71,7 @@ jobs:
           B2_APPLICATION_KEY: ${{ secrets.B2_TEST_APPLICATION_KEY }}
           LIVE_TEST_BIN: ${{ steps.build.outputs.executable }}
         run: |
-          timeout 8m "$LIVE_TEST_BIN" --ignored --skip live_fixture_sweep --nocapture |
+          timeout 8m "$LIVE_TEST_BIN" --ignored --skip live_fixture_sweep --test-threads=3 --nocapture |
             tee "$RUNNER_TEMP/b2-live-test.log"
           if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/b2-live-test.log"; then
             echo '::error::The required live B2 integration tests did not pass.'
@@ -102,7 +102,7 @@ jobs:
             printf '| Credential check | %s |\n' "$CREDENTIALS"
             printf '| Build | %s |\n' "$BUILD"
             printf '| Pre-run bucket sweep | %s |\n' "$PRE_SWEEP"
-            printf '| SSE-C re-key and large-file upload/copy/finish | %s |\n' "$LIVE_TEST"
+            printf '| SSE-C re-key, large-file operations, key management, retention/legal hold and notifications | %s |\n' "$LIVE_TEST"
             printf '| Post-run bucket sweep | %s |\n' "$POST_SWEEP"
           } >> "$GITHUB_STEP_SUMMARY"
 
