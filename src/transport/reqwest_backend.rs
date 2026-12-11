@@ -13,14 +13,11 @@ use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use http::{Request, Response};
 use http_body_util::{BodyExt, Full};
-use hyper::rt::{Read as HyperRead, ReadBufCursor, Write as HyperWrite};
+use hyper::client::conn::http1;
+use hyper::rt::{Read as HyperRead, ReadBuf, ReadBufCursor, Write as HyperWrite};
 use hyper_rustls::ConfigBuilderExt;
-use hyper_util::client::legacy::{
-    Client as HyperClient,
-    connect::{Connected, Connection, HttpConnector, proxy::Tunnel},
-};
+use hyper_util::client::legacy::connect::{HttpConnector, proxy::Tunnel};
 use hyper_util::client::proxy::matcher::Matcher;
-use hyper_util::rt::{TokioExecutor, TokioTimer};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -162,12 +159,245 @@ const FILE_RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
 const FILE_LENGTH_MARGIN: usize = 8 * 1024;
 
 type RawConnector = hyper_rustls::HttpsConnector<HttpConnector>;
-type RawPathClient = HyperClient<ConnectTimeout<RawConnector>, Full<Bytes>>;
-type ForwardProxyClient = HyperClient<ConnectTimeout<ForwardProxyConnector>, Full<Bytes>>;
 type TunnelConnector = hyper_rustls::HttpsConnector<Tunnel<RawConnector>>;
-type TunnelProxyClient = HyperClient<ConnectTimeout<TunnelConnector>, Full<Bytes>>;
 type RawConnection = hyper_rustls::MaybeHttpsStream<hyper_util::rt::TokioIo<tokio::net::TcpStream>>;
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+fn origin_uri(uri: &http::Uri) -> Result<http::Uri, TransportError> {
+    http::Uri::builder()
+        .scheme(
+            uri.scheme()
+                .cloned()
+                .ok_or_else(|| TransportError::new("invalid raw request scheme"))?,
+        )
+        .authority(
+            uri.authority()
+                .cloned()
+                .ok_or_else(|| TransportError::new("invalid raw request host"))?,
+        )
+        .path_and_query("/")
+        .build()
+        .map_err(|_| TransportError::new("invalid raw request origin"))
+}
+
+// Keep one ready HTTP/1 sender per origin. A sender is returned only after its body is
+// consumed, so concurrent requests open another connection instead of sharing an in-flight one.
+type RawSender = http1::SendRequest<Full<Bytes>>;
+struct PooledSender {
+    sender: RawSender,
+    progress: Arc<AtomicU64>,
+    epoch: tokio::time::Instant,
+    idle_since: tokio::time::Instant,
+}
+type SenderPool = Arc<Mutex<HashMap<http::Uri, Vec<PooledSender>>>>;
+
+struct PooledClient<C> {
+    connector: C,
+    senders: SenderPool,
+}
+
+impl<C: Clone> Clone for PooledClient<C> {
+    fn clone(&self) -> Self {
+        Self {
+            connector: self.connector.clone(),
+            senders: self.senders.clone(),
+        }
+    }
+}
+
+impl<C> std::fmt::Debug for PooledClient<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PooledClient").finish_non_exhaustive()
+    }
+}
+
+impl<C> PooledClient<C>
+where
+    C: Service<http::Uri> + Clone + Send + 'static,
+    C::Response: HyperRead + HyperWrite + Unpin + Send + 'static,
+    C::Future: Send,
+    C::Error: std::fmt::Display,
+{
+    fn new(connector: C) -> Self {
+        Self {
+            connector,
+            senders: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    async fn request(
+        &self,
+        mut request: Request<Full<Bytes>>,
+        pool_key: http::Uri,
+        absolute_uri: bool,
+        idle: Duration,
+    ) -> Result<Response<ResponseBody>, TransportError> {
+        let destination = request.uri().clone();
+        if !request.headers().contains_key(http::header::HOST) {
+            let host = destination
+                .authority()
+                .ok_or_else(|| TransportError::new("invalid raw request host"))?;
+            request.headers_mut().insert(
+                http::header::HOST,
+                http::HeaderValue::from_str(host.as_str())
+                    .map_err(|_| TransportError::new("invalid raw request host"))?,
+            );
+        }
+        if !absolute_uri {
+            let path = destination
+                .path_and_query()
+                .map_or("/", |path| path.as_str());
+            *request.uri_mut() = path
+                .parse()
+                .map_err(|_| TransportError::new("invalid raw request path"))?;
+        }
+
+        let pooled = self
+            .senders
+            .lock()
+            .map_err(|_| TransportError::new("proxy connection pool unavailable"))?
+            .get_mut(&pool_key)
+            .and_then(|senders| {
+                while let Some(pooled) = senders.pop() {
+                    if pooled.idle_since.elapsed() < POOL_IDLE_TIMEOUT && !pooled.sender.is_closed()
+                    {
+                        return Some(pooled);
+                    }
+                }
+                None
+            });
+        let mut pooled = if let Some(pooled) = pooled {
+            pooled
+        } else {
+            let epoch = tokio::time::Instant::now();
+            let progress = Arc::new(AtomicU64::new(0));
+            let mut connector = self.connector.clone();
+            let connection = connector
+                .call(destination)
+                .await
+                .map_err(|_| TransportError::new("connecting request failed"))?;
+            let metered = MeteredIo {
+                inner: connection,
+                progress: progress.clone(),
+                epoch,
+            };
+            let (sender, connection) = http1::handshake::<_, Full<Bytes>>(metered)
+                .await
+                .map_err(|_| TransportError::new("connecting request failed"))?;
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            PooledSender {
+                sender,
+                progress,
+                epoch,
+                idle_since: tokio::time::Instant::now(),
+            }
+        };
+        pooled.progress.store(
+            pooled.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+            Ordering::Release,
+        );
+        let response = watch_idle(
+            async {
+                pooled.sender.ready().await?;
+                pooled.sender.send_request(request).await
+            },
+            pooled.progress.clone(),
+            pooled.epoch,
+            idle,
+            None,
+        )
+        .await?
+        .map_err(|_| TransportError::outcome_unknown("sending request failed"))?;
+        let (parts, body) = response.into_parts();
+        let senders = self.senders.clone();
+        let stream: ResponseBody = Box::pin(futures_util::stream::unfold(
+            (Some(body.into_data_stream()), Some(pooled)),
+            move |(body, sender)| {
+                let senders = senders.clone();
+                let pool_key = pool_key.clone();
+                async move {
+                    let mut body = body?;
+                    match body.next().await {
+                        Some(chunk) => Some((
+                            chunk.map_err(|_| {
+                                TransportError::new("reading streaming response failed")
+                            }),
+                            (Some(body), sender),
+                        )),
+                        None => {
+                            if let Some(mut pooled) = sender
+                                && !pooled.sender.is_closed()
+                            {
+                                if let Ok(mut pool) = senders.lock() {
+                                    pooled.idle_since = tokio::time::Instant::now();
+                                    pool.entry(pool_key).or_default().push(pooled);
+                                }
+                            }
+                            None
+                        }
+                    }
+                }
+            },
+        ));
+        Ok(Response::from_parts(parts, stream))
+    }
+}
+
+struct MeteredIo<T> {
+    inner: T,
+    progress: Arc<AtomicU64>,
+    epoch: tokio::time::Instant,
+}
+
+impl<T: HyperRead + Unpin> HyperRead for MeteredIo<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        mut buf: ReadBufCursor<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        let mut scratch = [0u8; 8192];
+        let limit = scratch.len().min(buf.remaining());
+        let mut read_buf = ReadBuf::new(&mut scratch[..limit]);
+        match Pin::new(&mut self.inner).poll_read(cx, read_buf.unfilled()) {
+            Poll::Ready(Ok(())) => {
+                let bytes = read_buf.filled();
+                if !bytes.is_empty() {
+                    buf.put_slice(bytes);
+                    self.progress.store(
+                        self.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+                        Ordering::Release,
+                    );
+                }
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
+    }
+}
+
+impl<T: HyperWrite + Unpin> HyperWrite for MeteredIo<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<Result<usize, std::io::Error>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), std::io::Error>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 // Apply the connect timeout to TCP, proxy CONNECT and TLS, without timing out a slow response.
 #[derive(Clone, Debug)]
@@ -199,8 +429,7 @@ where
     }
 }
 
-// An HTTP forward proxy must receive the absolute URI, not origin-form. Hyper selects that form
-// when the connection is marked as proxied. HTTPS proxies use CONNECT instead.
+// An HTTP forward proxy receives the absolute URI; HTTPS proxies use CONNECT instead.
 #[derive(Clone)]
 struct ForwardProxyConnector {
     connector: RawConnector,
@@ -209,11 +438,6 @@ struct ForwardProxyConnector {
 
 struct ForwardProxyConnection<C>(C);
 
-impl<C: Connection> Connection for ForwardProxyConnection<C> {
-    fn connected(&self) -> Connected {
-        self.0.connected().proxy(true)
-    }
-}
 impl<C: HyperRead + Unpin> HyperRead for ForwardProxyConnection<C> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -223,6 +447,7 @@ impl<C: HyperRead + Unpin> HyperRead for ForwardProxyConnection<C> {
         Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
     }
 }
+
 impl<C: HyperWrite + Unpin> HyperWrite for ForwardProxyConnection<C> {
     fn poll_write(
         self: Pin<&mut Self>,
@@ -241,6 +466,7 @@ impl<C: HyperWrite + Unpin> HyperWrite for ForwardProxyConnection<C> {
         Pin::new(&mut self.get_mut().0).poll_shutdown(cx)
     }
 }
+
 impl Service<http::Uri> for ForwardProxyConnector {
     type Response = ForwardProxyConnection<RawConnection>;
     type Error = BoxError;
@@ -264,12 +490,13 @@ impl Service<http::Uri> for ForwardProxyConnector {
 pub struct ReqwestTransport {
     client: reqwest::Client,
     upload_client: reqwest::Client,
-    raw_path_client: RawPathClient,
+    raw_path_client: PooledClient<ConnectTimeout<RawConnector>>,
     raw_connector: RawConnector,
     raw_tls: rustls::ClientConfig,
     proxy_matcher: Arc<Matcher>,
-    forward_clients: Arc<Mutex<HashMap<http::Uri, ForwardProxyClient>>>,
-    tunnel_clients: Arc<Mutex<HashMap<http::Uri, TunnelProxyClient>>>,
+    forward_clients:
+        Arc<Mutex<HashMap<http::Uri, PooledClient<ConnectTimeout<ForwardProxyConnector>>>>>,
+    tunnel_clients: Arc<Mutex<HashMap<http::Uri, PooledClient<ConnectTimeout<TunnelConnector>>>>>,
     policy: HostPolicy,
     connect_timeout: Duration,
     timeout_transfer: Duration,
@@ -372,13 +599,10 @@ impl ReqwestTransport {
             .https_or_http()
             .enable_http1()
             .wrap_connector(connector);
-        let raw_path_client = HyperClient::builder(TokioExecutor::new())
-            .pool_timer(TokioTimer::new())
-            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-            .build(ConnectTimeout(
-                raw_connector.clone(),
-                options.connect_timeout,
-            ));
+        let raw_path_client = PooledClient::new(ConnectTimeout(
+            raw_connector.clone(),
+            options.connect_timeout,
+        ));
         Ok(Self {
             client,
             upload_client,
@@ -424,16 +648,14 @@ impl ReqwestTransport {
                                     .https_or_http()
                                     .enable_http1()
                                     .wrap_connector(tunnel);
-                                HyperClient::builder(TokioExecutor::new())
-                                    .pool_timer(TokioTimer::new())
-                                    .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-                                    .build(ConnectTimeout(connector, self.connect_timeout))
+                                PooledClient::new(ConnectTimeout(connector, self.connect_timeout))
                             })
                             .clone()
                     };
-                    tokio::time::timeout(self.timeout_transfer, client.request(request))
+                    let key = origin_uri(request.uri())?;
+                    client
+                        .request(request, key, false, self.timeout_transfer)
                         .await
-                        .map_err(|_| TransportError::outcome_unknown("transfer idle timeout"))?
                 } else {
                     if let Some(auth) = proxy.basic_auth() {
                         request
@@ -451,36 +673,24 @@ impl ReqwestTransport {
                                     connector: self.raw_connector.clone(),
                                     destination: proxy.uri().clone(),
                                 };
-                                HyperClient::builder(TokioExecutor::new())
-                                    .pool_timer(TokioTimer::new())
-                                    .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-                                    .build(ConnectTimeout(connector, self.connect_timeout))
+                                PooledClient::new(ConnectTimeout(connector, self.connect_timeout))
                             })
                             .clone()
                     };
-                    tokio::time::timeout(self.timeout_transfer, client.request(request))
+                    client
+                        .request(request, proxy.uri().clone(), true, self.timeout_transfer)
                         .await
-                        .map_err(|_| TransportError::outcome_unknown("transfer idle timeout"))?
                 }
             } else {
-                tokio::time::timeout(self.timeout_transfer, self.raw_path_client.request(request))
+                let key = origin_uri(request.uri())?;
+                self.raw_path_client
+                    .request(request, key, false, self.timeout_transfer)
                     .await
-                    .map_err(|_| TransportError::outcome_unknown("transfer idle timeout"))?
-            }
-            .map_err(|error| {
-                if error.is_connect() {
-                    TransportError::new("connecting request failed")
-                } else {
-                    TransportError::outcome_unknown("sending request failed")
-                }
-            })?;
+            }?;
         let (parts, body) = response.into_parts();
-        let stream: ResponseBody = Box::pin(body.into_data_stream().map(|chunk| {
-            chunk.map_err(|_| TransportError::new("reading streaming response failed"))
-        }));
         Ok(Response::from_parts(
             parts,
-            timed_response_body(stream, self.timeout_transfer),
+            timed_response_body(body, self.timeout_transfer),
         ))
     }
 
