@@ -26,13 +26,21 @@ fn configurable_timeouts_reject_zero_and_custom_transport_conflicts() {
         );
     }
     let transport = Arc::new(Canned::new((200, MASTER), (200, "{}")));
-    let error = ClientOptions::new()
-        .with_transport(transport)
-        .timeout_transfer(Duration::from_secs(1))
-        .build()
-        .unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::InvalidConfig);
-    assert!(error.to_string().contains("custom transport"));
+    for options in [
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .connect_timeout(Duration::from_secs(1)),
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .timeout_api(Duration::from_secs(1)),
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .timeout_transfer(Duration::from_secs(1)),
+    ] {
+        let error = options.build().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+        assert!(error.to_string().contains("custom transport"));
+    }
 }
 
 #[cfg(all(feature = "reqwest-backend", feature = "unstable-data-plane"))]
@@ -1669,6 +1677,99 @@ async fn late_authorize_cannot_replace_a_newer_session() {
             .iter()
             .any(|warning| warning.operation == PersistenceOperation::Clear)
     );
+}
+
+async fn newer_generation_survives_old_refresh(late_failure: bool) {
+    #[derive(Debug)]
+    struct DeferredAuthorize {
+        calls: AtomicUsize,
+        started: tokio::sync::Notify,
+        release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+        late_failure: bool,
+    }
+    impl HttpTransport for DeferredAuthorize {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async move {
+                if request.uri().path().ends_with("b2_authorize_account") {
+                    if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Ok(reply(200, Bytes::from_static(MASTER.as_bytes())));
+                    }
+                    self.started.notify_one();
+                    if self.late_failure {
+                        let release = self.release.lock().unwrap().take().unwrap();
+                        release.await.unwrap();
+                        return Ok(reply(
+                            503,
+                            Bytes::from_static(
+                                br#"{"status":503,"code":"service_unavailable","message":"busy"}"#,
+                            ),
+                        ));
+                    }
+                    std::future::pending::<Result<Response<Bytes>, TransportError>>().await
+                } else {
+                    Ok(reply(200, empty_body()))
+                }
+            })
+        }
+    }
+    let (release, waiting) = tokio::sync::oneshot::channel();
+    let transport = Arc::new(DeferredAuthorize {
+        calls: AtomicUsize::new(0),
+        started: tokio::sync::Notify::new(),
+        release: std::sync::Mutex::new(Some(waiting)),
+        late_failure,
+    });
+    let mut client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .retry_policy(RetryPolicy {
+                api_tries: 1,
+                ..Default::default()
+            })
+            .with_danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    Arc::get_mut(&mut client.inner).unwrap().timeout_api = Duration::from_millis(50);
+    let (session, old_attempt) = client.inner.current();
+    let old_client = client.clone();
+    let old = tokio::spawn(async move {
+        old_client
+            .inner
+            .refresh(&session, old_attempt, &AtomicBool::new(false))
+            .await
+    });
+    transport.started.notified().await;
+    let next_attempt = {
+        let mut state = client.inner.session.write().unwrap();
+        state.generation = Arc::default();
+        state.generation.clone()
+    };
+    if late_failure {
+        release.send(()).unwrap();
+    } else {
+        tokio::time::advance(Duration::from_millis(60)).await;
+    }
+    assert!(old.await.unwrap().is_err());
+    assert!(
+        Arc::ptr_eq(&client.inner.current().1, &next_attempt),
+        "old refresh cleared the newer generation"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_old_refresh_keeps_newer_generation() {
+    newer_generation_survives_old_refresh(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_out_old_refresh_keeps_newer_generation() {
+    newer_generation_survives_old_refresh(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
