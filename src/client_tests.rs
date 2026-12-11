@@ -1569,6 +1569,134 @@ async fn stalled_refresh_bounds_sixteen_waiters_and_allows_new_generation() {
     assert_eq!(transport.authorizes.load(Ordering::SeqCst), 3);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timed_out_store_clear_cannot_erase_newer_refresh_save() {
+    #[derive(Debug)]
+    struct BlockingStore {
+        saved: std::sync::Mutex<Option<StoredSession>>,
+        saves: AtomicUsize,
+        clears: AtomicUsize,
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        finished: std::sync::mpsc::Sender<()>,
+    }
+    impl SessionStore for BlockingStore {
+        fn load(&self, _: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+            Ok(self.saved.lock().unwrap().clone())
+        }
+        fn save(&self, snapshot: &StoredSession) -> Result<(), SessionStoreError> {
+            *self.saved.lock().unwrap() = Some(snapshot.clone());
+            self.saves.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn clear(&self, _: &str) -> Result<(), SessionStoreError> {
+            if self.clears.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.entered.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+                *self.saved.lock().unwrap() = None;
+                self.finished.send(()).unwrap();
+                return Err(SessionStoreError::Io(std::io::Error::other(
+                    "late clear failed",
+                )));
+            }
+            *self.saved.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+    #[derive(Debug, Default)]
+    struct TwoRefreshes(AtomicUsize);
+    impl HttpTransport for TwoRefreshes {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let response = if request.uri().path().ends_with("b2_authorize_account") {
+                reply(200, Bytes::from_static(MASTER.as_bytes()))
+            } else if self.0.fetch_add(1, Ordering::SeqCst) < 2 {
+                reply(401, expired_401_body())
+            } else {
+                reply(200, empty_body())
+            };
+            Box::pin(async move { Ok(response) })
+        }
+    }
+    let (entered_send, entered_recv) = std::sync::mpsc::channel();
+    let (release_send, release_recv) = std::sync::mpsc::channel();
+    let (finished_send, finished_recv) = std::sync::mpsc::channel();
+    let store = Arc::new(BlockingStore {
+        saved: std::sync::Mutex::new(None),
+        saves: AtomicUsize::new(0),
+        clears: AtomicUsize::new(0),
+        entered: entered_send,
+        release: std::sync::Mutex::new(release_recv),
+        finished: finished_send,
+    });
+    let policy = RetryPolicy {
+        api_tries: 1,
+        ..Default::default()
+    };
+    let mut client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .with_transport(Arc::new(TwoRefreshes::default()))
+            .with_session_store(store.clone())
+            .retry_policy(policy)
+            .with_danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    Arc::get_mut(&mut client.inner).unwrap().timeout_api = Duration::from_millis(30);
+    let first_client = client.clone();
+    let first =
+        tokio::spawn(async move { first_client.send_api("b2_list_buckets", empty_body()).await });
+    tokio::task::spawn_blocking(move || entered_recv.recv_timeout(Duration::from_secs(2)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.await.unwrap().unwrap_err().kind(),
+        ErrorKind::RefreshStalled
+    );
+    let previous = client.inner.current().0;
+    let second_client = client.clone();
+    let second = tokio::spawn(async move {
+        second_client
+            .send_api("b2_list_buckets", empty_body())
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while Arc::ptr_eq(&previous, &client.inner.current().0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("newer refresh must install while the old clear is blocked");
+    let _ = tokio::time::timeout(Duration::from_millis(30), async {
+        while store.saves.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    release_send.send(()).unwrap();
+    tokio::task::spawn_blocking(move || {
+        finished_recv.recv_timeout(Duration::from_secs(2)).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(second.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert!(
+        store.saved.lock().unwrap().is_some(),
+        "late clear erased the newer save"
+    );
+    assert!(
+        client
+            .take_persistence_warnings()
+            .warnings
+            .iter()
+            .any(|w| w.operation == PersistenceOperation::Clear)
+    );
+}
+
 #[cfg(feature = "unstable-data-plane")]
 #[tokio::test]
 async fn refusal_and_empty_head_preserve_original_401() {
