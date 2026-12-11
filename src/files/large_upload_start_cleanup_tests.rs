@@ -627,3 +627,33 @@ async fn multipart_start_rejects_wrong_destination() {
         assert_eq!(error.orphaned_file_id(), None);
     }
 }
+
+#[tokio::test]
+async fn orphaned_id_can_be_cancelled_by_the_caller() {
+    use futures_util::TryStreamExt;
+    let (sim, bucket, client) = malformed_start_client(CancelReply::Rejected, None).await;
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "orphan",
+            Bytes::from(vec![1; 5_000_001]),
+            UploadOptions::default().part_size(5_000_000),
+        )
+        .await
+        .unwrap_err();
+    let id = error
+        .orphaned_file_id()
+        .expect("failed cleanup exposes the file id");
+    assert!(client.files().cancel_large_file(id).await.is_err());
+    client.files().cancel_large_file(id).await.unwrap();
+    let unfinished: Vec<_> = client
+        .files()
+        .list_unfinished_large_files(&bucket, super::ListUnfinishedOptions::default())
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(unfinished.is_empty());
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&3));
+}

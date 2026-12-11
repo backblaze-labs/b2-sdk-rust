@@ -218,7 +218,7 @@ async fn list(client: &Client, bucket: &BucketId) -> Result<(), Error> {
 | `hide`, `reveal` | Creates a hide marker or removes an appropriate current marker. |
 | `delete_version` | Permanently deletes the specified version, subject to lock rules. |
 
-An unfinished large upload is not returned by `info_by_id`: the service returns not-found. The Native API has a separate unfinished-upload listing, but this SDK does not currently expose a general high-level list/cancel unfinished-upload API. A delimiter folder is a listing prefix, not a stored file.
+An unfinished large upload is not returned by `info_by_id`: the service returns not-found. Use [`FilesClient::list_unfinished_large_files`](../src/files/large_upload.rs) to list unfinished uploads and [`FilesClient::cancel_large_file`](../src/files/large_upload.rs) to cancel them. A delimiter folder is a listing prefix, not a stored file.
 
 ## Copy files server-side
 
@@ -442,7 +442,7 @@ The crate does not provide a Blazer-style verbose logging control. Instrument ap
 
 ## Handle errors
 
-`Error::kind`, `status`, `b2_code`, `is_not_found`, `is_conflict`, `is_retryable` and `is_lock_refusal` provide structured information. A retryable classification is not permission to blindly repeat every operation: consider idempotency and unknown outcomes. Check `orphaned_file_id` when multipart cleanup reports an unfinished upload. [Error API](../src/error.rs)
+`Error::kind`, `status`, `b2_code`, `is_not_found`, `is_conflict`, `is_retryable` and `is_lock_refusal` provide structured information. A retryable classification is not permission to blindly repeat every operation: consider idempotency and unknown outcomes. Check `orphaned_file_id` when multipart cleanup reports an unfinished upload and pass the ID to [`FilesClient::cancel_large_file`](../src/files/large_upload.rs). [Error API](../src/error.rs)
 
 Use structured methods rather than matching human-readable text. `is_not_found` can support a missing-object branch; `is_lock_refusal` can distinguish a lock-related refusal. Status and B2 code may be absent for local or transport errors. Keep the error available for diagnosis while avoiding disclosure of secret-bearing application data.
 

@@ -1,0 +1,2 @@
+kind: Added
+body: Expose cancellation of unfinished large uploads through FilesClient.
