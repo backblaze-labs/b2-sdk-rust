@@ -770,8 +770,18 @@ fn options_reject_zero_and_conflicting_values() {
             .kind(),
         crate::ErrorKind::InvalidConfig
     );
-    assert!(SyncOptions::default().with_concurrency(1).validate().is_ok());
-    assert!(SyncOptions::default().with_concurrency(32).validate().is_ok());
+    assert!(
+        SyncOptions::default()
+            .with_concurrency(1)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        SyncOptions::default()
+            .with_concurrency(32)
+            .validate()
+            .is_ok()
+    );
     assert!(
         SyncOptions::default()
             .with_concurrency(2)
