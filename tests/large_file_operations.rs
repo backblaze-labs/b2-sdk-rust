@@ -35,3 +35,19 @@ async fn cancel_large_file_removes_unfinished_upload() {
     )).await.unwrap();
     assert!(!response.status().is_success());
 }
+
+#[tokio::test]
+async fn list_unfinished_large_files_follows_pages() {
+    use b2_sdk::files::ListUnfinishedOptions;
+    use futures_util::TryStreamExt;
+    let (client, sim, bucket) = setup().await;
+    let first = start(&client, &bucket).await;
+    let second = start(&client, &bucket).await;
+    let files: Vec<_> = client.files()
+        .list_unfinished_large_files(&bucket, ListUnfinishedOptions::default().page_size(1))
+        .unwrap().try_collect().await.unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].file_id, first);
+    assert_eq!(files[1].file_id, second);
+    assert_eq!(sim.calls().get("b2_list_unfinished_large_files"), Some(&2));
+}
