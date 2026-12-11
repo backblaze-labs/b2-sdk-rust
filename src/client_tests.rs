@@ -1625,58 +1625,77 @@ async fn late_authorize_cannot_replace_a_newer_session() {
             })
         }
     }
-    let (release, waiting) = tokio::sync::oneshot::channel();
-    let transport = Arc::new(LateAuthorize {
-        calls: AtomicUsize::new(0),
-        started: tokio::sync::Notify::new(),
-        release: std::sync::Mutex::new(Some(waiting)),
-    });
-    let client = Client::new(
-        "id",
-        "key",
-        ClientOptions::new()
-            .with_transport(transport.clone())
-            .with_session_store(Arc::new(WarnClear))
-            .with_danger_accept_any_host(),
-    )
-    .await
-    .unwrap();
-    let (old_session, old_attempt) = client.inner.current();
-    let old_client = client.clone();
-    let old_snapshot = old_session.clone();
-    let old_generation = old_attempt.clone();
-    let old = tokio::spawn(async move {
-        old_client
-            .inner
-            .refresh_session(&old_snapshot, &old_generation)
-            .await
-    });
-    transport.started.notified().await;
-    let next_attempt = {
-        let mut state = client.inner.session.write().unwrap();
-        state.generation = Arc::default();
-        state.generation.clone()
-    };
-    client
-        .inner
-        .refresh_session(&old_session, &next_attempt)
+    for scenario in 0..3 {
+        let (release, waiting) = tokio::sync::oneshot::channel();
+        let transport = Arc::new(LateAuthorize {
+            calls: AtomicUsize::new(0),
+            started: tokio::sync::Notify::new(),
+            release: std::sync::Mutex::new(Some(waiting)),
+        });
+        let client = Client::new(
+            "id",
+            "key",
+            ClientOptions::new()
+                .with_transport(transport.clone())
+                .with_session_store(Arc::new(WarnClear))
+                .with_danger_accept_any_host(),
+        )
         .await
         .unwrap();
-    assert_eq!(client.inner.current().0.token(), "token-3");
-    release.send(()).unwrap();
-    old.await.unwrap().unwrap();
-    assert_eq!(
-        client.inner.current().0.token(),
-        "token-3",
-        "late authorize replaced the newer session"
-    );
-    assert!(
-        client
-            .take_persistence_warnings()
-            .warnings
-            .iter()
-            .any(|warning| warning.operation == PersistenceOperation::Clear)
-    );
+        let (old_session, old_attempt) = client.inner.current();
+        let old_client = client.clone();
+        let old_snapshot = old_session.clone();
+        let old_generation = old_attempt.clone();
+        let old = tokio::spawn(async move {
+            old_client
+                .inner
+                .refresh_session(&old_snapshot, &old_generation)
+                .await
+        });
+        transport.started.notified().await;
+        match scenario {
+            0 => {
+                // Only the session identity advances.
+                client.inner.session.write().unwrap().session = Arc::new((*old_session).clone());
+            }
+            1 => {
+                // Only the generation identity advances.
+                client.inner.session.write().unwrap().generation = Arc::default();
+            }
+            _ => {
+                let next_attempt = {
+                    let mut state = client.inner.session.write().unwrap();
+                    state.generation = Arc::default();
+                    state.generation.clone()
+                };
+                client
+                    .inner
+                    .refresh_session(&old_session, &next_attempt)
+                    .await
+                    .unwrap();
+                assert_eq!(client.inner.current().0.token(), "token-3");
+            }
+        }
+        let protected = client.inner.current();
+        release.send(()).unwrap();
+        old.await.unwrap().unwrap();
+        let current = client.inner.current();
+        assert!(
+            Arc::ptr_eq(&current.0, &protected.0),
+            "late authorize replaced the current session in scenario {scenario}"
+        );
+        assert!(
+            Arc::ptr_eq(&current.1, &protected.1),
+            "late authorize replaced the current generation in scenario {scenario}"
+        );
+        assert!(
+            client
+                .take_persistence_warnings()
+                .warnings
+                .iter()
+                .any(|warning| warning.operation == PersistenceOperation::Clear)
+        );
+    }
 }
 
 async fn newer_generation_survives_old_refresh(late_failure: bool) {
