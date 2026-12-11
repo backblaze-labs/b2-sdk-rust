@@ -1,0 +1,2 @@
+kind: Fixed
+body: Apply the configured retry policy to authorization requests.

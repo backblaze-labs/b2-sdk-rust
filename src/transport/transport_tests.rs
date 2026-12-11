@@ -533,6 +533,66 @@ mod migrated_stream_tests {
     }
 
     #[tokio::test]
+    async fn raw_name_download_proxy_header_stall_uses_transfer_timeout() {
+        if std::env::var_os("B2_TEST_PROXY_STALL_CHILD").is_some() {
+            let transport = ReqwestTransport::builder()
+                .host_policy(HostPolicy::Danger)
+                .timeout_transfer(Duration::from_millis(50))
+                .build()
+                .unwrap();
+            let request = Request::get("http://127.0.0.1:1/file/bucket/name")
+                .body(Bytes::new())
+                .unwrap();
+            let result = tokio::time::timeout(
+                Duration::from_millis(150),
+                transport.execute_stream(request),
+            )
+            .await
+            .expect("the transport must time out before the outer test deadline");
+            let error = match result {
+                Ok(_) => panic!("a stalled proxy response must fail"),
+                Err(error) => error,
+            };
+            assert_eq!(
+                b2_sdk::Error::from(error).kind(),
+                b2_sdk::ErrorKind::Timeout
+            );
+            return;
+        }
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = proxy.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = proxy.accept().unwrap();
+            let mut input = [0; 4096];
+            let _ = socket.read(&mut input).unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+        });
+        let output = run_proxy_child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "transport::tests::migrated_stream_tests::raw_name_download_proxy_header_stall_uses_transfer_timeout",
+                    "--nocapture",
+                ])
+                .env("B2_TEST_PROXY_STALL_CHILD", "1")
+                .env("HTTP_PROXY", format!("http://{address}"))
+                .env("http_proxy", format!("http://{address}"))
+                .env("NO_PROXY", "")
+                .env("no_proxy", "")
+                .env_remove("ALL_PROXY")
+                .env_remove("all_proxy"),
+            address,
+        );
+        server.join().unwrap();
+        assert!(
+            output.status.success(),
+            "proxy child failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
     async fn raw_name_download_uses_https_proxy_tunnel_without_sending_token_in_connect() {
         if std::env::var_os("B2_TEST_HTTPS_PROXY_CHILD").is_some() {
             let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
@@ -743,6 +803,62 @@ mod migrated_stream_tests {
             std::io::ErrorKind::WouldBlock
         );
     }
+
+    #[test]
+    fn raw_transport_debug_identifies_its_pool() {
+        let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+        assert!(format!("{transport:?}").contains("PooledClient"));
+    }
+
+    #[tokio::test]
+    async fn raw_name_download_sets_host_and_reconnects_after_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut data = Vec::new();
+                let mut byte = [0; 1];
+                while !data.ends_with(b"\r\n\r\n") {
+                    socket.read_exact(&mut byte).unwrap();
+                    data.push(byte[0]);
+                }
+                requests.push(String::from_utf8_lossy(&data).to_ascii_lowercase());
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            }
+            requests
+        });
+        let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+        for path in ["/file/bucket/first", "/file/bucket/second"] {
+            let request = Request::get(format!("http://{address}{path}"))
+                .body(Bytes::new())
+                .unwrap();
+            let response =
+                tokio::time::timeout(Duration::from_secs(3), transport.execute_stream(request))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(response.status(), 200);
+            let mut body = response.into_body();
+            while let Some(chunk) = body.next().await {
+                chunk.unwrap();
+            }
+            tokio::task::yield_now().await;
+        }
+        for request in server.join().unwrap() {
+            assert!(
+                request.contains(&format!("host: {address}\r\n")),
+                "{request}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn raw_name_download_preserves_compressed_response_bytes() {
         let expected: &[u8] = &[
@@ -814,7 +930,13 @@ mod migrated_stream_tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .unwrap();
         });
-        let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+        // Keep the transfer watchdog beyond the API ceiling so this checks the response-side
+        // deadline separately. At 31 seconds the silent server must still be allowed to reply.
+        let transport = ReqwestTransport::builder()
+            .host_policy(HostPolicy::Danger)
+            .timeout_transfer(Duration::from_secs(1202))
+            .build()
+            .unwrap();
         let body = Box::pin(futures_util::stream::empty()) as RequestBody;
         let request = Request::post(format!("http://{address}/upload"))
             .header("content-length", "0")
@@ -832,6 +954,44 @@ mod migrated_stream_tests {
         finish_send.send(()).unwrap();
         tokio::time::resume();
         assert_eq!(task.await.unwrap().unwrap().status(), 200);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn streaming_upload_silent_response_hits_api_ceiling() {
+        use b2_sdk::transport::RequestBody;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (ready_send, ready_receive) = tokio::sync::oneshot::channel();
+        let (finish_send, finish_receive) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0; 4096];
+            let _ = socket.read(&mut buffer).unwrap();
+            ready_send.send(()).unwrap();
+            finish_receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let transport = ReqwestTransport::builder()
+            .host_policy(HostPolicy::Danger)
+            .timeout_transfer(Duration::from_secs(1202))
+            .build()
+            .unwrap();
+        let body = Box::pin(futures_util::stream::empty()) as RequestBody;
+        let request = Request::post(format!("http://{address}/upload"))
+            .header("content-length", "0")
+            .body(body)
+            .unwrap();
+        let task = tokio::spawn(async move { transport.execute_upload(request).await });
+        ready_receive.await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1201)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            b2_sdk::Error::from(task.await.unwrap().unwrap_err()).kind(),
+            b2_sdk::ErrorKind::Timeout
+        );
+        finish_send.send(()).unwrap();
+        tokio::time::resume();
         server.join().unwrap();
     }
 

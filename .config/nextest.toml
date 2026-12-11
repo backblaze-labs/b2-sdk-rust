@@ -4,6 +4,6 @@ fail-fast = { max-fail = 1, terminate = "immediate" }
 
 # These three inputs each decode one byte. A mutated cursor can stop advancing.
 [[profile.mutations.overrides]]
-filter = 'binary(codec) & test(=decoder_finishes_each_kind_of_input_byte)'
+filter = 'binary_id(b2-sdk) & test(=codec::tests::decoder_finishes_each_kind_of_input_byte)'
 priority = 100
 slow-timeout = { period = "5s", terminate-after = 1, grace-period = "0s" }

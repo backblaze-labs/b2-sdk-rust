@@ -39,6 +39,8 @@ pub enum ErrorKind {
     /// A request may have reached the service but its outcome is unknown. A non-idempotent call
     /// is not retried after this (R8).
     Timeout,
+    /// Waiting for a shared authorization refresh exceeded its configured bound.
+    RefreshStalled,
     /// A downloaded or uploaded body failed its SHA-1 check. Never retried (R3).
     ChecksumMismatch,
     /// A URL adopted from configuration or an authorize response failed host validation (R3).
@@ -706,7 +708,8 @@ impl Error {
             | ErrorKind::StreamIo
             | ErrorKind::Unsupported
             | ErrorKind::Cancelled
-            | ErrorKind::PartialFailure => false,
+            | ErrorKind::PartialFailure
+            | ErrorKind::RefreshStalled => false,
         }
     }
 
@@ -1073,6 +1076,9 @@ impl fmt::Display for Error {
             }
             ErrorKind::Transport => write!(f, "transport error: {}", self.0.message),
             ErrorKind::Timeout => write!(f, "request timed out: {}", self.0.message),
+            ErrorKind::RefreshStalled => {
+                write!(f, "authorization refresh stalled: {}", self.0.message)
+            }
             ErrorKind::ChecksumMismatch => write!(f, "checksum mismatch: {}", self.0.message),
             ErrorKind::InvalidUrlHost => write!(f, "invalid URL host: {}", self.0.message),
             ErrorKind::InvalidConfig => write!(f, "invalid configuration: {}", self.0.message),

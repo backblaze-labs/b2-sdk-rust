@@ -483,7 +483,8 @@ fn r4_secret_canary_over_every_error_kind() {
         match kind {
             ErrorKind::Api => Some(ErrorKind::Transport),
             ErrorKind::Transport => Some(ErrorKind::Timeout),
-            ErrorKind::Timeout => Some(ErrorKind::ChecksumMismatch),
+            ErrorKind::Timeout => Some(ErrorKind::RefreshStalled),
+            ErrorKind::RefreshStalled => Some(ErrorKind::ChecksumMismatch),
             ErrorKind::ChecksumMismatch => Some(ErrorKind::InvalidUrlHost),
             ErrorKind::InvalidUrlHost => Some(ErrorKind::InvalidConfig),
             ErrorKind::InvalidConfig => Some(ErrorKind::SessionStore),
@@ -506,6 +507,7 @@ fn r4_secret_canary_over_every_error_kind() {
         ErrorKind::Api => Some(upstream()),
         ErrorKind::Transport => Some(TransportError::new(CANARY).into()),
         ErrorKind::Timeout => Some(TransportError::outcome_unknown(CANARY).into()),
+        ErrorKind::RefreshStalled => Some(Error::new(ErrorKind::RefreshStalled, diagnostic())),
         #[cfg(feature = "unstable-data-plane")]
         ErrorKind::ChecksumMismatch => Some(Error::from_upload_response(
             &resp(

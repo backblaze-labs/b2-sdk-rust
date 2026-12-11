@@ -1,0 +1,2 @@
+kind: Added
+body: Allow configuring the client retry policy.

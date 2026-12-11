@@ -1,0 +1,2 @@
+kind: Changed
+body: Set the default connect timeout to 46 seconds, API response idle timeout to 1200 seconds for long copy calls, and transfer idle timeout to 128 seconds for stalled streams.
