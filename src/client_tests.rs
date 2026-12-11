@@ -1569,6 +1569,87 @@ async fn stalled_refresh_bounds_sixteen_waiters_and_allows_new_generation() {
     assert_eq!(transport.authorizes.load(Ordering::SeqCst), 3);
 }
 
+#[tokio::test]
+async fn late_authorize_cannot_replace_a_newer_session() {
+    #[derive(Debug)]
+    struct LateAuthorize {
+        calls: AtomicUsize,
+        started: tokio::sync::Notify,
+        release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+    impl HttpTransport for LateAuthorize {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async move {
+                if request.uri().path().ends_with("b2_authorize_account") {
+                    let nth = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if nth == 2 {
+                        let release = self.release.lock().unwrap().take().unwrap();
+                        self.started.notify_one();
+                        release.await.unwrap();
+                    }
+                    let token = format!("token-{nth}");
+                    return Ok(reply(
+                        200,
+                        Bytes::from(auth_json(
+                            "https://api000.backblazeb2.com",
+                            "https://f000.backblazeb2.com",
+                            &token,
+                        )),
+                    ));
+                }
+                Ok(reply(200, Bytes::from_static(b"{}")))
+            })
+        }
+    }
+    let (release, waiting) = tokio::sync::oneshot::channel();
+    let transport = Arc::new(LateAuthorize {
+        calls: AtomicUsize::new(0),
+        started: tokio::sync::Notify::new(),
+        release: std::sync::Mutex::new(Some(waiting)),
+    });
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .with_danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let (old_session, old_attempt) = client.inner.current();
+    let old_client = client.clone();
+    let old_snapshot = old_session.clone();
+    let old_generation = old_attempt.clone();
+    let old = tokio::spawn(async move {
+        old_client
+            .inner
+            .refresh_session(&old_snapshot, &old_generation)
+            .await
+    });
+    transport.started.notified().await;
+    let next_attempt = {
+        let mut state = client.inner.session.write().unwrap();
+        state.generation = Arc::default();
+        state.generation.clone()
+    };
+    client
+        .inner
+        .refresh_session(&old_session, &next_attempt)
+        .await
+        .unwrap();
+    assert_eq!(client.inner.current().0.token(), "token-3");
+    release.send(()).unwrap();
+    old.await.unwrap().unwrap();
+    assert_eq!(
+        client.inner.current().0.token(),
+        "token-3",
+        "late authorize replaced the newer session"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn timed_out_store_clear_cannot_erase_newer_refresh_save() {
     #[derive(Debug)]
@@ -1657,6 +1738,7 @@ async fn timed_out_store_clear_cannot_erase_newer_refresh_save() {
         first.await.unwrap().unwrap_err().kind(),
         ErrorKind::RefreshStalled
     );
+    Arc::get_mut(&mut client.inner).unwrap().timeout_api = Duration::from_secs(2);
     let previous = client.inner.current().0;
     let second_client = client.clone();
     let second = tokio::spawn(async move {
