@@ -762,7 +762,16 @@ fn options_reject_zero_and_conflicting_values() {
         SyncOptions::default().validate().unwrap(),
         (Comparator::ModTime, 4)
     );
-    assert!(SyncOptions::default().concurrency(0).validate().is_err());
+    assert_eq!(
+        SyncOptions::default()
+            .concurrency(0)
+            .validate()
+            .unwrap_err()
+            .kind(),
+        crate::ErrorKind::InvalidConfig
+    );
+    assert!(SyncOptions::default().concurrency(1).validate().is_ok());
+    assert!(SyncOptions::default().concurrency(32).validate().is_ok());
     assert!(
         SyncOptions::default()
             .concurrency(2)
@@ -785,5 +794,17 @@ fn options_reject_zero_and_conflicting_values() {
             .compare(Comparator::Size)
             .validate()
             .is_ok()
+    );
+}
+
+#[test]
+fn options_reject_concurrency_above_32() {
+    assert_eq!(
+        SyncOptions::default()
+            .concurrency(33)
+            .validate()
+            .unwrap_err()
+            .kind(),
+        crate::ErrorKind::InvalidConfig
     );
 }

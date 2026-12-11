@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** SyncOptions::concurrency now rejects values outside 1..=32 with InvalidConfig; the default remains 4. Target release: 0.2.0."
