@@ -41,7 +41,7 @@ research and the Core SDKs page disagree, the Core SDKs page wins.
   with HTTP Basic auth (`key_id:key`). Wire shape (verified against blazer `internal/b2types/b2types.go`
   `AuthorizeAccountResponse`, `APIInfo`, `StorageAPIInfo`, `Allowed`): top-level `accountId`,
   `authorizationToken`, `applicationKeyExpirationTimestamp`, and `apiInfo.storageApi` with `apiUrl`,
-  `downloadUrl`, `s3ApiUrl`, `recommendedPartSize`, `absoluteMinimumPartSize`, `capabilities`, and
+  `downloadUrl`, `s3ApiUrl`, `recommendedPartSize`, `absoluteMinimumPartSize`, and
   `allowed` (`buckets[]` of `{id, name}`, `capabilities`, `namePrefix`). For a master key `allowed.buckets`
   and `allowed.namePrefix` are JSON `null`, not absent; a deleted bucket has `name: null`. Unknown blocks
   (for example `apiInfo.groupsApi`) are ignored. — Verify: unit test against a verbatim
