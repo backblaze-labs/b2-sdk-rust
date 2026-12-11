@@ -39,6 +39,32 @@ class LiveFailureIssueTest(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
                 self.assertTrue(calls[0].startswith(action), calls)
 
+class LiveCoverageContractTest(unittest.TestCase):
+    def test_capability_dependent_groups_are_explicitly_deferred(self):
+        source = (ROOT / "tests/live_b2.rs").read_text()
+        self.assertTrue("#235 Round B" in source, "live test tracking note is missing")
+        for group in ("application-key", "object-lock/retention", "notification-rule"):
+            with self.subTest(group=group):
+                self.assertIn(group, source)
+        self.assertIn("live-tests key", source)
+
+    def test_live_workflow_reports_multipart_coverage(self):
+        workflow = (ROOT / ".github/workflows/live.yml").read_text()
+        live_step = workflow.split("id: live", 1)[1].split("- name:", 1)[0]
+        report_step = workflow.split("- name: Report live test results", 1)[1]
+        self.assertIn("The required live B2 integration tests did not pass.", live_step)
+        self.assertIn("SSE-C re-key and large-file upload/copy/finish", report_step)
+
+    def test_testing_guide_names_covered_and_deferred_groups(self):
+        guide = (ROOT / "docs/testing.md").read_text().split("## Live B2 tests", 1)[1]
+        self.assertIn("SSE-C re-key", guide)
+        self.assertIn("large-file upload and copy/finish", guide)
+        self.assertTrue("#235 Round B" in guide, "testing guide tracking note is missing")
+        for group in ("application-key", "object-lock/retention", "notification-rule"):
+            with self.subTest(group=group):
+                self.assertIn(group, guide)
+        self.assertIn("live-tests key", guide)
+
 class LiveSweepTest(unittest.TestCase):
     def setUp(self):
         self.workflow = (ROOT / ".github/workflows/live.yml").read_text()
