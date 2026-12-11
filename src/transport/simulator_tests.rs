@@ -298,6 +298,129 @@ async fn configured_simulator_rejects_account_token_for_file_upload() {
 }
 
 #[tokio::test]
+async fn configured_simulator_rejects_upload_without_content_type() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let bucket = sim.seed("missing-content-type");
+    let sha = hex_sha1(b"abc");
+    let response = raw(
+        &sim,
+        "POST",
+        &format!("/upload/file/{bucket}"),
+        &[
+            ("authorization", UPLOAD_TOKEN),
+            ("x-bz-file-name", "f"),
+            ("x-bz-content-sha1", &sha),
+            ("content-length", "3"),
+        ],
+        b"abc".to_vec(),
+    )
+    .await;
+    assert_eq!(
+        (response.status().as_u16(), code(&response)),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        download(&sim, "missing-content-type", "f", "GET", None)
+            .await
+            .status(),
+        404
+    );
+}
+
+#[tokio::test]
+async fn configured_simulator_rejects_missing_and_wrong_upload_lengths() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let bucket = sim.seed("wrong-length");
+    let sha = hex_sha1(b"abc");
+    for length in [None, Some("2"), Some("invalid")] {
+        let mut headers = vec![
+            ("authorization", UPLOAD_TOKEN),
+            ("x-bz-file-name", "f"),
+            ("x-bz-content-sha1", sha.as_str()),
+            ("content-type", "text/plain"),
+        ];
+        if let Some(length) = length {
+            headers.push(("content-length", length));
+        }
+        let response = raw(
+            &sim,
+            "POST",
+            &format!("/upload/file/{bucket}"),
+            &headers,
+            b"abc".to_vec(),
+        )
+        .await;
+        assert_eq!(
+            (response.status().as_u16(), code(&response)),
+            (400, "bad_request".into())
+        );
+        assert_eq!(
+            download(&sim, "wrong-length", "f", "GET", None)
+                .await
+                .status(),
+            404
+        );
+    }
+}
+
+#[tokio::test]
+async fn configured_simulator_rejects_wrong_part_length() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let bucket = sim.seed("wrong-part-length");
+    let file_id = start_large(&sim, &bucket, "f").await;
+    let sha = hex_sha1(b"abc");
+    let response = raw(
+        &sim,
+        "POST",
+        &format!("/upload/part/{file_id}"),
+        &[
+            ("authorization", PART_TOKEN),
+            ("x-bz-part-number", "1"),
+            ("x-bz-content-sha1", &sha),
+            ("content-length", "2"),
+        ],
+        b"abc".to_vec(),
+    )
+    .await;
+    assert_eq!(
+        (response.status().as_u16(), code(&response)),
+        (400, "bad_request".into())
+    );
+    let parts = api(&sim, "b2_list_parts", json!({"fileId":file_id})).await;
+    assert!(json_of(&parts)["parts"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn configured_simulator_rejects_wrong_methods() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let bucket = sim.seed("wrong-method");
+    let response = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_get_upload_url",
+        &[("authorization", TOKEN)],
+        json!({"bucketId":bucket}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (response.status().as_u16(), code(&response)),
+        (400, "bad_request".into())
+    );
+    let response = raw(
+        &sim,
+        "POST",
+        "/b2api/v4/b2_authorize_account",
+        &[("authorization", "Basic a2V5LWlkOnNlY3JldA==")],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(
+        (response.status().as_u16(), code(&response)),
+        (400, "bad_request".into())
+    );
+}
+
+#[tokio::test]
 async fn wrong_key_still_authorizes_documented_non_enforcement() {
     let sim = Simulator::new();
     let r = raw(
