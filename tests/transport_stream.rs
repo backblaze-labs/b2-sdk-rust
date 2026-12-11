@@ -598,6 +598,58 @@ async fn raw_name_download_reuses_proxy_connections() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn raw_transport_debug_identifies_its_pool() {
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    assert!(format!("{transport:?}").contains("PooledClient"));
+}
+
+#[tokio::test]
+async fn raw_name_download_sets_host_and_reconnects_after_close() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut data = Vec::new();
+            let mut byte = [0; 1];
+            while !data.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).unwrap();
+                data.push(byte[0]);
+            }
+            requests.push(String::from_utf8_lossy(&data).to_ascii_lowercase());
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        }
+        requests
+    });
+    let transport = ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    for path in ["/file/bucket/first", "/file/bucket/second"] {
+        let request = Request::get(format!("http://{address}{path}"))
+            .body(Bytes::new())
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(3), transport.execute_stream(request))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let mut body = response.into_body();
+        while let Some(chunk) = body.next().await {
+            chunk.unwrap();
+        }
+        tokio::task::yield_now().await;
+    }
+    for request in server.join().unwrap() {
+        assert!(request.contains(&format!("host: {address}\r\n")), "{request}");
+    }
+}
+
 #[tokio::test]
 async fn raw_name_download_preserves_compressed_response_bytes() {
     let expected: &[u8] = &[
