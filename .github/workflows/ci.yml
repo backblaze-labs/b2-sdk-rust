@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - run: rustup show
       - name: Focused FileStore concurrency regression
         run: cargo test --locked --all-features --test client_auth_persistence separate_store_instances_never_write_torn_documents -- --exact
       - if: ${{ runner.os != 'Windows' }}
@@ -46,12 +46,24 @@ jobs:
   verify:
     name: verify
     if: ${{ always() && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}
-    needs: verify-platforms
+    needs: [verify-platforms, feature-clippy]
     runs-on: ubuntu-latest
     steps:
-      - run: test "$VERIFY_RESULT" = success
+      - run: test "$VERIFY_RESULT" = success && test "$FEATURE_RESULT" = success
         env:
           VERIFY_RESULT: ${{ needs.verify-platforms.result }}
+          FEATURE_RESULT: ${{ needs.feature-clippy.result }}
+
+  feature-clippy:
+    name: feature clippy
+    if: ${{ github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo clippy --locked --no-default-features --features unstable-data-plane --all-targets -- -D warnings
 
   msrv:
     name: msrv
@@ -65,7 +77,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.88.0
-      - run: cargo check --locked --all-features --all-targets
+      - run: cargo +1.88.0 check --locked --all-features --all-targets
 
   coverage:
     name: coverage
@@ -78,8 +90,7 @@ jobs:
           persist-credentials: false
       - name: Install coverage tools
         run: |
-          rustup toolchain install stable --profile minimal -c llvm-tools-preview
-          rustup default stable
+          rustup component add llvm-tools-preview
           cargo install cargo-llvm-cov --version 0.9.4 --locked
       - name: Run instrumented tests
         run: |
