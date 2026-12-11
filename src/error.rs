@@ -58,6 +58,7 @@ pub enum ErrorKind {
     /// A caller-supplied stream could not be read. Never retried (R8).
     StreamIo,
     /// A non-replayable upload failed and its source cannot be retried.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(any(test, feature = "unstable-data-plane"))]
     NonReplayableUpload,
     /// The requested operation is unsupported on this platform.
@@ -672,6 +673,7 @@ impl Error {
     /// Check the file's status, then cancel an unfinished upload or delete a committed
     /// file version as needed. Do not cancel a committed file after a compose finish
     /// checksum mismatch.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     pub fn orphaned_file_id(&self) -> Option<&crate::types::FileId> {
         self.0.orphaned_file_id.as_ref()
@@ -733,6 +735,7 @@ impl Error {
 
     /// Whether deletion returned HTTP 401 `access_denied`. This can mean retention or a missing
     /// capability; the service's status, code, and message remain available for diagnosis.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     pub fn is_lock_refusal(&self) -> bool {
         self.0.delete_lock_refusal

@@ -7,6 +7,7 @@ description = "Backblaze B2 Cloud Storage SDK for Rust"
 repository = "https://github.com/backblaze-labs/b2-sdk-rust"
 license = "MIT"
 publish = true
+include = ["/src/**", "/build.rs", "/Cargo.toml", "/README.md", "/LICENSE*", "/CHANGELOG.md"]
 
 [dependencies]
 bytes = "1.12.2"
@@ -55,6 +56,10 @@ unstable-data-plane = ["dep:hmac", "dep:cap-std", "dep:cap-fs-ext"]
 simulator = []
 # The default `reqwest` + `rustls` HTTP backend. Drop it to supply a custom `HttpTransport`.
 reqwest-backend = ["dep:reqwest", "dep:hyper-util", "dep:hyper-rustls", "dep:http-body-util", "dep:rustls", "dep:hyper", "dep:tower"]
+
+[package.metadata.docs.rs]
+features = ["unstable-data-plane", "simulator", "reqwest-backend"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["gzip", "brotli", "deflate", "zstd"] }

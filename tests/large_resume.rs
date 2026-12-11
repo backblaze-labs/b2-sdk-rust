@@ -1621,7 +1621,7 @@ async fn assert_cancel_timeout_reports_orphan(unknown: bool) {
         1
     );
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_unfinished_large_files",
             Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
         )
@@ -1697,7 +1697,7 @@ async fn assert_resume_disabled_cleanup_failure_reports_id(unknown: bool) {
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_finish_large_file"), None);
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_unfinished_large_files",
             Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
         )
@@ -1771,7 +1771,7 @@ async fn assert_resume_disabled_cleanup_timeout_reports_id(unknown: bool) {
         1
     );
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_unfinished_large_files",
             Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
         )
@@ -1845,7 +1845,7 @@ async fn fresh_single_pass_resume_cancel_failure_reports_orphan_id() {
     assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_unfinished_large_files",
             Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
         )
@@ -1915,7 +1915,7 @@ async fn fresh_single_pass_retry_and_cancel_failure_keeps_orphan_id_on_outer_err
     assert_eq!(error.kind(), b2_sdk::ErrorKind::NonReplayableUpload);
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_unfinished_large_files",
             Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
         )
@@ -2147,7 +2147,7 @@ async fn fresh_unknown_single_pass_resume_cancel_failure_reports_orphan_id() {
     assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_unfinished_large_files",
             Bytes::from(serde_json::json!({"bucketId":bucket}).to_string()),
         )

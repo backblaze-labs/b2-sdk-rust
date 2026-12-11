@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** Use Client::post_json or a typed client operation; Client::send_api is now internal. Target release: 0.1.0."

@@ -10,7 +10,7 @@ use crate::transport::{BoxFuture, ScriptedFailure, Simulator, TransportError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-const MASTER: &str = include_str!("../tests/fixtures/v4/authorize_account_master.json");
+const MASTER: &str = include_str!("transport/fixtures/authorize_account_master.json");
 const SINGLE: &str = include_str!("../tests/fixtures/v4/authorize_account_single_bucket.json");
 const MULTI: &str = include_str!("../tests/fixtures/v4/authorize_account_multi_bucket.json");
 const DELETED: &str = include_str!("../tests/fixtures/v4/authorize_account_deleted_bucket.json");

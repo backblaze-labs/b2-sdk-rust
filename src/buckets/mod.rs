@@ -1,31 +1,37 @@
 //! Bucket create, list, get, update and delete (`bucket-crud` R1–R10).
 //!
 //! [`BucketsClient`] is a view over a [`Client`]; every call goes through the shared executor
-//! ([`Client::send_api`]) so auth refresh and transient retries apply uniformly (R9) and the
+//! (`Client::send_api`) so auth refresh and transient retries apply uniformly (R9) and the
 //! `accountId` comes from the session. Update serialization is the data-loss hot spot: `None`
 //! omits a key (keep), `Some(empty)` sends `{}` / `[]` (clear) (R5, R6).
 
 /// Default Object Lock retention settings (preview).
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
 #[cfg(feature = "unstable-data-plane")]
 pub mod default_lock;
 
 /// Typed CORS rules (preview).
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
 #[cfg(feature = "unstable-data-plane")]
 pub mod cors;
 
 /// Bucket notification rules (preview).
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
 #[cfg(feature = "unstable-data-plane")]
 pub mod notifications;
 
 /// Typed replication configuration (preview).
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
 #[cfg(feature = "unstable-data-plane")]
 pub mod replication;
 
 /// Merge-safe replication setup helpers (preview).
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
 #[cfg(feature = "unstable-data-plane")]
 pub mod replication_helper;
 
 /// Typed lifecycle rules (preview).
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
 #[cfg(feature = "unstable-data-plane")]
 pub mod lifecycle;
 
@@ -103,6 +109,7 @@ pub struct BucketUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle_rules: Option<Vec<Value>>,
     /// Replication settings; omitted leaves the current configuration unchanged.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replication_configuration: Option<Value>,
@@ -110,10 +117,12 @@ pub struct BucketUpdate {
     /// Enabling reads the bucket first and requires `listBuckets` and `readBucketRetentions`.
     /// If `ifRevisionIs` was not supplied, the SDK pins the observed revision, so a concurrent
     /// update can cause a conflict instead of last-writer-wins.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     #[serde(skip_serializing_if = "file_lock_not_enabled")]
     pub file_lock_enabled: Option<bool>,
     /// Keep, set or clear the bucket's default retention.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     #[serde(skip_serializing_if = "default_lock::RetentionUpdate::is_keep")]
     pub default_retention: default_lock::RetentionUpdate,

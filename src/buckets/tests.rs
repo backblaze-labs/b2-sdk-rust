@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-const MASTER: &str = include_str!("../../tests/fixtures/v4/authorize_account_master.json");
+const MASTER: &str = include_str!("../transport/fixtures/authorize_account_master.json");
 const SINGLE: &str = include_str!("../../tests/fixtures/v4/authorize_account_single_bucket.json");
 const MULTI: &str = include_str!("../../tests/fixtures/v4/authorize_account_multi_bucket.json");
 const CREATE: &str = include_str!("../../tests/fixtures/v4/create_bucket.json");

@@ -314,7 +314,9 @@ async fn cached_tampered_api_host_is_not_used() {
                 .unwrap()
                 .push(req.uri().host().unwrap().to_owned());
             let body = if req.uri().path().ends_with("b2_authorize_account") {
-                Bytes::copy_from_slice(include_bytes!("fixtures/v4/authorize_account_master.json"))
+                Bytes::copy_from_slice(include_bytes!(
+                    "../src/transport/fixtures/authorize_account_master.json"
+                ))
             } else {
                 Bytes::from_static(b"{}")
             };
@@ -340,7 +342,7 @@ async fn cached_tampered_api_host_is_not_used() {
         .await
         .unwrap();
         client
-            .send_api("b2_list_buckets", Bytes::from_static(b"{}"))
+            .post_json("b2_list_buckets", Bytes::from_static(b"{}"))
             .await
             .unwrap();
         assert_eq!(
@@ -371,7 +373,7 @@ async fn cached_tampered_api_host_is_not_used() {
         .await
         .unwrap();
         client
-            .send_api("b2_list_buckets", Bytes::from_static(b"{}"))
+            .post_json("b2_list_buckets", Bytes::from_static(b"{}"))
             .await
             .unwrap();
         let hosts = mock.hosts.lock().unwrap();
@@ -436,7 +438,7 @@ async fn expired_token_clears_before_authorize_and_saves_after() {
     .await
     .unwrap();
     client
-        .send_api("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
+        .post_json("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
         .await
         .unwrap();
     assert_eq!(
@@ -521,7 +523,7 @@ async fn refresh_save_failure_keeps_new_in_memory_session() {
             let response = if request.uri().path().ends_with("b2_authorize_account") {
                 let number = self.authorizations.fetch_add(1, Ordering::SeqCst) + 1;
                 let mut body: serde_json::Value = serde_json::from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))
                 .unwrap();
                 body["authorizationToken"] = format!("token-{number}").into();
@@ -557,7 +559,7 @@ async fn refresh_save_failure_keeps_new_in_memory_session() {
     .await
     .unwrap();
     client
-        .send_api("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
+        .post_json("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
         .await
         .unwrap();
     let warnings = client.take_persistence_warnings();
@@ -568,7 +570,7 @@ async fn refresh_save_failure_keeps_new_in_memory_session() {
     );
     assert!(std::error::Error::source(&warnings.warnings[0].error).is_some());
     client
-        .send_api("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
+        .post_json("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
         .await
         .unwrap();
     assert_eq!(transport.authorizations.load(Ordering::SeqCst), 2);
@@ -655,7 +657,7 @@ async fn clear_failure_is_reported_but_reauthorization_succeeds() {
     .await
     .unwrap();
     client
-        .send_api("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
+        .post_json("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
         .await
         .unwrap();
     let warnings = client.take_persistence_warnings();
@@ -827,7 +829,7 @@ async fn refresh_recovers_when_real_file_store_becomes_corrupt() {
     .unwrap();
     std::fs::write(&path, b"invalid json").unwrap();
     client
-        .send_api("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
+        .post_json("b2_list_buckets", bytes::Bytes::from_static(b"{}"))
         .await
         .unwrap();
     assert_eq!(sim.calls().get("b2_authorize_account"), Some(&2));

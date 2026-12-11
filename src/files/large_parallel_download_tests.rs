@@ -31,7 +31,7 @@ impl HttpTransport for Mock {
     fn execute(&self, _: Request<Bytes>) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         Box::pin(async {
             Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                "../../tests/fixtures/v4/authorize_account_master.json"
+                "../transport/fixtures/authorize_account_master.json"
             ))))
         })
     }
@@ -302,7 +302,7 @@ async fn chunk_zero_retry_uses_pinned_id() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "../transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -577,7 +577,7 @@ impl HttpTransport for Gated {
     fn execute(&self, _: Request<Bytes>) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         Box::pin(async {
             Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                "../../tests/fixtures/v4/authorize_account_master.json"
+                "../transport/fixtures/authorize_account_master.json"
             ))))
         })
     }
@@ -1137,7 +1137,7 @@ async fn parallel_head_rejects_unusable_size_and_metadata_without_fetching_chunk
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::from_static(include_bytes!(
-                    "../../tests/fixtures/v4/authorize_account_master.json"
+                    "../transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }

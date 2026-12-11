@@ -20,7 +20,7 @@ impl HttpTransport for Mock {
     fn execute(&self, _: Request<Bytes>) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         Box::pin(async {
             Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                "fixtures/v4/authorize_account_master.json"
+                "../src/transport/fixtures/authorize_account_master.json"
             ))))
         })
     }
@@ -223,7 +223,7 @@ async fn by_id_refreshes_once_on_401() {
             *self.authorizations.lock().unwrap() += 1;
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -337,7 +337,7 @@ async fn sse_c_key_canary_not_leaked() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -442,7 +442,7 @@ async fn sse_c_required_but_missing_errors() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -495,7 +495,7 @@ async fn encoded_key_fingerprint_is_not_exposed_in_request_id() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -549,7 +549,7 @@ async fn safe_json_download_error_message_is_preserved() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -603,7 +603,7 @@ async fn by_id_shares_range_and_sha1_behavior() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -714,7 +714,7 @@ async fn by_id_error_redacts_file_id() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -801,7 +801,7 @@ async fn by_id_resume_preserves_api_code_and_redacts_echo() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -876,7 +876,7 @@ async fn by_id_404_is_not_found() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -953,7 +953,7 @@ async fn by_id_pinned_across_name_change() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1048,7 +1048,7 @@ async fn download_metadata_debug_does_not_echo_customer_key() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1102,7 +1102,7 @@ async fn retryable_download_error_remains_redacted_when_exhausted() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1181,7 +1181,7 @@ async fn sse_c_wrong_key_403_is_not_retried() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1235,7 +1235,7 @@ async fn invalid_adopted_download_url_does_not_leak_canaries() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 let mut response: serde_json::Value = serde_json::from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))
                 .unwrap();
                 response["apiInfo"]["storageApi"]["downloadUrl"] =
@@ -1271,7 +1271,7 @@ async fn missing_sse_key_400_preserves_error_and_hint() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1401,7 +1401,7 @@ async fn by_id_range_table_rejects_bad_replies() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if req.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 )))
             } else {
                 *self.calls.lock().unwrap() += 1;

@@ -31,7 +31,7 @@ impl HttpTransport for UploadMock {
         let path = request.uri().path().to_owned();
         let body = if path.ends_with("b2_authorize_account") {
             *self.authorize_count.lock().unwrap() += 1;
-            include_str!("fixtures/v4/authorize_account_master.json").to_owned()
+            include_str!("../src/transport/fixtures/authorize_account_master.json").to_owned()
         } else if path.ends_with("b2_get_upload_url") {
             self.api
                 .lock()
@@ -1296,15 +1296,6 @@ async fn unknown_length_single_upload_validates_digest_before_sending() {
         );
         assert_eq!(sim.calls().get("b2_upload_file"), Some(&1));
         assert_eq!(sim.calls().get("b2_start_large_file"), None);
-    }
-}
-
-proptest::proptest! {
-    #[test]
-    fn upload_name_codec_round_trips_utf8(name in "(?s).{1,200}") {
-        let encoded = b2_sdk::codec::encode_file_name(&name).unwrap();
-        let decoded = b2_sdk::codec::decode_file_name(&encoded).unwrap();
-        proptest::prop_assert_eq!(decoded, name);
     }
 }
 
@@ -4074,7 +4065,7 @@ async fn assert_finish_lookup_404_cleanup<B: b2_sdk::UploadBody>(body: B, resume
     assert_eq!(error.status(), None);
 
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_unfinished_large_files",
             Bytes::from(serde_json::json!({"bucketId": bucket}).to_string()),
         )
@@ -4584,7 +4575,7 @@ async fn lost_small_upload_response_can_leave_two_versions() {
     let first_id = transport.first_id.lock().unwrap().clone().unwrap();
     assert_ne!(result.file_id.as_str(), first_id);
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_file_versions",
             Bytes::from(
                 serde_json::json!({"bucketId":bucket,"startFileName":"object"}).to_string(),
@@ -4898,7 +4889,7 @@ async fn unknown_length_resume_reports_all_conflicting_unfinished_ids() {
         let payload =
             serde_json::json!({"bucketId":bucket,"fileName":"object","contentType":"b2/x-auto"});
         let reply = client
-            .send_api("b2_start_large_file", Bytes::from(payload.to_string()))
+            .post_json("b2_start_large_file", Bytes::from(payload.to_string()))
             .await
             .unwrap();
         assert_eq!(reply.status(), http::StatusCode::OK);

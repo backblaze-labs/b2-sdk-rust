@@ -42,8 +42,7 @@ const TOKEN: &str = "simulator-token";
 const ACCOUNT_ID: &str = "0123456789ab";
 const MIN_PART: usize = 5_000_000;
 const MAX_PARTS: u32 = 10_000;
-const AUTHORIZE_TEMPLATE: &str =
-    include_str!("../../tests/fixtures/v4/authorize_account_master.json");
+const AUTHORIZE_TEMPLATE: &str = include_str!("fixtures/authorize_account_master.json");
 
 type Reply = Response<Bytes>;
 type Handled = Result<Reply, Reply>;

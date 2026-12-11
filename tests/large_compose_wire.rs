@@ -23,7 +23,7 @@ impl HttpTransport for FixtureTransport {
         self.calls.lock().unwrap().push((name.clone(), body));
         let response = match name.as_str() {
             "b2_authorize_account" => {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!("../src/transport/fixtures/authorize_account_master.json")
             }
             "b2_start_large_file" => {
                 include_str!("fixtures/synthetic/compose/start.json")

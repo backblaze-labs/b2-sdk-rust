@@ -482,7 +482,7 @@ The table is a task-oriented crosswalk of the exposed surface, not a claim that 
 | Progress | upload, download and parallel-download option callbacks | Preview; progress is not a success result. | Download progress. |
 | Errors and retries | `Error`, `ErrorKind`, `retry` | Default; operation-specific semantics. | Reference only. |
 | Transport and testing | `HttpTransport`, `Simulator` | Default transport seam; simulator requires `simulator`. | Reference only. |
-| Low-level Native calls | `Client::post_json`, `Client::send_api` | Default; callers own request and response handling. | Reference only. |
+| Low-level Native calls | `Client::post_json` | Default; callers own request and response handling. | Reference only. |
 | S3, standalone CLI, verbose switch | None in this crate | Use a separate S3-compatible tool where needed. | Not supported. |
 
 ## Learn more

@@ -9,17 +9,17 @@ error[E0432]: unresolved imports `b2_sdk::retry::run_finish`, `b2_sdk::retry::ru
 note: found an item that was configured out
  --> src/retry/mod.rs
   |
-  | #[cfg(feature = "unstable-data-plane")]
-  |       ------------------------------- the item is gated behind the `unstable-data-plane` feature
-  | pub async fn run_finish<T, FF, GF, Fin, Get>(
-  |              ^^^^^^^^^^
+  | #[cfg(all(test, feature = "unstable-data-plane"))]
+  |           ---- the item is gated here
+  | pub(crate) async fn run_finish<T, FF, GF, Fin, Get>(
+  |                     ^^^^^^^^^^
 note: found an item that was configured out
  --> src/retry/mod.rs
   |
   | #[cfg(feature = "unstable-data-plane")]
   |       ------------------------------- the item is gated behind the `unstable-data-plane` feature
-  | pub async fn run_upload<U, T, GF, UF, G, Up>(
-  |              ^^^^^^^^^^
+  | pub(crate) async fn run_upload<U, T, GF, UF, G, Up>(
+  |                     ^^^^^^^^^^
 
 error[E0432]: unresolved import `b2_sdk::types::file`
  --> tests/ui/data_plane_details.rs:2:20

@@ -69,6 +69,7 @@ impl PartialEq for Bucket {
 ///
 /// The fields are private; it cannot be built from unrelated strings or deserialized. A custom
 /// transport or session store is trusted to supply authentic data.
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
 #[cfg(feature = "unstable-data-plane")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BucketRef {

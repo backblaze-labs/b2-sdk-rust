@@ -200,7 +200,7 @@ impl Fixture {
         let body = serde_json::json!({"bucketId": bucket}).to_string();
         match self
             .client
-            .send_api("b2_list_unfinished_large_files", Bytes::from(body))
+            .post_json("b2_list_unfinished_large_files", Bytes::from(body))
             .await
         {
             Ok(response) if response.status().is_success() => {
@@ -212,7 +212,7 @@ impl Fixture {
                                     serde_json::json!({"fileId": upload["fileId"]}).to_string();
                                 match self
                                     .client
-                                    .send_api("b2_cancel_large_file", Bytes::from(body))
+                                    .post_json("b2_cancel_large_file", Bytes::from(body))
                                     .await
                                 {
                                     Ok(response) if response.status().is_success() => {}
@@ -662,9 +662,10 @@ impl b2_sdk::transport::HttpTransport for HarnessTransport {
         let auth_body;
         let (status, body) = match endpoint {
             "b2_authorize_account" if self.api_url.is_some() => {
-                let mut auth: serde_json::Value =
-                    serde_json::from_str(include_str!("fixtures/v4/authorize_account_master.json"))
-                        .unwrap();
+                let mut auth: serde_json::Value = serde_json::from_str(include_str!(
+                    "../src/transport/fixtures/authorize_account_master.json"
+                ))
+                .unwrap();
                 let storage = &mut auth["apiInfo"]["storageApi"];
                 storage["apiUrl"] = serde_json::json!(self.api_url);
                 storage["downloadUrl"] = serde_json::json!("http://elsewhere.invalid:18080");
@@ -677,7 +678,7 @@ impl b2_sdk::transport::HttpTransport for HarnessTransport {
             ),
             "b2_authorize_account" => (
                 200,
-                include_str!("fixtures/v4/authorize_account_master.json"),
+                include_str!("../src/transport/fixtures/authorize_account_master.json"),
             ),
             "b2_list_unfinished_large_files" => (200, r#"{"files":[]}"#),
             "b2_list_file_versions"
@@ -828,7 +829,7 @@ async fn authorize_response_cannot_redirect_api_calls_outside_simulator() {
     let client = authorize_simulator("http://localhost:18080", backend.clone())
         .await
         .unwrap();
-    let result = client.send_api("b2_delete_bucket", Bytes::new()).await;
+    let result = client.post_json("b2_delete_bucket", Bytes::new()).await;
     assert!(
         result.is_err(),
         "accepted API destination from authorize response"

@@ -592,7 +592,7 @@ async fn malformed_authorize_response_omits_the_rejected_value() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             assert!(request.uri().path().ends_with("b2_authorize_account"));
             let mut body: serde_json::Value = serde_json::from_str(include_str!(
-                "../tests/fixtures/v4/authorize_account_master.json"
+                "transport/fixtures/authorize_account_master.json"
             ))
             .unwrap();
             body["apiInfo"]["storageApi"]["recommendedPartSize"] = serde_json::json!(CANARY);
@@ -885,4 +885,55 @@ fn exhausted_authorize_preserves_retry_after_and_redacts_credentials() {
     );
     assert_eq!(error.request_id(), None);
     assert!(!format!("{error} {error:?}").contains("app-key-marker"));
+}
+
+mod migrated_public_shape_tests {
+    //! External-crate error-surface tests (`foundation/errors-retries` R1).
+    //!
+    //! These run in a downstream crate (`b2_sdk::…`) so they prove the public shape: a one-pointer-wide
+    //! `Error`, `Send + Sync + 'static`, and a `#[non_exhaustive]` `ErrorKind` whose `match` must carry a
+    //! wildcard arm. The classification accessors (R2–R4) are exercised in-crate.
+
+    use b2_sdk::transport::host::{self, HostPolicy};
+    use b2_sdk::{Error, ErrorKind};
+
+    #[test]
+    fn r1_error_is_at_most_one_pointer_wide() {
+        assert!(
+            std::mem::size_of::<Error>() <= 16,
+            "Error must be <= 16 bytes (a boxed inner); got {}",
+            std::mem::size_of::<Error>()
+        );
+    }
+
+    #[test]
+    fn r1_error_is_send_sync_static() {
+        fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+        assert_send_sync_static::<Error>();
+    }
+
+    #[test]
+    fn r1_error_kind_match_from_downstream_needs_wildcard() {
+        // A public call that yields an Error without a network or credentials.
+        let err: Error =
+            host::validate("http://look-alike.example", HostPolicy::Strict).unwrap_err();
+
+        // Because ErrorKind is #[non_exhaustive], a downstream match without this wildcard arm would not
+        // compile — that is exactly what R1 pins.
+        let label = match err.kind() {
+            ErrorKind::Api => "api",
+            ErrorKind::Transport => "transport",
+            ErrorKind::Timeout => "timeout",
+            ErrorKind::ChecksumMismatch => "checksum",
+            ErrorKind::InvalidUrlHost => "host",
+            ErrorKind::InvalidConfig => "config",
+            ErrorKind::Serialization => "serialization",
+            ErrorKind::StreamIo => "stream",
+            _ => "a-future-kind",
+        };
+
+        assert_eq!(label, "host");
+        assert_eq!(err.kind(), ErrorKind::InvalidUrlHost);
+        assert!(!err.is_retryable(), "an invalid host is permanent");
+    }
 }

@@ -68,8 +68,10 @@ async fn client(fixture: &str) -> (Client, Arc<IdentityMock>) {
 
 #[tokio::test]
 async fn auth_url_uses_identity_captured_before_bucket_fields_change() {
-    let (client, transport) =
-        client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let (client, transport) = client(include_str!(
+        "../src/transport/fixtures/authorize_account_master.json"
+    ))
+    .await;
     let mut bucket = client.buckets().get("example-bucket").await.unwrap();
     let round_trip: Bucket =
         serde_json::from_value(serde_json::to_value(&bucket).unwrap()).unwrap();
@@ -154,7 +156,10 @@ fn assert_fixture_identity(bucket: &Bucket) {
 
 #[tokio::test]
 async fn unrestricted_list_and_get_capture_identity() {
-    let (client, _) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let (client, _) = client(include_str!(
+        "../src/transport/fixtures/authorize_account_master.json"
+    ))
+    .await;
     assert!(
         client
             .allowed_bucket_ref(&BucketId::new("4a48fe8875c6214145260818").unwrap())
@@ -192,7 +197,10 @@ async fn restricted_list_merge_captures_identity() {
 
 #[tokio::test]
 async fn create_existing_captures_identity() {
-    let (client, _) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let (client, _) = client(include_str!(
+        "../src/transport/fixtures/authorize_account_master.json"
+    ))
+    .await;
     let created = client
         .buckets()
         .create("example-bucket", BucketCreate::default())
@@ -204,7 +212,10 @@ async fn create_existing_captures_identity() {
 
 #[tokio::test]
 async fn create_new_captures_identity() {
-    let (client, mock) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let (client, mock) = client(include_str!(
+        "../src/transport/fixtures/authorize_account_master.json"
+    ))
+    .await;
     mock.empty_list.store(true, Ordering::SeqCst);
     let created = client
         .buckets()
@@ -226,7 +237,10 @@ async fn create_new_captures_identity() {
 
 #[tokio::test]
 async fn update_captures_identity() {
-    let (client, _) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let (client, _) = client(include_str!(
+        "../src/transport/fixtures/authorize_account_master.json"
+    ))
+    .await;
     let bucket = client
         .buckets()
         .update(
@@ -240,7 +254,10 @@ async fn update_captures_identity() {
 
 #[tokio::test]
 async fn delete_response_has_no_identity_for_a_deleted_bucket() {
-    let (client, _) = client(include_str!("fixtures/v4/authorize_account_master.json")).await;
+    let (client, _) = client(include_str!(
+        "../src/transport/fixtures/authorize_account_master.json"
+    ))
+    .await;
     let deleted = client
         .buckets()
         .delete(&BucketId::new("4a48fe8875c6214145260818").unwrap())

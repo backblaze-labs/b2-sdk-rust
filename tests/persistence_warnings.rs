@@ -50,9 +50,10 @@ impl HttpTransport for RotatingTokens {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         let response = if request.uri().path().ends_with("b2_authorize_account") {
             let number = self.auths.fetch_add(1, Ordering::SeqCst) + 1;
-            let mut fixture: serde_json::Value =
-                serde_json::from_slice(include_bytes!("fixtures/v4/authorize_account_master.json"))
-                    .unwrap();
+            let mut fixture: serde_json::Value = serde_json::from_slice(include_bytes!(
+                "../src/transport/fixtures/authorize_account_master.json"
+            ))
+            .unwrap();
             fixture["authorizationToken"] = format!("test-session-token-{number}").into();
             Response::new(Bytes::from(fixture.to_string()))
         } else {
@@ -93,7 +94,7 @@ async fn run(clear: bool, save: bool) {
     let (client, transport) = setup(clear, save).await;
     let clone = client.clone();
     let response = client
-        .send_api("b2_list_buckets", Bytes::from_static(b"{}"))
+        .post_json("b2_list_buckets", Bytes::from_static(b"{}"))
         .await
         .unwrap();
     assert!(
@@ -216,7 +217,7 @@ async fn dropped_operation_still_records_blocking_failure(phase: PersistenceOper
         let client = client.clone();
         tokio::spawn(async move {
             client
-                .send_api("b2_list_buckets", Bytes::from_static(b"{}"))
+                .post_json("b2_list_buckets", Bytes::from_static(b"{}"))
                 .await
         })
     };
@@ -263,7 +264,7 @@ impl HttpTransport for FailReauthorize {
         let response = if request.uri().path().ends_with("b2_authorize_account") {
             if self.auths.fetch_add(1, Ordering::SeqCst) == 0 {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 )))
             } else {
                 Response::builder()
@@ -302,7 +303,7 @@ async fn authorization_failure_does_not_hide_clear_warning() {
     .await
     .unwrap();
     let error = client
-        .send_api("b2_list_buckets", Bytes::from_static(b"{}"))
+        .post_json("b2_list_buckets", Bytes::from_static(b"{}"))
         .await
         .unwrap_err();
     assert_eq!(error.status(), Some(403));
@@ -353,7 +354,7 @@ async fn panicking_store_is_a_nonfatal_warning() {
         .await
         .unwrap();
         let response = client
-            .send_api("b2_list_buckets", Bytes::from_static(b"{}"))
+            .post_json("b2_list_buckets", Bytes::from_static(b"{}"))
             .await
             .unwrap();
         assert!(response.status().is_success());
@@ -393,7 +394,7 @@ async fn repeated_refresh_failures_are_reported_after_each_drain() {
     .unwrap();
     for refresh in 1..=2 {
         let response = client
-            .send_api("b2_list_buckets", Bytes::from_static(b"{}"))
+            .post_json("b2_list_buckets", Bytes::from_static(b"{}"))
             .await
             .unwrap();
         assert!(response.status().is_success());

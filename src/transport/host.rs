@@ -19,6 +19,7 @@ pub enum HostPolicy {
     /// and `pod-NNN-NNNN-NN.backblaze.com`. Other Backblaze-owned subdomains are not accepted.
     Strict,
     /// Simulator only: also permits `http` and non-443 ports and any host.
+    #[cfg_attr(docsrs, doc(cfg(feature = "simulator")))]
     #[cfg(any(debug_assertions, feature = "simulator"))]
     Danger,
 }
@@ -58,7 +59,7 @@ fn trusted_endpoint(host: &str) -> bool {
 /// Validates `url` against `policy`, returning the parsed [`Uri`] on success.
 ///
 /// On failure the returned [`crate::ErrorKind::InvalidUrlHost`] includes the endpoint for diagnostics, with signed query credentials redacted.
-pub fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
+pub(crate) fn validate(url: &str, policy: HostPolicy) -> Result<Uri, Error> {
     let uri: Uri = url.parse().map_err(|_| {
         Error::invalid_url_host(format!(
             "not a valid endpoint URL: {}",

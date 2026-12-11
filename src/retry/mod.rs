@@ -56,7 +56,7 @@ fn next_sleep(
 ///
 /// `attempt(n)` runs the `n`-th try (1-based) and returns `Ok` on success or a classified `Err`. The
 /// loop stops at the first non-retryable error or when the try budget for `class` is spent.
-pub async fn run<T, F, Fut>(
+pub(crate) async fn run<T, F, Fut>(
     policy: &RetryPolicy,
     sleeper: &dyn Sleeper,
     class: CallClass,
@@ -117,7 +117,7 @@ fn renew_upload_url(err: &Error) -> bool {
 /// A 429 sleeps and reuses the same URL; a renew-worthy failure fetches a
 /// fresh URL after backoff; anything else returns.
 #[cfg(feature = "unstable-data-plane")]
-pub async fn run_upload<U, T, GF, UF, G, Up>(
+pub(crate) async fn run_upload<U, T, GF, UF, G, Up>(
     policy: &RetryPolicy,
     sleeper: &dyn Sleeper,
     seed: u64,
@@ -175,8 +175,8 @@ where
 /// use its start digest and length; a resumed upload needs service-verified
 /// content identity. HTTP 404 or an inconclusive lookup preserves the original
 /// timeout. Other lookup errors propagate.
-#[cfg(feature = "unstable-data-plane")]
-pub async fn run_finish<T, FF, GF, Fin, Get>(
+#[cfg(all(test, feature = "unstable-data-plane"))]
+pub(crate) async fn run_finish<T, FF, GF, Fin, Get>(
     policy: &RetryPolicy,
     sleeper: &dyn Sleeper,
     seed: u64,

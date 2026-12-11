@@ -21,7 +21,7 @@ impl HttpTransport for Mock {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         let path = request.uri().path().to_owned();
         let body = if path.ends_with("b2_authorize_account") {
-            include_str!("fixtures/v4/authorize_account_master.json")
+            include_str!("../src/transport/fixtures/authorize_account_master.json")
         } else {
             self.calls
                 .lock()
@@ -131,7 +131,7 @@ async fn list_follows_cursor_until_null_and_yields_last_batch() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if request.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!("../src/transport/fixtures/authorize_account_master.json")
             } else {
                 self.requests
                     .lock()
@@ -188,7 +188,7 @@ async fn repeated_key_cursor_errors_for_nonempty_and_empty_pages() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if request.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!("../src/transport/fixtures/authorize_account_master.json")
             } else {
                 let mut requests = self.requests.lock().unwrap();
                 requests.push(serde_json::from_slice(request.body()).unwrap());
@@ -248,7 +248,7 @@ async fn delete_by_id_and_not_found() {
             let (status, body) = if path.ends_with("b2_authorize_account") {
                 (
                     200,
-                    include_str!("fixtures/v4/authorize_account_master.json"),
+                    include_str!("../src/transport/fixtures/authorize_account_master.json"),
                 )
             } else {
                 assert_eq!(path, "/b2api/v4/b2_delete_key");
@@ -377,7 +377,7 @@ async fn list_page_defaults_clamps_and_empty_cursor_terminates() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let path = req.uri().path().to_owned();
             let body = if path.ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!("../src/transport/fixtures/authorize_account_master.json")
             } else {
                 let mut calls = self.0.lock().unwrap();
                 assert!(calls.len() < 3, "empty cursor must stop pagination");
@@ -464,7 +464,7 @@ async fn malformed_creation_response_does_not_expose_secret() {
             req: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let body = if req.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!("../src/transport/fixtures/authorize_account_master.json")
             } else {
                 r#"{"applicationKey":"secret-canary", "keyName":42}"#
             };
@@ -515,7 +515,7 @@ async fn blazer_create_fixture_is_parsed() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let body = if request.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!("../src/transport/fixtures/authorize_account_master.json")
             } else {
                 include_str!("fixtures/v4/create_key_blazer.json")
             };
@@ -554,7 +554,7 @@ async fn key_listing_error_is_yielded_once_and_never_restarts() {
             let (status, body) = if path.ends_with("b2_authorize_account") {
                 (
                     200,
-                    include_str!("fixtures/v4/authorize_account_master.json"),
+                    include_str!("../src/transport/fixtures/authorize_account_master.json"),
                 )
             } else {
                 *self.0.lock().unwrap() += 1;
@@ -603,7 +603,7 @@ async fn key_listing_rejects_cycle_through_empty_pages() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if request.uri().path().ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json")
+                include_str!("../src/transport/fixtures/authorize_account_master.json")
             } else {
                 self.pages
                     .lock()
@@ -656,7 +656,7 @@ async fn key_creation_reports_provider_denial_and_malformed_reads_fail_decoding(
             let (status, body) = match endpoint {
                 "b2_authorize_account" => (
                     200,
-                    include_str!("fixtures/v4/authorize_account_master.json"),
+                    include_str!("../src/transport/fixtures/authorize_account_master.json"),
                 ),
                 "b2_create_key" => (403, r#"{"code":"access_denied","message":"denied"}"#),
                 "b2_list_keys" => (200, r#"{"keys":null}"#),
