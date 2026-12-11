@@ -52,9 +52,9 @@ async fn legacy_reopen_signature_supports_multipart_retry() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -65,9 +65,9 @@ async fn legacy_reopen_signature_supports_multipart_retry() {
             "legacy",
             LegacyBody(Bytes::from(vec![7; 5_000_001])),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(false),
         )
         .await
         .unwrap();
@@ -123,9 +123,9 @@ async fn replayable_oversized_chunk_uploads_without_temp_space() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -135,7 +135,9 @@ async fn replayable_oversized_chunk_uploads_without_temp_space() {
             &bucket,
             "large",
             Bytes::from(vec![7; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000).resume(false),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(false),
         )
         .await
         .unwrap();
@@ -155,9 +157,9 @@ async fn tiny_unknown_stream_uploads_without_temp_space() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -170,7 +172,9 @@ async fn tiny_unknown_stream_uploads_without_temp_space() {
             &bucket,
             "tiny",
             body,
-            UploadOptions::default().part_size(5_000_000).resume(false),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(false),
         )
         .await
         .unwrap();
@@ -197,9 +201,9 @@ async fn assert_multipart_retry_at_nonzero_offset<B: b2_sdk::UploadBody>(
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -210,9 +214,9 @@ async fn assert_multipart_retry_at_nonzero_offset<B: b2_sdk::UploadBody>(
             name,
             body,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(false),
         )
         .await
         .unwrap();
@@ -327,9 +331,9 @@ async fn range_read_error_is_stream_io_without_retry() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(CountAttempts(sim, attempts.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(CountAttempts(sim, attempts.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -341,9 +345,9 @@ async fn range_read_error_is_stream_io_without_retry() {
             "error",
             FailingRange(opens.clone()),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(false),
         )
         .await
         .unwrap_err();
@@ -423,9 +427,9 @@ async fn replayable_multipart_retry_reopens_source() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -438,9 +442,9 @@ async fn replayable_multipart_retry_reopens_source() {
             "retry",
             ReplayBody(opens.clone(), ranges.clone()),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(false),
         )
         .await
         .unwrap();
@@ -510,9 +514,9 @@ async fn single_pass_multipart_retry_uses_trailing_sha1() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(AssertTrailing(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(AssertTrailing(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -527,9 +531,9 @@ async fn single_pass_multipart_retry_uses_trailing_sha1() {
             "retry",
             StreamBody(Mutex::new(Some(stream))),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(false),
         )
         .await
         .unwrap();
@@ -603,9 +607,9 @@ async fn replayable_retry_reopen_failure_returns_error() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -616,9 +620,9 @@ async fn replayable_retry_reopen_failure_returns_error() {
             "retry",
             FailsOnRetry(Arc::new(std::sync::atomic::AtomicUsize::new(0))),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(false),
         )
         .await
         .unwrap_err();
@@ -677,9 +681,9 @@ async fn changed_replayable_range_fails_as_checksum_mismatch_without_retry() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -691,9 +695,9 @@ async fn changed_replayable_range_fails_as_checksum_mismatch_without_retry() {
             "changed",
             ChangedRange(opens.clone()),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(false),
         )
         .await
         .unwrap_err();

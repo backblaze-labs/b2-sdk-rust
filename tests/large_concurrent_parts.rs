@@ -249,9 +249,9 @@ async fn single_pass_keeps_only_one_part_in_flight() {
         "id",
         "key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -264,9 +264,9 @@ async fn single_pass_keeps_only_one_part_in_flight() {
             "single-pass",
             Unknown(Bytes::from(bytes)),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(4)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(4)
+                .with_resume(false),
         )
         .await
         .unwrap();
@@ -318,9 +318,9 @@ async fn oversized_single_pass_chunk_spills_before_first_part() {
         "id",
         "key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -335,9 +335,9 @@ async fn oversized_single_pass_chunk_spills_before_first_part() {
             "oversized",
             OversizedSinglePass(std::sync::Mutex::new(Some(bytes))),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(4)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(4)
+                .with_resume(false),
         )
         .await
         .unwrap();

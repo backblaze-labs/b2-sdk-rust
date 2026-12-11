@@ -117,9 +117,9 @@ async fn four_file_sync_sixteen_part_aggregate_peak_has_no_part_buffers() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(StopTrackingAtTransport(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(StopTrackingAtTransport(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -234,9 +234,9 @@ async fn unknown_single_pass_part_buffer_stays_at_part_size() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(StopTrackingAtTransport(sim)))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(StopTrackingAtTransport(sim)))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -250,9 +250,9 @@ async fn unknown_single_pass_part_buffer_stays_at_part_size() {
             "unknown",
             UnknownChunked,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(4)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(4)
+                .with_resume(false),
         )
         .await
         .unwrap();
@@ -273,9 +273,9 @@ async fn single_pass_part_buffer_stays_at_part_size() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(StopTrackingAtTransport(sim)))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(StopTrackingAtTransport(sim)))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -289,9 +289,9 @@ async fn single_pass_part_buffer_stays_at_part_size() {
             "single",
             SinglePassChunked,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(4)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(4)
+                .with_resume(false),
         )
         .await
         .unwrap();
@@ -318,9 +318,9 @@ async fn replayable_part_retry_allocates_no_part_sized_buffer() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(StopTrackingAtTransport(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(StopTrackingAtTransport(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -333,9 +333,9 @@ async fn replayable_part_retry_allocates_no_part_sized_buffer() {
             "memory",
             ChunkedSource,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(false),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(false),
         )
         .await
         .unwrap();
