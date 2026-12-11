@@ -72,11 +72,14 @@ impl std::ops::Deref for UploadResult {
 /// A replayable source must return the same bytes on every open until the upload completes.
 /// A supplied checksum must match the source bytes. Unknown-length sources are buffered in
 /// bounded slabs; source read errors remain available through the returned error's source.
-/// For known-length single-pass multipart uploads, the SDK reads the source once.
-/// It can retry buffered parts without reopening the source. A real finish digest can verify
-/// the streamed bytes even when the SDK starts the upload without a whole-file SHA-1.
-/// In-flight buffers are bounded by the configured concurrency and part size, in addition
-/// to caller-provided chunks.
+/// For known-length multipart uploads, `reopen` opts into prehashed, reread-on-retry parts.
+/// Implement `range_source` as well when a part can be opened directly at its offset.
+/// Known-length single-pass multipart sources retry buffered parts without reopening and use
+/// trailing-hex SHA-1 on every attempt. A real finish digest can verify the streamed bytes
+/// even when the SDK starts the upload without a whole-file SHA-1.
+/// Single-pass uploads retain one part buffer at a time, regardless of configured part
+/// concurrency. Oversized single-pass chunks that cross a part boundary spill to a temporary file.
+/// Replayable uploads can keep the configured number of parts in flight without part buffers.
 pub trait UploadBody: Send + Sync {
     /// Exact byte length, or `None` for an unknown-length source.
     fn len(&self) -> Option<u64>;
@@ -88,10 +91,33 @@ pub trait UploadBody: Send + Sync {
     fn replayable(&self) -> bool;
     /// Open a stream; open and read failures are returned to the caller.
     fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>>;
+    /// Return an owned source that can open the same bytes for every part attempt.
+    /// Single-pass sources use the default and keep one buffered part instead.
+    fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+        None
+    }
+    /// Return an owned source that can open multipart ranges directly.
+    /// Sources using only `reopen` remain supported; their earlier bytes are skipped.
+    fn range_source(&self) -> Option<Arc<dyn ReplayableSource>> {
+        None
+    }
     /// A precomputed content SHA-1, if available without consuming the stream.
     fn checksum(&self) -> Option<crate::types::Sha1Digest> {
         None
     }
+}
+
+/// An owned source that opens only the requested multipart byte range.
+///
+/// Each call must return the same bytes for that range until upload completes. The returned
+/// stream must end after `length` bytes; a short or changed range fails the upload.
+pub trait ReplayableSource: Send + Sync {
+    /// Open a part at `offset` without reading and discarding earlier bytes.
+    fn open_range(
+        &self,
+        offset: u64,
+        length: u64,
+    ) -> BoxFuture<'_, Result<RequestBody, std::io::Error>>;
 }
 
 struct TrackedUploadBody<'a, B> {
@@ -113,6 +139,12 @@ impl<B: UploadBody> UploadBody for TrackedUploadBody<'_, B> {
             .store(true, std::sync::atomic::Ordering::Release);
         self.body.open()
     }
+    fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+        self.body.reopen()
+    }
+    fn range_source(&self) -> Option<Arc<dyn ReplayableSource>> {
+        self.body.range_source()
+    }
 }
 
 impl UploadBody for Bytes {
@@ -122,6 +154,12 @@ impl UploadBody for Bytes {
     fn replayable(&self) -> bool {
         true
     }
+    fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+        Some(Arc::new(self.clone()))
+    }
+    fn range_source(&self) -> Option<Arc<dyn ReplayableSource>> {
+        Some(Arc::new(self.clone()))
+    }
     fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
         let bytes = self.clone();
         Box::pin(async move {
@@ -130,6 +168,30 @@ impl UploadBody for Bytes {
     }
     fn checksum(&self) -> Option<crate::types::Sha1Digest> {
         Some(crate::types::Sha1Digest(Sha1::digest(self).into()))
+    }
+}
+impl ReplayableSource for Bytes {
+    fn open_range(
+        &self,
+        offset: u64,
+        length: u64,
+    ) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+        let bytes = self.clone();
+        Box::pin(async move {
+            let start = usize::try_from(offset).map_err(std::io::Error::other)?;
+            let size = usize::try_from(length).map_err(std::io::Error::other)?;
+            let end = start
+                .checked_add(size)
+                .filter(|end| *end <= bytes.len())
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "upload range exceeds source",
+                    )
+                })?;
+            let part = bytes.slice(start..end);
+            Ok(Box::pin(futures_util::stream::once(async move { Ok(part) })) as RequestBody)
+        })
     }
 }
 
@@ -194,7 +256,7 @@ impl UploadBody for UploadStream {
 }
 
 /// A replayable file-backed upload source. The caller must keep the file unchanged until the
-/// upload completes; every retry reopens the path and reads it from the beginning.
+/// upload completes; each part attempt opens its range at the part offset.
 #[derive(Debug, Clone)]
 pub struct UploadFile {
     path: std::path::PathBuf,
@@ -224,6 +286,12 @@ impl UploadBody for UploadFile {
     fn replayable(&self) -> bool {
         true
     }
+    fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+        Some(Arc::new(self.clone()))
+    }
+    fn range_source(&self) -> Option<Arc<dyn ReplayableSource>> {
+        Some(Arc::new(self.clone()))
+    }
     fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
         Box::pin(async move {
             use tokio::io::AsyncReadExt;
@@ -237,6 +305,37 @@ impl UploadBody for UploadFile {
                 buffer.truncate(count);
                 Ok(Some((Bytes::from(buffer), file)))
             });
+            Ok(Box::pin(stream) as RequestBody)
+        })
+    }
+}
+impl ReplayableSource for UploadFile {
+    fn open_range(
+        &self,
+        offset: u64,
+        length: u64,
+    ) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+        Box::pin(async move {
+            use tokio::io::AsyncSeekExt;
+            let mut file = tokio::fs::File::open(&self.path).await?;
+            file.seek(std::io::SeekFrom::Start(offset)).await?;
+            let stream =
+                futures_util::stream::try_unfold((file, length), |(mut file, left)| async move {
+                    if left == 0 {
+                        return Ok(None);
+                    }
+                    use tokio::io::AsyncReadExt;
+                    let mut buffer = vec![0u8; left.min(64 * 1024) as usize];
+                    let count = file.read(&mut buffer).await?;
+                    if count == 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "upload range shorter than expected",
+                        ));
+                    }
+                    buffer.truncate(count);
+                    Ok(Some((Bytes::from(buffer), (file, left - count as u64))))
+                });
             Ok(Box::pin(stream) as RequestBody)
         })
     }
@@ -1086,3 +1185,7 @@ impl std::fmt::Debug for UploadOptions {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "upload_replay_tests.rs"]
+mod replay_tests;

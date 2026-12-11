@@ -709,7 +709,7 @@ fn unsupported_platform_sync() -> Result<SyncResult, SyncError> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct SyncBody {
     root: std::sync::Arc<cap_std::fs::Dir>,
     relative: std::path::PathBuf,
@@ -724,6 +724,12 @@ impl crate::files::upload::UploadBody for SyncBody {
     }
     fn replayable(&self) -> bool {
         true
+    }
+    fn reopen(&self) -> Option<std::sync::Arc<dyn crate::files::upload::UploadBody>> {
+        Some(std::sync::Arc::new(self.clone()))
+    }
+    fn range_source(&self) -> Option<std::sync::Arc<dyn crate::files::upload::ReplayableSource>> {
+        Some(std::sync::Arc::new(self.clone()))
     }
     fn checksum(&self) -> Option<crate::types::Sha1Digest> {
         Some(self.digest)
@@ -819,6 +825,57 @@ impl crate::files::upload::UploadBody for SyncBody {
                     }
                 },
             );
+            Ok(Box::pin(stream) as crate::transport::RequestBody)
+        })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+impl crate::files::upload::ReplayableSource for SyncBody {
+    fn open_range(
+        &self,
+        offset: u64,
+        length: u64,
+    ) -> crate::transport::BoxFuture<'_, Result<crate::transport::RequestBody, std::io::Error>>
+    {
+        let root = self.root.clone();
+        let relative = self.relative.clone();
+        let snapshot = self.snapshot.clone();
+        Box::pin(async move {
+            use tokio::io::{AsyncReadExt, AsyncSeekExt};
+            let file = tokio::task::spawn_blocking(move || {
+                let file = safe_open_anchored(&root, &relative)?;
+                if !snapshot.matches(&file)? {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "sync source changed after walk",
+                    ));
+                }
+                Ok(file)
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+            let mut file = tokio::fs::File::from_std(file);
+            file.seek(std::io::SeekFrom::Start(offset)).await?;
+            let stream =
+                futures_util::stream::try_unfold((file, length), |(mut file, left)| async move {
+                    if left == 0 {
+                        return Ok(None);
+                    }
+                    let mut buffer = vec![0_u8; left.min(64 * 1024) as usize];
+                    let count = file.read(&mut buffer).await?;
+                    if count == 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "sync part shorter than expected",
+                        ));
+                    }
+                    buffer.truncate(count);
+                    Ok(Some((
+                        bytes::Bytes::from(buffer),
+                        (file, left - count as u64),
+                    )))
+                });
             Ok(Box::pin(stream) as crate::transport::RequestBody)
         })
     }

@@ -397,7 +397,7 @@ async fn multipart_slabs_split_crossing_source_chunks_at_the_limit() {
     }
 
     let mut stream = source();
-    let mut remainder = Bytes::new();
+    let mut remainder = super::PartChunkReader::default();
     let (first, eof) = super::read_slab(&mut stream, &mut remainder, 3)
         .await
         .unwrap();
@@ -408,7 +408,7 @@ async fn multipart_slabs_split_crossing_source_chunks_at_the_limit() {
     assert_eq!((&second[..], eof), (&b"def"[..], true));
 
     let mut stream = source();
-    let mut remainder = Bytes::new();
+    let mut remainder = super::PartChunkReader::default();
     let mut tasks = tokio::task::JoinSet::new();
     let (first, eof) = super::read_slab_active(&mut stream, &mut remainder, 3, &mut tasks)
         .await
@@ -599,4 +599,116 @@ mod listing_regression_tests {
     async fn unchanged_part_cursor_is_a_serialization_error() {
         rejects_cursor(10).await;
     }
+}
+
+#[tokio::test]
+async fn legacy_range_source_skips_chunks_and_stops_at_requested_length() {
+    use crate::files::upload::{ReplayableSource, UploadBody};
+    use crate::transport::{BoxFuture, RequestBody};
+    use bytes::Bytes;
+    use futures_util::TryStreamExt;
+    use std::sync::Arc;
+
+    struct Chunks;
+    impl UploadBody for Chunks {
+        fn len(&self) -> Option<u64> {
+            Some(10)
+        }
+        fn replayable(&self) -> bool {
+            true
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            Box::pin(async {
+                Ok(Box::pin(futures_util::stream::iter([
+                    Ok(Bytes::from_static(b"ab")),
+                    Ok(Bytes::from_static(b"cde")),
+                    Ok(Bytes::from_static(b"fghij")),
+                ])) as RequestBody)
+            })
+        }
+    }
+    let source = super::LegacyRangeSource(Arc::new(Chunks));
+    let result = source
+        .open_range(3, 5)
+        .await
+        .unwrap()
+        .try_fold(Vec::new(), |mut data, chunk| async move {
+            data.extend_from_slice(&chunk);
+            Ok(data)
+        })
+        .await
+        .unwrap();
+    assert_eq!(result, b"defgh");
+    let result = source
+        .open_range(7, 2)
+        .await
+        .unwrap()
+        .try_fold(Vec::new(), |mut data, chunk| async move {
+            data.extend_from_slice(&chunk);
+            Ok(data)
+        })
+        .await
+        .unwrap();
+    assert_eq!(result, b"hi");
+}
+
+#[tokio::test]
+async fn buffered_part_is_consumed_only_after_digest_trailer() {
+    use bytes::Bytes;
+    use futures_util::StreamExt;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    };
+    let consumed = Arc::new(AtomicBool::new(false));
+    let (mut stream, length, sha1) = super::part_attempt_body(
+        &super::PartPayload::Buffered(Bytes::from_static(b"abc")),
+        "0123456789012345678901234567890123456789",
+        None,
+        consumed.clone(),
+        Arc::new(AtomicU8::new(0)),
+        Arc::new(std::sync::Mutex::new(None)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(length, 43);
+    assert_eq!(sha1, "hex_digits_at_end");
+    assert_eq!(stream.next().await.unwrap().unwrap().as_ref(), b"abc");
+    assert!(!consumed.load(Ordering::Acquire));
+    assert_eq!(stream.next().await.unwrap().unwrap().len(), 40);
+    assert!(consumed.load(Ordering::Acquire));
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn multipart_slab_allocations_stay_within_the_part_limit() {
+    use crate::transport::RequestBody;
+    use bytes::Bytes;
+    let mut stream: RequestBody = Box::pin(futures_util::stream::iter([
+        Ok(Bytes::from_static(b"abcdefgh")),
+        Ok(Bytes::from_static(b"i")),
+    ]));
+    let (slab, eof) = super::read_slab(&mut stream, &mut super::PartChunkReader::default(), 9)
+        .await
+        .unwrap();
+    assert!(!eof);
+    assert_eq!(&slab[..], b"abcdefghi");
+    assert!(slab.try_into_mut().unwrap().capacity() <= 9);
+}
+
+#[tokio::test]
+async fn multipart_slab_does_not_grow_when_remaining_capacity_is_sufficient() {
+    use crate::transport::RequestBody;
+    use bytes::Bytes;
+    let mut stream: RequestBody = Box::pin(futures_util::stream::iter([
+        Ok(Bytes::from_static(b"abcdefgh")),
+        Ok(Bytes::from_static(b"ij")),
+        Ok(Bytes::from_static(b"klmnop")),
+    ]));
+    let (slab, eof) = super::read_slab(&mut stream, &mut super::PartChunkReader::default(), 32)
+        .await
+        .unwrap();
+    assert!(eof);
+    assert_eq!(&slab[..], b"abcdefghijklmnop");
+    assert_eq!(slab.try_into_mut().unwrap().capacity(), 16);
 }

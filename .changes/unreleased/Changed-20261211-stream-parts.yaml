@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Changed:** Multipart sources implementing `UploadBody::reopen` reread part ranges on retry instead of retaining part-sized buffers. Single-pass sources retain one part at a time, spill oversized chunks to a temporary file, and send a trailing SHA-1 digest."
