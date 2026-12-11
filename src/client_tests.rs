@@ -1572,6 +1572,19 @@ async fn stalled_refresh_bounds_sixteen_waiters_and_allows_new_generation() {
 #[tokio::test]
 async fn late_authorize_cannot_replace_a_newer_session() {
     #[derive(Debug)]
+    struct WarnClear;
+    impl SessionStore for WarnClear {
+        fn load(&self, _: &str) -> Result<Option<StoredSession>, SessionStoreError> {
+            Ok(None)
+        }
+        fn save(&self, _: &StoredSession) -> Result<(), SessionStoreError> {
+            Ok(())
+        }
+        fn clear(&self, _: &str) -> Result<(), SessionStoreError> {
+            Err(SessionStoreError::Io(std::io::Error::other("clear failed")))
+        }
+    }
+    #[derive(Debug)]
     struct LateAuthorize {
         calls: AtomicUsize,
         started: tokio::sync::Notify,
@@ -1615,6 +1628,7 @@ async fn late_authorize_cannot_replace_a_newer_session() {
         "key",
         ClientOptions::new()
             .with_transport(transport.clone())
+            .with_session_store(Arc::new(WarnClear))
             .with_danger_accept_any_host(),
     )
     .await
@@ -1647,6 +1661,13 @@ async fn late_authorize_cannot_replace_a_newer_session() {
         client.inner.current().0.token(),
         "token-3",
         "late authorize replaced the newer session"
+    );
+    assert!(
+        client
+            .take_persistence_warnings()
+            .warnings
+            .iter()
+            .any(|warning| warning.operation == PersistenceOperation::Clear)
     );
 }
 
