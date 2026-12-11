@@ -1,2 +1,0 @@
-kind: Fixed
-body: Reject parallel download chunks that exceed the platform allocation limit.

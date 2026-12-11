@@ -1,7 +1,7 @@
 # b2-sdk 0.1.0 — release readiness and go-checklist
 
 **Status:** Prepared, **paused for a code-owner audit of the SDK**. Do not release yet.
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-11
 
 ## Purpose
 
@@ -34,24 +34,13 @@ publishes or is otherwise irreversible**. The permanent runbook is
   tag-triggered workflow checking out a verified commit) and dismissed. 0 open.
   `make release-check` passes locally.
 
-## In flight
+## Release preparation
 
-- **#118** — chore(release): prepare the 0.1.0 release state. Sets
-  `version = 0.1.0` and `publish = true`, batches the changelog to
-  `.changes/v0.1.0.md` (v-prefixed, as the release machinery requires), and
-  repoints the breaking-change migration guard tests from the now-emptied
-  `.changes/unreleased/` fragment paths to the durable `CHANGELOG.md`. Verified
-  locally: `make verify`, `make release-check`, the release-process tests, and
-  `cargo publish --dry-run` all pass.
-  - **Open items to settle in review (good inputs for the audit):**
-    - The changelog still names **RUSTSEC-2026-0649/0650** in plain text.
-      Recommend genericizing to a dependency statement before the repo/crate goes
-      public — for a *first* release this "fixed advisory" framing is inaccurate
-      (no previously shipped version was vulnerable) and is needless exposure.
-    - **Editorial:** whether maintainer-only tooling entries (release-tagging and
-      publish-rehearsal, signing-policy removal) belong in the user-facing 0.1.0
-      notes. They are currently curated out; the trade-off is changelog/fragment
-      traceability vs. a user-focused changelog.
+- **#118** merged the `0.1.0` manifest and release preparation. The crate is
+  `b2-sdk` with `publish = true`; no release has been published.
+- The 0.1.0 notes include the subsequently merged fragments, including
+  maintainer-facing entries. Reviewers may decide whether to retain those entries.
+- Complete the audit and remaining human release prerequisites before tagging.
 
 ## Security findings and advisories
 
@@ -84,7 +73,7 @@ explicitly approved.
 
 ### A. GitHub — self-serve with repository admin
 
-1. Merge **#118**.
+1. Confirm the audit and release preparation are approved.
 2. Create the **`crates-io` GitHub Environment** (optionally with required
    reviewers for a protected gate).
 3. Set the repository variable **`CARGO_PUBLISH_ENABLED = true`**.

@@ -1,2 +1,0 @@
-kind: Fixed
-body: Make the nightly mutation gate count test-phase timeouts as caught and detect copy and parallel-download regressions.
