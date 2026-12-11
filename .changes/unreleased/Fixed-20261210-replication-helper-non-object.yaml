@@ -1,2 +1,0 @@
-kind: Fixed
-body: Return a serialization error for non-object replication sides instead of panicking.

@@ -1,2 +1,0 @@
-kind: Fixed
-body: Reject a download resume or by-ID HEAD response that identifies a different file version.

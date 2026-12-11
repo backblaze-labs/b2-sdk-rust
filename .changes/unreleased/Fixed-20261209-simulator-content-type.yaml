@@ -1,2 +1,0 @@
-kind: Fixed
-body: Reject invalid `contentType` values in simulator copy and multipart-start requests, preventing panics on later downloads.

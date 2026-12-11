@@ -1,2 +1,0 @@
-kind: Fixed
-body: Rotate busy upload URLs after Retry-After, retry transient authorization failures, share failed token refreshes, use the transfer retry budget for multipart finish, and support SSE-C source and destination keys for part copies.

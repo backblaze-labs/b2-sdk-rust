@@ -1,2 +1,0 @@
-kind: Fixed
-body: Redact the request authorization token from streaming download error diagnostics.

@@ -1,2 +1,0 @@
-kind: Fixed
-body: Replace complete FileStore session documents atomically on Windows when separate store instances save concurrently.
