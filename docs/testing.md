@@ -209,12 +209,6 @@ test suite. The post-run sweep runs after a failed test, and the next run's pre-
 runner interruption. The workflow summary reports each outcome, and a single workflow issue on
 `main` tracks failures until a run passes.
 
-#235 Round B defers application-key, object-lock/retention (including legal hold), and
-notification-rule live groups to [PR #267](https://github.com/backblaze-labs/b2-sdk-rust/pull/267).
-They are **NOT RUN** in the current workflow. The live-tests key has all capabilities, confirmed in
-CI, including `writeKeys`, `listKeys`, `deleteKeys`, `writeFileRetentions`, `writeFileLegalHolds`,
-`writeBucketNotifications`, and `bypassGovernance`. PR #267 exercises these capabilities.
-
 Add or extend a live test when the PR:
 
 - adds a B2 call, or changes the body, headers or query of an existing one;
