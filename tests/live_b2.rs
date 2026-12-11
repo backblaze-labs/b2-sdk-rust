@@ -1,18 +1,23 @@
 //! Live B2 re-key coverage and offline checks of the fixture lifecycle.
 #![cfg(all(feature = "reqwest-backend", feature = "unstable-data-plane"))]
 
+use b2_sdk::buckets::notifications::{
+    NotificationEvent, NotificationRule, NotificationTarget, WebhookTarget,
+};
 use b2_sdk::buckets::{Bucket, BucketCreate, BucketFilter};
 use b2_sdk::encryption::SseCustomerKey;
 use b2_sdk::files::copy::CopyOptions;
-use b2_sdk::files::delete::DeleteVersionOptions;
+use b2_sdk::files::delete::{BypassGovernance, DeleteVersionOptions};
 use b2_sdk::files::download::{DownloadOptions, Verification};
+use b2_sdk::files::retention::{FileRetention, FileRetentionState, UpdateRetentionOptions};
 use b2_sdk::files::{FileEntry, ListOptions};
-use b2_sdk::types::BucketId;
+use b2_sdk::keys::CreateKeyOptions;
+use b2_sdk::types::{BucketId, Capability, LegalHold, RetentionMode};
 use b2_sdk::{Client, ClientOptions, UploadOptions};
 use bytes::Bytes;
 use futures_util::{FutureExt, TryStreamExt, pin_mut};
 use std::panic::AssertUnwindSafe;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 
@@ -22,6 +27,66 @@ const FIXTURE_TIMEOUT: Duration = Duration::from_secs(90);
 const FIXTURE_PREFIX: &str = "rust-sdk-ci-";
 const FIXTURE_SUFFIX_LEN: usize = 16;
 const PAYLOAD: &[u8] = b"B2 Rust SDK live re-key fixture";
+
+#[derive(Clone, Copy)]
+enum FixtureCase {
+    Rekey,
+    Keys,
+    Retention,
+    Notifications,
+}
+
+fn fixture_name() -> FixtureResult<String> {
+    let path = tempfile::Builder::new()
+        .prefix(FIXTURE_PREFIX)
+        .rand_bytes(FIXTURE_SUFFIX_LEN)
+        .tempdir()?;
+    Ok(path
+        .path()
+        .file_name()
+        .ok_or("missing fixture name")?
+        .to_string_lossy()
+        .to_ascii_lowercase())
+}
+
+// Exercises b2_create_key, b2_list_keys and b2_delete_key with a bucket-scoped,
+// short-lived key. Does not test authorizing with that key or multi-bucket scope.
+// The one-hour lifetime is below B2's <1000-day b2_create_key limit:
+// https://www.backblaze.com/apidocs/b2-create-key
+#[tokio::test]
+#[ignore = "requires the live key's writeKeys, listKeys and deleteKeys capabilities"]
+async fn live_bucket_scoped_key_lifecycle() -> FixtureResult {
+    run_live_case(FixtureCase::Keys).await
+}
+
+// Exercises b2_update_file_retention and b2_update_file_legal_hold, then fixture
+// cleanup with bypassGovernance. Does not test compliance retention or expiry.
+// Two days is within B2's documented 1-3000-day Object Lock range:
+// https://help.backblaze.com/hc/en-us/articles/1260804786409-Default-Bucket-Retention-Immutability
+#[tokio::test]
+#[ignore = "requires the live key's retention, legal-hold and bypassGovernance capabilities"]
+async fn live_governance_retention_and_legal_hold() -> FixtureResult {
+    run_live_case(FixtureCase::Retention).await
+}
+
+// Exercises b2_set_bucket_notification_rules and readback, then clears the rule.
+// Does not test webhook delivery. The single rule, HTTPS non-Backblaze target and
+// 32-character alphanumeric secret stay within B2's 25-rule limit and target constraints:
+// https://www.backblaze.com/apidocs/b2-set-bucket-notification-rules
+#[tokio::test]
+#[ignore = "requires the live key's writeBucketNotifications capability"]
+async fn live_bucket_notification_rule() -> FixtureResult {
+    run_live_case(FixtureCase::Notifications).await
+}
+
+async fn run_live_case(case: FixtureCase) -> FixtureResult {
+    let name = fixture_name()?;
+    println!("B2 fixture bucket: {name}");
+    let client = live_client().await?;
+    run_fixture_case(&client, &name, case)
+        .await
+        .map_err(|error| live_diagnostic(&*error).into())
+}
 
 #[tokio::test]
 #[ignore = "requires a throwaway B2 account with bucket and file permissions"]
@@ -109,6 +174,10 @@ async fn find_bucket(client: &Client, name: &str) -> FixtureResult<Option<Bucket
 }
 
 async fn run_fixture(client: &Client, name: &str) -> FixtureResult {
+    run_fixture_case(client, name, FixtureCase::Rekey).await
+}
+
+async fn run_fixture_case(client: &Client, name: &str, case: FixtureCase) -> FixtureResult {
     if timeout(FIXTURE_TIMEOUT, find_bucket(client, name))
         .await??
         .is_some()
@@ -117,16 +186,32 @@ async fn run_fixture(client: &Client, name: &str) -> FixtureResult {
     }
     let created = timeout(
         FIXTURE_TIMEOUT,
-        client.buckets().create(name, BucketCreate::default()),
+        client.buckets().create(
+            name,
+            BucketCreate {
+                file_lock_enabled: matches!(case, FixtureCase::Retention).then_some(true),
+                ..BucketCreate::default()
+            },
+        ),
     )
     .await;
     let test_result = match created {
         Ok(Ok(created)) if created.existed => return Err("fixture bucket already exists".into()),
         Ok(Ok(created)) if created.bucket.bucket_name == name => AssertUnwindSafe(async {
-            timeout(
-                FIXTURE_TIMEOUT,
-                rekey_roundtrip(client, &created.bucket.bucket_id),
-            )
+            timeout(FIXTURE_TIMEOUT, async {
+                match case {
+                    FixtureCase::Rekey => rekey_roundtrip(client, &created.bucket.bucket_id).await,
+                    FixtureCase::Keys => {
+                        key_roundtrip(client, &created.bucket.bucket_id, name).await
+                    }
+                    FixtureCase::Retention => {
+                        retention_roundtrip(client, &created.bucket.bucket_id).await
+                    }
+                    FixtureCase::Notifications => {
+                        notification_roundtrip(client, &created.bucket.bucket_id).await
+                    }
+                }
+            })
             .await?
         })
         .catch_unwind()
@@ -187,31 +272,158 @@ async fn rekey_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
     Ok(())
 }
 
+async fn key_roundtrip(client: &Client, bucket: &BucketId, name: &str) -> FixtureResult {
+    let keys = client.keys();
+    let options = CreateKeyOptions::builder(vec![Capability::ReadFiles])
+        .with_bucket_id(bucket.clone())
+        .with_lifetime(Duration::from_secs(3600))
+        .build()?;
+    let created = keys.create(name, options).await?;
+    let id = created.key.application_key_id.clone();
+    let check: FixtureResult = async {
+        if created.key.bucket_id.as_ref() != Some(bucket) {
+            return Err("created key was not bucket scoped".into());
+        }
+        let listed = keys.list(Some(100))?;
+        pin_mut!(listed);
+        let mut found = false;
+        while let Some(key) = listed.try_next().await? {
+            if key.application_key_id == id {
+                found = key.key_name == name && key.bucket_id.as_ref() == Some(bucket);
+                break;
+            }
+        }
+        if !found {
+            return Err("created key was absent from scoped key listing".into());
+        }
+        Ok(())
+    }
+    .await;
+    let deleted = keys.delete(&id).await?;
+    if deleted.application_key_id != id {
+        return Err("deleted key identity mismatch".into());
+    }
+    check
+}
+
+async fn retention_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
+    let files = client.files();
+    let name = "retention-fixture";
+    let uploaded = files
+        .upload(
+            bucket,
+            name,
+            Bytes::from_static(PAYLOAD),
+            UploadOptions::default(),
+        )
+        .await?;
+    let before = SystemTime::now();
+    let until = before + Duration::from_secs(2 * 86_400);
+    let updated = files
+        .update_retention(
+            &uploaded.file_id,
+            name,
+            Some(FileRetention::new(RetentionMode::Governance, until)),
+            UpdateRetentionOptions::default(),
+        )
+        .await?;
+    if !matches!(updated.retention, FileRetentionState::Set(ref setting)
+        if setting.mode == RetentionMode::Governance
+            && setting.retain_until >= before + Duration::from_secs(86_400)
+            && setting.retain_until <= before + Duration::from_secs(3 * 86_400))
+    {
+        return Err("governance retention was not reported".into());
+    }
+    let held = files
+        .update_legal_hold(&uploaded.file_id, name, LegalHold::On)
+        .await?;
+    if held.legal_hold != LegalHold::On {
+        return Err("legal hold was not enabled".into());
+    }
+    let released = files
+        .update_legal_hold(&uploaded.file_id, name, LegalHold::Off)
+        .await?;
+    if released.legal_hold != LegalHold::Off {
+        return Err("legal hold was not released".into());
+    }
+    // run_fixture_case calls clean_up, which must delete this retained version.
+    Ok(())
+}
+
+async fn notification_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
+    let buckets = client.buckets();
+    let mut rule = NotificationRule::new(
+        "sdk-live-notification",
+        vec![NotificationEvent::ObjectCreatedUpload],
+        NotificationTarget::Webhook(
+            WebhookTarget::new("https://example.com/b2-rust-ci")
+                .with_signing_secret("0123456789abcdef0123456789abcdef"),
+        ),
+    );
+    rule.object_name_prefix = "notification-only/".into();
+    let set = buckets.set_notification_rules(bucket, vec![rule]).await?;
+    let read = buckets.notification_rules(bucket).await?;
+    let check = if set.len() == 1 && read.len() == 1 && read[0].name == "sdk-live-notification" {
+        Ok(())
+    } else {
+        Err("notification rule was not returned".into())
+    };
+    buckets.set_notification_rules(bucket, vec![]).await?;
+    check
+}
+
 async fn clean_up(client: &Client, name: &str) -> FixtureResult {
     let Some(bucket) = find_bucket(client, name).await? else {
         return Ok(());
     };
     let files = client.files();
-    let versions = files.list_versions(
-        &bucket.bucket_id,
-        ListOptions::default().with_prefix("rekey-"),
-    )?;
+    // A lost create-key response must not leave a credential in the test account.
+    let keys = client.keys().list(Some(100))?;
+    pin_mut!(keys);
+    let mut fixture_keys = Vec::new();
+    while let Some(key) = keys.try_next().await? {
+        if key.key_name == name && key.bucket_id.as_ref() == Some(&bucket.bucket_id) {
+            fixture_keys.push(key.application_key_id);
+        }
+    }
+    for id in fixture_keys {
+        client.keys().delete(&id).await?;
+    }
+    let versions = files.list_versions(&bucket.bucket_id, ListOptions::default())?;
     pin_mut!(versions);
     let mut uploaded = Vec::new();
     while let Some(entry) = versions.try_next().await? {
         match entry {
             FileEntry::File(file) => uploaded.push((file.file_id, file.file_name)),
-            _ => return Err("unexpected version in re-key fixture".into()),
+            _ => return Err("unexpected version in live fixture".into()),
         }
     }
     for (id, name) in uploaded {
+        if name == "retention-fixture" {
+            files.update_legal_hold(&id, &name, LegalHold::Off).await?;
+        }
         if let Err(error) = files
-            .delete_version(&id, &name, DeleteVersionOptions::default())
+            .delete_version(
+                &id,
+                &name,
+                DeleteVersionOptions::default().with_bypass_governance(BypassGovernance),
+            )
             .await
             && !error.is_not_found()
         {
             return Err(error.into());
         }
+    }
+    if !client
+        .buckets()
+        .notification_rules(&bucket.bucket_id)
+        .await?
+        .is_empty()
+    {
+        client
+            .buckets()
+            .set_notification_rules(&bucket.bucket_id, vec![])
+            .await?;
     }
     client.buckets().delete(&bucket.bucket_id).await?;
     if find_bucket(client, name).await?.is_some() {
@@ -264,6 +476,62 @@ mod simulator_checks {
         assert_eq!(calls.get("b2_copy_file"), Some(&1));
         assert_eq!(calls.get("b2_download_file_by_id"), Some(&1));
         assert_eq!(calls.get("b2_delete_file_version"), Some(&2));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fixture_creates_lists_and_deletes_scoped_key() {
+        let simulator = Simulator::new();
+        run_fixture_case(
+            &simulate(&simulator).await,
+            "rust-sdk-ci-keytest12345678",
+            FixtureCase::Keys,
+        )
+        .await
+        .unwrap();
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_create_key"), Some(&1));
+        assert!(calls.get("b2_list_keys").copied().unwrap_or(0) >= 1);
+        assert_eq!(calls.get("b2_delete_key"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fixture_releases_hold_and_bypasses_governance_cleanup() {
+        let simulator = Simulator::new();
+        run_fixture_case(
+            &simulate(&simulator).await,
+            "rust-sdk-ci-locktest1234567",
+            FixtureCase::Retention,
+        )
+        .await
+        .unwrap();
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_update_file_retention"), Some(&1));
+        assert!(calls.get("b2_update_file_legal_hold").copied().unwrap_or(0) >= 2);
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fixture_sets_reads_and_clears_notification_rule() {
+        let simulator = Simulator::new();
+        run_fixture_case(
+            &simulate(&simulator).await,
+            "rust-sdk-ci-notifytest123456",
+            FixtureCase::Notifications,
+        )
+        .await
+        .unwrap();
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_set_bucket_notification_rules"), Some(&2));
+        assert!(
+            calls
+                .get("b2_get_bucket_notification_rules")
+                .copied()
+                .unwrap_or(0)
+                >= 1
+        );
         assert!(simulator.buckets().is_empty());
     }
 
