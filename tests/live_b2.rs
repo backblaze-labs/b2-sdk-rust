@@ -64,6 +64,10 @@ async fn live_large_file_upload_finish() -> FixtureResult {
 // Exercises two b2_upload_part calls, one b2_copy_part and b2_finish_large_file
 // on B2; does not cover encrypted copies or retries. Three 5,000,001-byte
 // parts follow https://www.backblaze.com/docs/cloud-storage-create-large-files-with-the-native-api
+// The three-part round trip has a 90-second timeout; setup and cleanup have
+// separate 90-second caps. The live job runs six fixtures with three test
+// threads under one 8-minute limit: two full 90-second round-trip waves use
+// 3 minutes, leaving 5 minutes for authorization, setup and cleanup.
 #[tokio::test]
 #[ignore = "requires a throwaway B2 account with bucket and file permissions"]
 async fn live_large_file_copy_finish() -> FixtureResult {
@@ -530,31 +534,47 @@ async fn clean_up(client: &Client, name: &str) -> FixtureResult {
         .iter()
         .any(|(_, file_name)| file_name == "key-fixture")
     {
-        let keys = client.keys().list(Some(100))?;
-        pin_mut!(keys);
-        let mut fixture_keys = Vec::new();
-        while let Some(key) = keys.try_next().await? {
-            if key.key_name == name && key.bucket_id.as_ref() == Some(&bucket.bucket_id) {
-                fixture_keys.push(key.application_key_id);
+        let fixture_keys: Result<_, b2_sdk::Error> = async {
+            let keys = client.keys().list(Some(100))?;
+            pin_mut!(keys);
+            let mut fixture_keys = Vec::new();
+            while let Some(key) = keys.try_next().await? {
+                if key.key_name == name && key.bucket_id.as_ref() == Some(&bucket.bucket_id) {
+                    fixture_keys.push(key.application_key_id);
+                }
             }
+            Ok(fixture_keys)
         }
-        for id in fixture_keys {
-            client.keys().delete(&id).await?;
+        .await;
+        match fixture_keys {
+            Ok(ids) => {
+                for id in ids {
+                    client.keys().delete(&id).await?;
+                }
+            }
+            Err(error) => eprintln!(
+                "Could not list fixture keys for {name}: {}",
+                live_diagnostic(&error)
+            ),
         }
     }
     if uploaded
         .iter()
         .any(|(_, file_name)| file_name == "notification-fixture")
-        && !client
-            .buckets()
-            .notification_rules(&bucket.bucket_id)
-            .await?
-            .is_empty()
     {
-        client
-            .buckets()
-            .set_notification_rules(&bucket.bucket_id, vec![])
-            .await?;
+        match client.buckets().notification_rules(&bucket.bucket_id).await {
+            Ok(rules) if !rules.is_empty() => {
+                client
+                    .buckets()
+                    .set_notification_rules(&bucket.bucket_id, vec![])
+                    .await?;
+            }
+            Err(error) => eprintln!(
+                "Could not read fixture notification rules for {name}: {}",
+                live_diagnostic(&error)
+            ),
+            _ => {}
+        }
     }
     // The simulator stores starts separately; B2 may also report them in version listings.
     let unfinished = files.list_unfinished_large_files(&bucket.bucket_id, None)?;
@@ -608,6 +628,7 @@ mod simulator_checks {
     use super::*;
     use b2_sdk::transport::{HttpTransport, RequestBody, ResponseBody, ScriptedFailure, Simulator};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     async fn simulate(simulator: &Simulator) -> Client {
         Client::new(
@@ -805,6 +826,194 @@ mod simulator_checks {
                 .unwrap_or(0)
                 >= 1
         );
+        assert!(simulator.buckets().is_empty());
+    }
+
+    async fn seed_stale_file(client: &Client, bucket: &BucketId, name: &str) {
+        client
+            .files()
+            .upload(
+                bucket,
+                name,
+                Bytes::from_static(PAYLOAD),
+                UploadOptions::default(),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn seed_stale_notification(client: &Client, bucket: &BucketId) {
+        seed_stale_file(client, bucket, "notification-fixture").await;
+        let rule = NotificationRule::new(
+            "sdk-live-notification",
+            vec![NotificationEvent::ObjectCreatedUpload],
+            NotificationTarget::Webhook(WebhookTarget::new("https://example.com/b2-rust-ci")),
+        );
+        client
+            .buckets()
+            .set_notification_rules(bucket, vec![rule])
+            .await
+            .unwrap();
+    }
+
+    #[derive(Debug)]
+    struct TrackRuleClear(Simulator, Arc<AtomicBool>);
+
+    impl HttpTransport for TrackRuleClear {
+        fn execute_upload(
+            &self,
+            req: http::Request<RequestBody>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            self.0.execute_upload(req)
+        }
+
+        fn execute(
+            &self,
+            req: http::Request<Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            if req
+                .uri()
+                .path()
+                .ends_with("/b2_set_bucket_notification_rules")
+            {
+                let body: serde_json::Value = serde_json::from_slice(req.body()).unwrap();
+                if body["eventNotificationRules"] == serde_json::json!([]) {
+                    self.1.store(true, Ordering::SeqCst);
+                }
+            }
+            self.0.execute(req)
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_reaps_stale_key_and_notification_fixtures() {
+        let simulator = Simulator::new();
+        let name = "rust-sdk-ci-stalefixture1234";
+        let bucket = simulator.seed(name);
+        let setup = simulate(&simulator).await;
+        seed_stale_file(&setup, &bucket, "key-fixture").await;
+        seed_stale_notification(&setup, &bucket).await;
+        let options = CreateKeyOptions::builder(vec![Capability::ReadFiles])
+            .with_bucket_id(bucket)
+            .build()
+            .unwrap();
+        let created = setup.keys().create(name, options).await.unwrap();
+        let key_id = created.key.application_key_id;
+        let rule_cleared = Arc::new(AtomicBool::new(false));
+        let cleanup = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_transport(Arc::new(TrackRuleClear(
+                    simulator.clone(),
+                    rule_cleared.clone(),
+                ))),
+        )
+        .await
+        .unwrap();
+
+        clean_up(&cleanup, name).await.unwrap();
+
+        let keys = setup.keys().list(Some(100)).unwrap();
+        pin_mut!(keys);
+        while let Some(key) = keys.try_next().await.unwrap() {
+            assert_ne!(key.application_key_id, key_id);
+        }
+        assert!(rule_cleared.load(Ordering::SeqCst));
+        assert_eq!(simulator.calls().get("b2_delete_key"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cleanup_continues_when_key_listing_is_denied() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_list_keys",
+            1,
+            403,
+            "access_denied",
+            "listKeys unavailable",
+        )]);
+        let name = "rust-sdk-ci-keydenied1234567";
+        let bucket = simulator.seed(name);
+        let client = simulate(&simulator).await;
+        seed_stale_file(&client, &bucket, "key-fixture").await;
+
+        clean_up(&client, name).await.unwrap();
+
+        assert_eq!(simulator.calls().get("b2_list_keys"), Some(&1));
+        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cleanup_continues_when_notification_read_is_denied() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_get_bucket_notification_rules",
+            1,
+            403,
+            "access_denied",
+            "readBucketNotifications unavailable",
+        )]);
+        let name = "rust-sdk-ci-notifydenied1234";
+        let bucket = simulator.seed(name);
+        let client = simulate(&simulator).await;
+        seed_stale_notification(&client, &bucket).await;
+
+        clean_up(&client, name).await.unwrap();
+
+        assert_eq!(
+            simulator.calls().get("b2_get_bucket_notification_rules"),
+            Some(&1)
+        );
+        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_notification_roundtrip_clears_rule_during_cleanup() {
+        let simulator = Simulator::new().with_failures(vec![ScriptedFailure::new(
+            "b2_get_bucket_notification_rules",
+            1,
+            403,
+            "access_denied",
+            "simulated interrupted roundtrip",
+        )]);
+        let name = "rust-sdk-ci-notifyfailed1234";
+        let rule_cleared = Arc::new(AtomicBool::new(false));
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_transport(Arc::new(TrackRuleClear(
+                    simulator.clone(),
+                    rule_cleared.clone(),
+                ))),
+        )
+        .await
+        .unwrap();
+        let error = run_fixture_case(&client, name, FixtureCase::Notifications)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.downcast_ref::<b2_sdk::Error>().unwrap().status(),
+            Some(403)
+        );
+        assert_eq!(
+            simulator.calls().get("b2_set_bucket_notification_rules"),
+            Some(&2)
+        );
+        assert!(rule_cleared.load(Ordering::SeqCst));
         assert!(simulator.buckets().is_empty());
     }
 
