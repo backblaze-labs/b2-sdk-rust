@@ -72,7 +72,7 @@ impl HttpTransport for Mock {
             *self.auth_count.lock().unwrap() += 1;
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             });
         }
@@ -316,7 +316,7 @@ impl HttpTransport for RaceMock {
         if req.uri().path().ends_with("b2_authorize_account") {
             return Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             });
         }

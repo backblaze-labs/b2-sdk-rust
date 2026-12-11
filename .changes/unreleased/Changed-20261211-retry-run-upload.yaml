@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** The retry::run_upload executor is now internal; use typed upload operations. Target release: 0.1.0."

@@ -23,7 +23,7 @@ async fn setup() -> (Client, Simulator, BucketId) {
 }
 
 async fn start(client: &Client, bucket: &BucketId) -> FileId {
-    let response = client.send_api("b2_start_large_file", Bytes::from(
+    let response = client.post_json("b2_start_large_file", Bytes::from(
         serde_json::json!({"bucketId":bucket,"fileName":"unfinished","contentType":"b2/x-auto"}).to_string()
     )).await.unwrap();
     assert!(response.status().is_success());
@@ -38,7 +38,7 @@ async fn cancel_large_file_removes_unfinished_upload() {
     client.files().cancel_large_file(&id).await.unwrap();
     assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_parts",
             Bytes::from(serde_json::json!({"fileId":id}).to_string()),
         )
@@ -99,7 +99,7 @@ async fn list_parts_follows_pages_and_returns_part_metadata() {
     let (client, sim, bucket) = setup().await;
     let id = start(&client, &bucket).await;
     let url = client
-        .send_api(
+        .post_json(
             "b2_get_upload_part_url",
             Bytes::from(serde_json::json!({"fileId":id}).to_string()),
         )

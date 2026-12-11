@@ -173,6 +173,7 @@ impl ClientOptions {
 
     /// Relaxes host validation to permit `http`, non-443 ports and any host. For the in-crate
     /// simulator only — never a production option.
+    #[cfg_attr(docsrs, doc(cfg(feature = "simulator")))]
     #[cfg(any(debug_assertions, feature = "simulator"))]
     ///
     /// ```
@@ -398,12 +399,14 @@ impl Client {
     }
 
     /// Access file operations.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     pub fn files(&self) -> crate::files::FilesClient {
         crate::files::FilesClient::new(self.clone())
     }
 
     /// Access native download URL and authorization operations.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     pub fn urls(&self) -> crate::urls::UrlClient {
         crate::urls::UrlClient::new(self.clone())
@@ -423,6 +426,7 @@ impl Client {
     ///
     /// Returns `None` when the ID is absent, its name is unavailable, or the key is unrestricted.
     /// This performs no request. Custom transports and session stores are trusted inputs.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     pub fn allowed_bucket_ref(
         &self,
@@ -439,6 +443,7 @@ impl Client {
     }
 
     /// Access application-key operations.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     pub fn keys(&self) -> crate::keys::KeysClient {
         crate::keys::KeysClient::new(self.clone())
@@ -771,7 +776,11 @@ impl Client {
     ///
     /// A success or a non-retryable HTTP status is returned as `Ok(response)` for the caller to
     /// classify; a transport/timeout failure or an exhausted retryable status returns `Err`.
-    pub async fn send_api(&self, endpoint: &str, body: Bytes) -> Result<Response<Bytes>, Error> {
+    pub(crate) async fn send_api(
+        &self,
+        endpoint: &str,
+        body: Bytes,
+    ) -> Result<Response<Bytes>, Error> {
         self.send_api_versioned(4, endpoint, body).await
     }
 
@@ -1314,7 +1323,7 @@ mod operation_tests {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if request.uri().path().ends_with("/b2_authorize_account") {
                 Response::new(Bytes::from_static(include_bytes!(
-                    "../tests/fixtures/v4/authorize_account_master.json"
+                    "transport/fixtures/authorize_account_master.json"
                 )))
             } else {
                 let token = request.headers()[header::AUTHORIZATION].to_str().unwrap();
@@ -1402,7 +1411,7 @@ mod operation_tests {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             assert!(request.uri().path().ends_with("/b2_authorize_account"));
             Box::pin(std::future::ready(Ok(Response::new(Bytes::from_static(
-                include_bytes!("../tests/fixtures/v4/authorize_account_master.json"),
+                include_bytes!("transport/fixtures/authorize_account_master.json"),
             )))))
         }
 

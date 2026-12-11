@@ -23,7 +23,7 @@ impl HttpTransport for Mock {
         let path = request.uri().path().to_owned();
         let response = if path.ends_with("b2_authorize_account") {
             Response::new(Bytes::copy_from_slice(include_bytes!(
-                "fixtures/v4/authorize_account_master.json"
+                "../src/transport/fixtures/authorize_account_master.json"
             )))
         } else {
             self.requests.lock().unwrap().push((
@@ -131,7 +131,7 @@ async fn range_header_forms_and_invalid_offsets() {
             let path = request.uri().path();
             let response = if path.ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 )))
             } else {
                 let range = request
@@ -245,7 +245,7 @@ async fn range_validation_rejects_bad_replies() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if req.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 )))
             } else {
                 *self.calls.lock().unwrap() += 1;
@@ -350,7 +350,7 @@ async fn checksum_verification_full_partial_and_large() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if request.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 )))
             } else {
                 let mut builder = Response::builder()
@@ -513,7 +513,7 @@ async fn partial_range_not_verified() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if req.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 )))
             } else {
                 let at_zero = req.headers().get("range").is_some_and(|v| v == "bytes=0-1");
@@ -602,7 +602,7 @@ async fn range_past_end_yields_empty_stream() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             let response = if req.uri().path().ends_with("b2_authorize_account") {
                 Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 )))
             } else {
                 Response::builder().status(416).body(Bytes::new()).unwrap()
@@ -656,7 +656,7 @@ async fn midstream_failure_resumes_at_offset_by_id() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -828,7 +828,7 @@ async fn resume_without_file_id_surfaces_error_once() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -912,7 +912,7 @@ async fn download_drop_cancels_response_body() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -970,7 +970,7 @@ async fn download_refreshes_once_and_classifies_404() {
             self.auth.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1043,7 +1043,7 @@ async fn missing_content_length_rejected_before_body() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1094,7 +1094,7 @@ async fn initial_transient_download_retries_without_reauthorizing() {
             self.auth.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1165,7 +1165,7 @@ async fn retry_budget_is_shared_across_initial_and_resume_requests() {
             self.auth.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1248,7 +1248,7 @@ async fn download_metadata_decodes_info_headers() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1341,7 +1341,7 @@ async fn download_rejects_non_200_206_success_status() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1397,7 +1397,7 @@ async fn resume_rejects_changed_total_before_yielding_bytes() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1483,7 +1483,7 @@ async fn resume_before_first_byte_accepts_whole_object_but_rejects_changed_total
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1587,7 +1587,7 @@ async fn bounded_range_resume(
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1712,7 +1712,7 @@ async fn short_body_eof_resumes_by_id() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1842,7 +1842,7 @@ async fn range_longer_than_remaining_is_clamped() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             Box::pin(async {
                 Ok(Response::new(Bytes::copy_from_slice(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }
@@ -1938,7 +1938,7 @@ impl HttpTransport for DownloadDenial {
         let response = if auth {
             *self.auth.lock().unwrap() += 1;
             Response::new(Bytes::copy_from_slice(include_bytes!(
-                "fixtures/v4/authorize_account_master.json"
+                "../src/transport/fixtures/authorize_account_master.json"
             )))
         } else {
             *self.calls.lock().unwrap() += 1;
@@ -2095,7 +2095,7 @@ async fn unreadable_download_error_body_returns_transport_error_without_refreshi
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async {
                 Ok(Response::new(Bytes::from_static(include_bytes!(
-                    "fixtures/v4/authorize_account_master.json"
+                    "../src/transport/fixtures/authorize_account_master.json"
                 ))))
             })
         }

@@ -16,6 +16,7 @@ pub enum CallClass {
     /// A transfer. 20 tries.
     Transfer,
     /// A Preview upload. 20 tries.
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     Upload,
 }
@@ -73,6 +74,7 @@ pub struct RetryPolicy {
     /// Total tries for a download or upload (R5).
     pub transfer_tries: u32,
     /// How many fresh upload URLs an upload may fetch before giving up (R7).
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
     #[cfg(feature = "unstable-data-plane")]
     pub upload_url_attempts: u32,
     /// First backoff delay; doubles each try (R5).

@@ -19,6 +19,10 @@ pub const FIXTURES: &[&str] = &[
 
 /// Path of a fixture file.
 pub fn path(name: &str) -> PathBuf {
+    if name == "authorize_account_master" {
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/transport/fixtures/authorize_account_master.json");
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v4")
         .join(format!("{name}.json"))

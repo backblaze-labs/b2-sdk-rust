@@ -16,11 +16,13 @@ pub mod error_body;
 pub(crate) mod file_wire;
 
 /// File responses for the Preview data-plane APIs.
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
 #[cfg(feature = "unstable-data-plane")]
 pub mod file {
     pub use super::file_wire::{FileVersion, ListFileNamesResponse};
 }
 
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-data-plane")))]
 #[cfg(feature = "unstable-data-plane")]
 pub mod upload;
 

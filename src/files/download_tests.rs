@@ -22,7 +22,7 @@ impl HttpTransport for RangeNotSatisfiable {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         assert!(request.uri().path().ends_with("/b2_authorize_account"));
         let body = Bytes::from_static(include_bytes!(
-            "../../tests/fixtures/v4/authorize_account_master.json"
+            "../transport/fixtures/authorize_account_master.json"
         ));
         Box::pin(async move { Ok(Response::new(body)) })
     }
@@ -201,7 +201,7 @@ async fn repeated_short_resume_responses_share_the_request_budget() {
         ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
             assert!(request.uri().path().ends_with("/b2_authorize_account"));
             let body = Bytes::from_static(include_bytes!(
-                "../../tests/fixtures/v4/authorize_account_master.json"
+                "../transport/fixtures/authorize_account_master.json"
             ));
             Box::pin(async move { Ok(Response::new(body)) })
         }

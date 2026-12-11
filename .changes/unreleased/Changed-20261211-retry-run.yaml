@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** The retry::run executor is now internal; use typed client operations and RetryPolicy. Target release: 0.1.0."

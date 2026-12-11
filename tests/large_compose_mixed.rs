@@ -300,7 +300,7 @@ async fn assert_compose_orphan_id(
     error: &b2_sdk::Error,
 ) {
     let response = client
-        .send_api(
+        .post_json(
             "b2_list_unfinished_large_files",
             bytes::Bytes::from(serde_json::json!({"bucketId": bucket}).to_string()),
         )

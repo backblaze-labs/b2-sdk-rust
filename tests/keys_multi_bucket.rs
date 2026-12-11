@@ -17,7 +17,7 @@ impl HttpTransport for Mock {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         let path = request.uri().path().to_owned();
         let body = if path.ends_with("b2_authorize_account") {
-            include_str!("fixtures/v4/authorize_account_master.json")
+            include_str!("../src/transport/fixtures/authorize_account_master.json")
         } else {
             self.0
                 .lock()

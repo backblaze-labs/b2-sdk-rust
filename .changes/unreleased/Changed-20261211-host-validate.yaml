@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** The transport::host::validate helper is now internal; configure HostPolicy through ClientOptions. Target release: 0.1.0."

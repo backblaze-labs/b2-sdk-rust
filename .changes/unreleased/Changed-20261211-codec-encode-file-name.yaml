@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** The codec::encode_file_name helper is now internal; use typed file operations. Target release: 0.1.0."

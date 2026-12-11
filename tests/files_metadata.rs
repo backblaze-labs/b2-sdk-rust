@@ -18,7 +18,7 @@ impl HttpTransport for Mock {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         let path = request.uri().path().to_owned();
         let body = if path.ends_with("b2_authorize_account") {
-            include_str!("fixtures/v4/authorize_account_master.json")
+            include_str!("../src/transport/fixtures/authorize_account_master.json")
         } else {
             assert!(
                 !request
@@ -94,7 +94,7 @@ async fn info_by_name_exact_match_and_not_found() {
                     .any(|h| h.as_str().starts_with("x-bz-server-side-encryption"))
             );
             let body = if path.ends_with("b2_authorize_account") {
-                include_str!("fixtures/v4/authorize_account_master.json").to_owned()
+                include_str!("../src/transport/fixtures/authorize_account_master.json").to_owned()
             } else {
                 self.calls
                     .lock()
@@ -244,7 +244,7 @@ async fn info_refreshes_once_on_expired_token() {
                 self.auth.fetch_add(1, Ordering::SeqCst);
                 (
                     200,
-                    include_str!("fixtures/v4/authorize_account_master.json"),
+                    include_str!("../src/transport/fixtures/authorize_account_master.json"),
                 )
             } else {
                 assert_eq!(path, "/b2api/v4/b2_get_file_info");
@@ -326,7 +326,7 @@ async fn info_server_error_is_classified_without_customer_key_headers() {
             let (status, body) = if path.ends_with("b2_authorize_account") {
                 (
                     200,
-                    include_str!("fixtures/v4/authorize_account_master.json"),
+                    include_str!("../src/transport/fixtures/authorize_account_master.json"),
                 )
             } else {
                 *self.0.lock().unwrap() += 1;
@@ -391,7 +391,7 @@ async fn metadata_rejects_malformed_success_and_propagates_api_failure() {
             let (status, body) = match req.uri().path() {
                 "/b2api/v4/b2_authorize_account" => (
                     200,
-                    include_str!("fixtures/v4/authorize_account_master.json"),
+                    include_str!("../src/transport/fixtures/authorize_account_master.json"),
                 ),
                 "/b2api/v4/b2_get_file_info" => (200, r#"{"fileId":"file-id"}"#),
                 "/b2api/v4/b2_list_file_names" => {

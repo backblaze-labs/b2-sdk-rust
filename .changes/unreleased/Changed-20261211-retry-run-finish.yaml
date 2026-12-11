@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** The retry::run_finish executor is now internal; use typed large-file operations. Target release: 0.1.0."

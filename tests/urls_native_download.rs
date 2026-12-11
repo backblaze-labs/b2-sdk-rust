@@ -26,7 +26,7 @@ impl HttpTransport for Mock {
         let response = if path.ends_with("b2_authorize_account") {
             let mut count = self.auth_count.lock().unwrap();
             *count += 1;
-            let fixture = include_str!("fixtures/v4/authorize_account_master.json");
+            let fixture = include_str!("../src/transport/fixtures/authorize_account_master.json");
             let fixture = if *count > 1 {
                 fixture.replace("f000.backblazeb2.com", "f001.backblazeb2.com")
             } else {

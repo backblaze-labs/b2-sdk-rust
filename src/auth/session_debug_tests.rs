@@ -1,7 +1,7 @@
 #[test]
 fn session_debug_redacts_credentials_in_endpoints() {
     let response: crate::types::auth::AuthorizeAccountResponse = serde_json::from_str(
-        include_str!("../../tests/fixtures/v4/authorize_account_master.json"),
+        include_str!("../transport/fixtures/authorize_account_master.json"),
     )
     .unwrap();
     let session = super::AuthSession::new(

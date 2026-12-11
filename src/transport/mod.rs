@@ -17,12 +17,14 @@ pub use host::HostPolicy;
 
 #[cfg(feature = "reqwest-backend")]
 mod reqwest_backend;
+#[cfg_attr(docsrs, doc(cfg(feature = "reqwest-backend")))]
 #[cfg(feature = "reqwest-backend")]
 pub use reqwest_backend::ReqwestTransport;
 
 #[cfg(any(test, feature = "simulator"))]
 mod simulator;
 
+#[cfg_attr(docsrs, doc(cfg(feature = "simulator")))]
 #[cfg(any(test, feature = "simulator"))]
 pub use simulator::{ScriptedFailure, Simulator};
 

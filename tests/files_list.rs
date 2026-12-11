@@ -20,7 +20,7 @@ impl HttpTransport for Mock {
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         let path = request.uri().path().to_owned();
         let body = if path.ends_with("b2_authorize_account") {
-            include_str!("fixtures/v4/authorize_account_master.json")
+            include_str!("../src/transport/fixtures/authorize_account_master.json")
         } else {
             self.calls
                 .lock()
@@ -84,7 +84,7 @@ impl HttpTransport for Scripted {
             self.authorizes.fetch_add(1, Ordering::SeqCst);
             (
                 200,
-                include_str!("fixtures/v4/authorize_account_master.json").to_owned(),
+                include_str!("../src/transport/fixtures/authorize_account_master.json").to_owned(),
             )
         } else {
             self.calls

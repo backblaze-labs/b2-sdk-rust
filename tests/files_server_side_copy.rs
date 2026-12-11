@@ -43,9 +43,10 @@ async fn reqwest_lost_copy_response_is_not_replayed() {
         let (mut auth, _) = listener.accept().unwrap();
         let mut input = [0u8; 8192];
         let _ = auth.read(&mut input).unwrap();
-        let mut fixture: Value =
-            serde_json::from_slice(include_bytes!("fixtures/v4/authorize_account_master.json"))
-                .unwrap();
+        let mut fixture: Value = serde_json::from_slice(include_bytes!(
+            "../src/transport/fixtures/authorize_account_master.json"
+        ))
+        .unwrap();
         fixture["apiInfo"]["storageApi"]["apiUrl"] = format!("http://{address}").into();
         fixture["apiInfo"]["storageApi"]["downloadUrl"] = format!("http://{address}").into();
         let response = fixture.to_string();
