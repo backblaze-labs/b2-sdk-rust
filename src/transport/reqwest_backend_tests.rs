@@ -494,6 +494,55 @@ fn forward_proxy_flush_propagates_backpressure_and_errors() {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
 }
 
+#[test]
+fn metered_io_forwards_flush_and_shutdown_errors() {
+    use hyper::rt::Write;
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    struct FailingWriter(bool);
+
+    impl Write for FailingWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            unreachable!()
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if !self.0 {
+                self.0 = true;
+                return Poll::Pending;
+            }
+            Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+        }
+    }
+
+    let mut metered = super::MeteredIo {
+        inner: FailingWriter(false),
+        progress: Arc::new(AtomicU64::new(0)),
+        epoch: tokio::time::Instant::now(),
+    };
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    assert!(Pin::new(&mut metered).poll_flush(&mut cx).is_pending());
+    let Poll::Ready(Err(error)) = Pin::new(&mut metered).poll_flush(&mut cx) else {
+        panic!("flush error was not forwarded");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    let Poll::Ready(Err(error)) = Pin::new(&mut metered).poll_shutdown(&mut cx) else {
+        panic!("shutdown error was not forwarded");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+}
+
 #[tokio::test]
 async fn forward_proxy_write_shutdown_reaches_the_peer() {
     use hyper::rt::Write;
