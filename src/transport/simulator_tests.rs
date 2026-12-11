@@ -53,7 +53,7 @@ async fn upload_with(
 ) -> Response<Bytes> {
     let enc = codec::encode_file_name(name).unwrap();
     let mut headers = vec![
-        ("authorization", TOKEN),
+        ("authorization", UPLOAD_TOKEN),
         ("x-bz-file-name", enc.as_str()),
         ("x-bz-content-sha1", sha),
         ("content-type", "text/plain"),
@@ -442,7 +442,7 @@ async fn put_part(sim: &Simulator, file_id: &str, n: &str, data: &[u8]) -> Respo
         "POST",
         &format!("/upload/part/{file_id}"),
         &[
-            ("authorization", TOKEN),
+            ("authorization", PART_TOKEN),
             ("x-bz-part-number", n),
             ("x-bz-content-sha1", &sha),
         ],

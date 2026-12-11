@@ -39,6 +39,8 @@ use zeroize::Zeroizing;
 
 const ORIGIN: &str = "http://b2sim.invalid";
 const TOKEN: &str = "simulator-token";
+const UPLOAD_TOKEN: &str = "simulator-upload-token";
+const PART_TOKEN: &str = "simulator-part-token";
 const ACCOUNT_ID: &str = "0123456789ab";
 const MIN_PART: usize = 5_000_000;
 const MAX_PARTS: u32 = 10_000;
@@ -467,7 +469,12 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         }
         return authorize();
     }
-    if header_str(req, "authorization") != Some(TOKEN) {
+    let required_token = match op {
+        "b2_upload_file" => UPLOAD_TOKEN,
+        "b2_upload_part" => PART_TOKEN,
+        _ => TOKEN,
+    };
+    if header_str(req, "authorization") != Some(required_token) {
         if op == "b2_download_file_by_name" {
             validate_download_grant(st, req)?;
         } else {
@@ -1108,7 +1115,7 @@ fn get_upload_url(st: &mut State, req: &Request<Bytes>) -> Handled {
     ok_json(&json!({
         "uploadUrl": format!("{ORIGIN}/upload/file/{id}"),
         "bucketId": id,
-        "authorizationToken": TOKEN,
+        "authorizationToken": UPLOAD_TOKEN,
     }))
 }
 
@@ -1609,7 +1616,7 @@ fn get_upload_part_url(st: &mut State, req: &Request<Bytes>) -> Handled {
     ok_json(&json!({
         "fileId": id,
         "uploadUrl": format!("{ORIGIN}/upload/part/{id}"),
-        "authorizationToken": TOKEN,
+        "authorizationToken": PART_TOKEN,
     }))
 }
 
