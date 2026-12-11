@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Changed:** Multipart uploads now reread replayable part ranges on retry instead of retaining part-sized buffers. Single-pass sources retain one bounded part buffer and send a trailing SHA-1 digest."

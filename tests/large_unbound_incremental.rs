@@ -173,8 +173,8 @@ async fn uneven_stream_chunks_produce_exact_part_headers_and_ordered_finish() {
     assert_eq!(
         *capture.parts.lock().unwrap(),
         vec![
-            ("1".into(), "5000000".into(), first.into()),
-            ("2".into(), "1".into(), last.into())
+            ("1".into(), "5000040".into(), "hex_digits_at_end".into()),
+            ("2".into(), "41".into(), "hex_digits_at_end".into())
         ]
     );
     assert_eq!(

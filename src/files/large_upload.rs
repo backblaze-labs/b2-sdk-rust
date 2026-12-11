@@ -10,7 +10,108 @@ use futures_util::StreamExt;
 use http::{HeaderValue, Request, header};
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
+use std::sync::Arc;
 use std::time::Duration;
+
+enum PartPayload {
+    Replayable {
+        source: Arc<dyn UploadBody>,
+        offset: u64,
+        length: usize,
+    },
+    Buffered(Bytes),
+}
+
+async fn part_attempt_body(
+    payload: &PartPayload,
+    digest: &str,
+    meter: Option<crate::progress::Meter>,
+    consumed: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(RequestBody, usize, &'static str), Error> {
+    match payload {
+        PartPayload::Buffered(bytes) => {
+            let bytes = bytes.clone();
+            let size = bytes.len();
+            let suffix = Bytes::copy_from_slice(digest.as_bytes());
+            let stream = futures_util::stream::iter([bytes, suffix]).enumerate().map(
+                move |(index, bytes)| {
+                    if index == 0 {
+                        if let Some(meter) = &meter {
+                            meter.observe(bytes.len() as u64);
+                        }
+                    } else {
+                        consumed.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    Ok(bytes)
+                },
+            );
+            Ok((Box::pin(stream), size + 40, "hex_digits_at_end"))
+        }
+        PartPayload::Replayable {
+            source,
+            offset,
+            length,
+        } => {
+            let stream = source.open().await.map_err(|e| {
+                Error::stream_io("reopening upload body failed").with_source(Box::new(e))
+            })?;
+            let size = *length;
+            let expected = digest.to_owned();
+            let state = (stream, *offset, size, Sha1::new());
+            let stream = futures_util::stream::try_unfold(
+                state,
+                move |(mut stream, mut skip, mut left, mut hash)| {
+                    let expected = expected.clone();
+                    let consumed = consumed.clone();
+                    let meter = meter.clone();
+                    async move {
+                        if left == 0 {
+                            return Ok(None);
+                        }
+                        loop {
+                            let chunk = stream.next().await.transpose()?.ok_or_else(|| {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::UnexpectedEof,
+                                    "reopened upload body shorter than part range",
+                                )
+                            })?;
+                            let chunk = if skip >= chunk.len() as u64 {
+                                skip -= chunk.len() as u64;
+                                continue;
+                            } else {
+                                let start = skip as usize;
+                                skip = 0;
+                                chunk.slice(start..)
+                            };
+                            let take = left.min(chunk.len());
+                            let chunk = chunk.slice(..take);
+                            if chunk.is_empty() {
+                                continue;
+                            }
+                            hash.update(&chunk);
+                            left -= take;
+                            if let Some(meter) = &meter {
+                                meter.observe(take as u64);
+                            }
+                            if left == 0 {
+                                let actual = Sha1Digest(hash.clone().finalize().into()).to_string();
+                                if actual != expected {
+                                    return Err(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        "upload source changed during part retry",
+                                    ));
+                                }
+                                consumed.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                            return Ok(Some((chunk, (stream, skip, left, hash))));
+                        }
+                    }
+                },
+            );
+            Ok((Box::pin(stream), size, "prehashed"))
+        }
+    }
+}
 
 const LARGE_FILE_LIMIT_BYTES: u64 = 10_000_000_000_000;
 
@@ -1156,6 +1257,7 @@ impl FilesClient {
             reused_parts,
             progress,
         } = settings;
+        let replay_source = body.reopen();
         let mut source = body
             .open()
             .await
@@ -1177,8 +1279,12 @@ impl FilesClient {
                     .await
                     .map_err(|_| Error::stream_io("multipart scheduler stopped"))?;
                 let expected = remaining.min(part_size as u64) as usize;
-                let mut part = BytesMut::with_capacity(expected);
-                while part.len() < expected {
+                let mut part = replay_source
+                    .is_none()
+                    .then(|| BytesMut::with_capacity(expected));
+                let mut part_hash = Sha1::new();
+                let mut read = 0;
+                while read < expected {
                     if remainder.is_empty() {
                         remainder = match next_source_chunk(&mut source, tasks).await? {
                             Some(Ok(chunk)) => chunk,
@@ -1196,12 +1302,16 @@ impl FilesClient {
                             continue;
                         }
                     }
-                    let count = (expected - part.len()).min(remainder.len());
-                    part.extend_from_slice(&remainder.split_to(count));
+                    let count = (expected - read).min(remainder.len());
+                    let chunk = remainder.split_to(count);
+                    part_hash.update(&chunk);
+                    whole_hash.update(&chunk);
+                    if let Some(part) = &mut part {
+                        part.extend_from_slice(&chunk);
+                    }
+                    read += count;
                 }
-                let part = part.freeze();
-                whole_hash.update(&part);
-                let digest = Sha1Digest(Sha1::digest(&part).into()).to_string();
+                let digest = Sha1Digest(part_hash.finalize().into()).to_string();
                 let number = hashes.len() as u32 + 1;
                 hashes.push(digest.clone());
                 if let Some((stored_length, stored_digest)) =
@@ -1223,13 +1333,22 @@ impl FilesClient {
                 let file_id = id.clone();
                 let headers = secure_headers.cloned();
                 let progress = progress.clone();
+                let payload = match (&replay_source, part) {
+                    (Some(source), _) => PartPayload::Replayable {
+                        source: source.clone(),
+                        offset: length - remaining,
+                        length: expected,
+                    },
+                    (None, Some(part)) => PartPayload::Buffered(part.freeze()),
+                    (None, None) => unreachable!("single-pass part has a buffer"),
+                };
                 tasks.spawn(async move {
                     let _permit = permit;
                     client
                         .send_large_part(
                             &file_id,
                             number,
-                            part,
+                            payload,
                             &digest,
                             headers.as_ref(),
                             progress,
@@ -1542,7 +1661,7 @@ impl FilesClient {
                         .send_large_part(
                             &file_id,
                             number,
-                            current,
+                            PartPayload::Buffered(current),
                             &digest,
                             headers.as_ref(),
                             progress,
@@ -1611,7 +1730,7 @@ impl FilesClient {
         &self,
         id: &FileId,
         number: u32,
-        bytes: Bytes,
+        payload: PartPayload,
         digest: &str,
         secure_headers: Option<&http::HeaderMap>,
         progress: Option<crate::progress::Reporter>,
@@ -1659,31 +1778,32 @@ impl FilesClient {
                 })
             },
             |endpoint: PartEndpoint, _| {
-                let bytes = bytes.clone();
+                let payload = &payload;
                 let meter = meter.clone();
                 async move {
                     let mut token = HeaderValue::from_str(endpoint.token.expose())
                         .map_err(|_| Error::invalid_config("invalid part token"))?;
                     token.set_sensitive(true);
+                    let consumed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let (stream, content_length, sha1_header) =
+                        part_attempt_body(payload, digest, meter, consumed.clone()).await?;
                     let mut request = Request::post(&endpoint.url)
                         .header(header::AUTHORIZATION, token)
-                        .header(header::CONTENT_LENGTH, bytes.len())
+                        .header(header::CONTENT_LENGTH, content_length)
                         .header("x-bz-part-number", number)
-                        .header("x-bz-content-sha1", digest);
+                        .header(
+                            "x-bz-content-sha1",
+                            if sha1_header == "prehashed" {
+                                digest
+                            } else {
+                                sha1_header
+                            },
+                        );
                     if let Some(headers) = secure_headers {
                         for (name, value) in headers {
                             request = request.header(name, value);
                         }
                     }
-                    let consumed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let body_consumed = consumed.clone();
-                    let stream = Box::pin(futures_util::stream::once(async move {
-                        body_consumed.store(true, std::sync::atomic::Ordering::Release);
-                        if let Some(meter) = &meter {
-                            meter.observe(bytes.len() as u64);
-                        }
-                        Ok(bytes)
-                    })) as RequestBody;
                     let response =
                         self.client
                             .execute_upload(request.body(stream).map_err(|_| {

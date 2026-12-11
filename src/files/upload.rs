@@ -72,9 +72,10 @@ impl std::ops::Deref for UploadResult {
 /// A replayable source must return the same bytes on every open until the upload completes.
 /// A supplied checksum must match the source bytes. Unknown-length sources are buffered in
 /// bounded slabs; source read errors remain available through the returned error's source.
-/// For known-length single-pass multipart uploads, the SDK reads the source once.
-/// It can retry buffered parts without reopening the source. A real finish digest can verify
-/// the streamed bytes even when the SDK starts the upload without a whole-file SHA-1.
+/// For known-length multipart uploads, `reopen` opts into prehashed, reread-on-retry parts.
+/// Known-length single-pass multipart sources retry buffered parts without reopening and use
+/// trailing-hex SHA-1 on every attempt. A real finish digest can verify the streamed bytes
+/// even when the SDK starts the upload without a whole-file SHA-1.
 /// In-flight buffers are bounded by the configured concurrency and part size, in addition
 /// to caller-provided chunks.
 pub trait UploadBody: Send + Sync {
@@ -88,6 +89,11 @@ pub trait UploadBody: Send + Sync {
     fn replayable(&self) -> bool;
     /// Open a stream; open and read failures are returned to the caller.
     fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>>;
+    /// Return an owned source that can open the same bytes for every part attempt.
+    /// Single-pass sources use the default and keep one buffered part instead.
+    fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+        None
+    }
     /// A precomputed content SHA-1, if available without consuming the stream.
     fn checksum(&self) -> Option<crate::types::Sha1Digest> {
         None
@@ -113,6 +119,9 @@ impl<B: UploadBody> UploadBody for TrackedUploadBody<'_, B> {
             .store(true, std::sync::atomic::Ordering::Release);
         self.body.open()
     }
+    fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+        self.body.reopen()
+    }
 }
 
 impl UploadBody for Bytes {
@@ -121,6 +130,9 @@ impl UploadBody for Bytes {
     }
     fn replayable(&self) -> bool {
         true
+    }
+    fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+        Some(Arc::new(self.clone()))
     }
     fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
         let bytes = self.clone();
@@ -223,6 +235,9 @@ impl UploadBody for UploadFile {
     }
     fn replayable(&self) -> bool {
         true
+    }
+    fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+        Some(Arc::new(self.clone()))
     }
     fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
         Box::pin(async move {

@@ -167,8 +167,9 @@ The specs chose these on purpose; do not "fix" them toward blazer.
   request carries at most 5 GB. spec: `files-upload`; tests: `upload_sends_exact_content_length`,
   `upload_sha1_header_matches_body`.
 - When the SHA-1 is unknown up front, `X-Bz-Content-Sha1: hex_digits_at_end` appends the digest after the
-  body. It is used only for seekable, known-size sources; an unknown-length stream is buffered per chunk so
-  the part SHA-1 and exact length are known before the request. spec: `files-upload`,
+  body. Known-length single-pass multipart sources retain one part buffer and send its digest as trailing
+  hex on each retry. Replayable sources prehash and reopen the part range on retry. Unknown-length streams
+  remain buffered per chunk. spec: `files-upload`,
   `large-unbound-incremental`; tests: `hex_digits_at_end`, `stream_part_retry_from_buffer`.
 - The file name is percent-encoded with `%20` for a space and `/` kept literal (blazer sends `+`). spec:
   `files-upload`; test: `upload_percent_encodes_name_with_space_and_unicode`.

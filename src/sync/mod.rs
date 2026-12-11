@@ -709,7 +709,7 @@ fn unsupported_platform_sync() -> Result<SyncResult, SyncError> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct SyncBody {
     root: std::sync::Arc<cap_std::fs::Dir>,
     relative: std::path::PathBuf,
@@ -724,6 +724,9 @@ impl crate::files::upload::UploadBody for SyncBody {
     }
     fn replayable(&self) -> bool {
         true
+    }
+    fn reopen(&self) -> Option<std::sync::Arc<dyn crate::files::upload::UploadBody>> {
+        Some(std::sync::Arc::new(self.clone()))
     }
     fn checksum(&self) -> Option<crate::types::Sha1Digest> {
         Some(self.digest)

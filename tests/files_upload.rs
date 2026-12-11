@@ -9,6 +9,223 @@ use futures_util::StreamExt;
 use http::{Request, Response};
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn replayable_multipart_retry_reopens_source() {
+    use b2_sdk::UploadBody;
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+    #[derive(Clone)]
+    struct ReplayBody(Arc<std::sync::atomic::AtomicUsize>);
+    impl UploadBody for ReplayBody {
+        fn len(&self) -> Option<u64> {
+            Some(5_000_001)
+        }
+        fn replayable(&self) -> bool {
+            true
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Ok(Box::pin(futures_util::stream::iter([
+                    Ok(Bytes::from(vec![7; 5_000_000])),
+                    Ok(Bytes::from_static(b"x")),
+                ])) as RequestBody)
+            })
+        }
+        fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+            Some(Arc::new(self.clone()))
+        }
+    }
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_upload_part",
+        1,
+        503,
+        "service_unavailable",
+        "busy",
+    )]);
+    let bucket = sim.seed("reopen-multipart");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    client
+        .files()
+        .upload(
+            &bucket,
+            "retry",
+            ReplayBody(opens.clone()),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .concurrency(1)
+                .resume(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&3));
+    assert!(
+        opens.load(std::sync::atomic::Ordering::SeqCst) >= 4,
+        "each retry must reopen the source after the prehash read"
+    );
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn single_pass_multipart_retry_uses_trailing_sha1() {
+    use b2_sdk::UploadBody;
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+    #[derive(Debug)]
+    struct AssertTrailing(Simulator);
+    impl HttpTransport for AssertTrailing {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            self.0.execute(request)
+        }
+        fn execute_upload(
+            &self,
+            request: Request<RequestBody>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            assert_eq!(request.headers()["x-bz-content-sha1"], "hex_digits_at_end");
+            assert!(
+                request.headers()["content-length"]
+                    .to_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap()
+                    >= 41
+            );
+            self.0.execute_upload(request)
+        }
+    }
+    struct StreamBody(Mutex<Option<RequestBody>>);
+    impl UploadBody for StreamBody {
+        fn len(&self) -> Option<u64> {
+            Some(5_000_001)
+        }
+        fn replayable(&self) -> bool {
+            false
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().take().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::AlreadyExists, "stream reopened")
+                })
+            })
+        }
+    }
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_upload_part",
+        1,
+        503,
+        "service_unavailable",
+        "busy",
+    )]);
+    let bucket = sim.seed("single-pass-trailing");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(AssertTrailing(sim.clone())))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let stream: RequestBody = Box::pin(futures_util::stream::iter([
+        Ok(Bytes::from(vec![7; 5_000_000])),
+        Ok(Bytes::from_static(b"x")),
+    ]));
+    let result = client
+        .files()
+        .upload(
+            &bucket,
+            "retry",
+            StreamBody(Mutex::new(Some(stream))),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .concurrency(1)
+                .resume(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.content_length, 5_000_001);
+    assert_eq!(sim.calls().get("b2_upload_part"), Some(&3));
+}
+
+#[cfg(feature = "simulator")]
+#[tokio::test(start_paused = true)]
+async fn replayable_retry_reopen_failure_returns_error() {
+    use b2_sdk::UploadBody;
+    use b2_sdk::transport::{ScriptedFailure, Simulator};
+    #[derive(Clone)]
+    struct FailsOnRetry(Arc<std::sync::atomic::AtomicUsize>);
+    impl UploadBody for FailsOnRetry {
+        fn len(&self) -> Option<u64> {
+            Some(5_000_001)
+        }
+        fn replayable(&self) -> bool {
+            true
+        }
+        fn reopen(&self) -> Option<Arc<dyn UploadBody>> {
+            Some(Arc::new(self.clone()))
+        }
+        fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+            let count = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if count == 3 {
+                    return Err(std::io::Error::other("reopen failed"));
+                }
+                Ok(Box::pin(futures_util::stream::iter([
+                    Ok(Bytes::from(vec![7; 5_000_000])),
+                    Ok(Bytes::from_static(b"x")),
+                ])) as RequestBody)
+            })
+        }
+    }
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_upload_part",
+        1,
+        503,
+        "service_unavailable",
+        "busy",
+    )]);
+    let bucket = sim.seed("reopen-failure");
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "retry",
+            FailsOnRetry(Arc::new(std::sync::atomic::AtomicUsize::new(0))),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .concurrency(1)
+                .resume(false),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert!(error.to_string().contains("reopening upload body failed"));
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+}
+
 #[derive(Debug, Default)]
 struct UploadMock {
     api: Mutex<Vec<(String, serde_json::Value)>>,
