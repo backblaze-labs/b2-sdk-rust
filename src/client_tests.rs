@@ -82,6 +82,28 @@ async fn client_inner_debug_redacts_api_base_userinfo() {
 }
 
 #[tokio::test]
+async fn fresh_clients_have_distinct_retry_delays() {
+    let mut delays = Vec::new();
+    for _ in 0..2 {
+        let client = Client::new(
+            "test-id",
+            "test-secret",
+            ClientOptions::new().transport(Arc::new(Canned::new((200, MASTER), (200, "{}")))),
+        )
+        .await
+        .unwrap();
+        let mut jitter = crate::retry::policy::Jitter::new(client.inner.next_seed());
+        let policy = RetryPolicy {
+            base: Duration::from_secs(1_000_000),
+            cap: Duration::from_secs(2_000_000),
+            ..RetryPolicy::default()
+        };
+        delays.push(policy.jittered(policy.backoff(1), jitter.next_unit()));
+    }
+    assert_ne!(delays[0], delays[1]);
+}
+
+#[tokio::test]
 async fn cloned_clients_assign_distinct_retry_seeds() {
     let transport = Canned::new((200, MASTER), (200, "{}"));
     let client = Client::new(
