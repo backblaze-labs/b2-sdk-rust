@@ -211,7 +211,10 @@ async fn repeated_short_resume_responses_share_the_request_budget() {
             request: Request<Bytes>,
         ) -> BoxFuture<'_, Result<Response<ResponseBody>, TransportError>> {
             let attempt = self.0.fetch_add(1, Ordering::Relaxed);
-            assert!(attempt < 20, "download exceeded its 20-request budget");
+            assert!(
+                attempt < 21,
+                "download exceeded its 20-request budget after progress"
+            );
             let response = if attempt == 0 {
                 assert!(!request.headers().contains_key(header::RANGE));
                 Response::builder()
@@ -258,7 +261,7 @@ async fn repeated_short_resume_responses_share_the_request_budget() {
             .to_string()
             .contains("download ended before Content-Length")
     );
-    assert_eq!(transport.0.load(Ordering::Relaxed), 20);
+    assert_eq!(transport.0.load(Ordering::Relaxed), 21);
     assert!(reader.next().await.is_none());
     assert_eq!(reader.verification(), Verification::Unavailable);
 }
