@@ -239,7 +239,62 @@ struct PartEndpoint {
     token: crate::Secret<String>,
 }
 
+/// Filters for unfinished large-file listing.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct ListUnfinishedOptions {
+    prefix: Option<String>,
+    page_size: Option<u32>,
+}
+impl ListUnfinishedOptions {
+    /// Restrict results to names starting with this prefix.
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = Some(prefix.into());
+        self
+    }
+    /// Set the page size, from 1 to 100.
+    pub fn page_size(mut self, size: u32) -> Self {
+        self.page_size = Some(size);
+        self
+    }
+}
+
+/// Metadata identifying an unfinished file.
+pub type UnfinishedFile = super::VersionMarker;
+
+async fn unfinished_page(client: &crate::Client, request: serde_json::Value) -> Result<serde_json::Value, Error> {
+    let response = client.send_api("b2_list_unfinished_large_files", Bytes::from(request.to_string())).await?;
+    if !response.status().is_success() { return Err(Error::from_api_response(&response)); }
+    serde_json::from_slice(response.body()).map_err(|_| Error::serialization("invalid unfinished upload listing"))
+}
+
 impl FilesClient {
+    /// List unfinished uploads, lazily fetching pages from B2.
+    pub fn list_unfinished_large_files(
+        &self, bucket: &BucketId, options: ListUnfinishedOptions,
+    ) -> Result<impl futures_util::Stream<Item = Result<UnfinishedFile, Error>> + Send + 'static, Error> {
+        let size = options.page_size.unwrap_or(100);
+        if !(1..=100).contains(&size) { return Err(Error::invalid_config("unfinished file page size must be between 1 and 100")); }
+        let state = (self.client.clone(), bucket.clone(), options, None::<String>, std::collections::HashSet::<String>::new());
+        Ok(crate::listing::paginate(state, move |(client, bucket, options, cursor, mut seen)| async move {
+            let mut request = serde_json::json!({"bucketId": bucket, "maxFileCount": size});
+            if let Some(prefix) = &options.prefix { request["namePrefix"] = prefix.as_str().into(); }
+            if let Some(cursor) = &cursor { request["startFileId"] = cursor.as_str().into(); }
+            let mut page = unfinished_page(&client, request).await?;
+            let entries = serde_json::from_value::<Vec<UnfinishedFile>>(page.get_mut("files").map(std::mem::take).ok_or_else(|| Error::serialization("unfinished upload listing missing files"))?)
+                .map_err(|_| Error::serialization("invalid unfinished upload listing"))?;
+            let next = match page.get("nextFileId") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(value)) if value.is_empty() => None,
+                Some(serde_json::Value::String(value)) => Some(value.clone()),
+                _ => return Err(Error::serialization("invalid unfinished upload cursor")),
+            };
+            crate::listing::check_cursor(&mut seen, next.clone(), "unfinished upload listing cursor repeated")?;
+            let done = next.is_none();
+            Ok(((client, bucket, options, next, seen), entries.into(), done))
+        }))
+    }
+
     /// Cancel an unfinished large file and remove its uploaded parts.
     pub async fn cancel_large_file(&self, id: &FileId) -> Result<(), Error> {
         let response = cancel_large_file(&self.client, id).await?;
@@ -796,18 +851,7 @@ impl FilesClient {
             if let Some(cursor) = &cursor {
                 request["startFileId"] = serde_json::json!(cursor);
             }
-            let response = self
-                .client
-                .send_api(
-                    "b2_list_unfinished_large_files",
-                    Bytes::from(request.to_string()),
-                )
-                .await?;
-            if !response.status().is_success() {
-                return Err(Error::from_api_response(&response));
-            }
-            let page: serde_json::Value = serde_json::from_slice(response.body())
-                .map_err(|_| Error::serialization("invalid unfinished upload listing"))?;
+            let page = unfinished_page(&self.client, request).await?;
             let files = page
                 .get("files")
                 .and_then(serde_json::Value::as_array)

@@ -13,6 +13,8 @@ pub mod delete;
 pub mod download;
 
 mod large_upload;
+
+pub use large_upload::{ListUnfinishedOptions, UnfinishedFile};
 /// Single-request file uploads.
 pub mod upload;
 
