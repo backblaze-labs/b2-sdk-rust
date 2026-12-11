@@ -77,7 +77,11 @@ impl SyncOptions {
         self
     }
 
-    /// Set the maximum number of simultaneous file uploads; the default is four.
+    /// Set the maximum number of simultaneous file uploads (default 4; valid 1..=32).
+    ///
+    /// Peak SDK part-buffer memory is bounded by sync concurrency × per-file parts
+    /// concurrency × part size. At defaults this is 4 × 4 × 100 MB ≈ 1.6 GB,
+    /// plus caller-owned source chunks and small request metadata.
     pub fn concurrency(mut self, limit: usize) -> Self {
         self.conflicting_concurrency |= self.concurrency.is_some_and(|old| old != limit);
         self.concurrency = Some(limit);
@@ -106,8 +110,10 @@ impl SyncOptions {
             ));
         }
         let limit = self.concurrency.unwrap_or(4);
-        if limit == 0 {
-            return Err(crate::Error::invalid_config("concurrency must be positive"));
+        if !(1..=32).contains(&limit) {
+            return Err(crate::Error::invalid_config(
+                "concurrency must be between 1 and 32",
+            ));
         }
         Ok((self.comparator.unwrap_or_default(), limit))
     }
