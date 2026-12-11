@@ -29,7 +29,10 @@ fn server_text_display_strips_all_c0_controls() {
     let controls: String = (0_u8..32).map(char::from).collect();
     let body = serde_json::json!({"code": format!("bad{controls}code"), "message": format!("before{controls}after")}).to_string();
     let error = Error::from_api_response(&resp(400, &body, &[]));
-    assert_eq!(error.to_string(), "B2 API error (HTTP 400 badcode): beforeafter");
+    assert_eq!(
+        error.to_string(),
+        "B2 API error (HTTP 400 badcode): beforeafter"
+    );
 }
 
 #[test]

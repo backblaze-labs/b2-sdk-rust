@@ -771,7 +771,7 @@ fn add_credential(secret: &str, credentials: &mut HashSet<Credential>) {
     let secret = secret.trim();
     if !secret.is_empty() {
         for value in [
-            secret.replace(['\r', '\n'], ""),
+            secret.chars().filter(|&ch| ch >= '\u{20}').collect(),
             crate::codec::encode_info(secret),
         ] {
             if !value.is_empty() {
@@ -825,7 +825,11 @@ fn credential_separators(text: &str) -> impl Iterator<Item = (usize, CredentialF
 }
 
 fn sanitize_response_text(text: &str, credentials: &[Zeroizing<String>]) -> Option<String> {
-    let text = Zeroizing::new(text.replace(['\r', '\n'], ""));
+    let text = Zeroizing::new(
+        text.chars()
+            .filter(|&ch| ch >= '\u{20}')
+            .collect::<String>(),
+    );
     if credential_separators(&text).next().is_some()
         || credentials
             .iter()
@@ -957,7 +961,11 @@ impl RedactionBits {
 }
 
 fn redact_response_message(text: &str, credentials: &[Zeroizing<String>]) -> String {
-    let text = Zeroizing::new(text.replace(['\r', '\n'], ""));
+    let text = Zeroizing::new(
+        text.chars()
+            .filter(|&ch| ch >= '\u{20}')
+            .collect::<String>(),
+    );
     let mut ranges = Vec::new();
     let mut end = 0;
     for (separator, field) in credential_separators(&text) {
