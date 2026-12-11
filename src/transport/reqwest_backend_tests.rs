@@ -15,7 +15,7 @@ fn transport_builder_rejects_each_zero_timeout() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn progressing_upload_can_outlast_api_read_ceiling() {
     use crate::transport::{HostPolicy, HttpTransport, RequestBody};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -44,15 +44,17 @@ async fn progressing_upload_can_outlast_api_read_ceiling() {
     });
     let transport = super::ReqwestTransport::builder()
         .host_policy(HostPolicy::Danger)
-        .timeout_api(std::time::Duration::from_secs(1200))
-        .timeout_transfer(std::time::Duration::from_secs(128))
+        // Scale the 1200s API ceiling down to milliseconds; keep ample scheduling slack
+        // between body chunks while the total upload still exceeds that ceiling.
+        .timeout_api(std::time::Duration::from_millis(1200))
+        .timeout_transfer(std::time::Duration::from_millis(250))
         .build()
         .unwrap();
     let chunks = futures_util::stream::unfold(0u8, |n| async move {
         if n == 13 {
             return None;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         Some((Ok(Bytes::from_static(b"x")), n + 1))
     });
     let body: RequestBody = Box::pin(chunks);
@@ -61,7 +63,7 @@ async fn progressing_upload_can_outlast_api_read_ceiling() {
         .body(body)
         .unwrap();
     let response = tokio::time::timeout(
-        std::time::Duration::from_secs(1500),
+        std::time::Duration::from_secs(3),
         transport.execute_upload(request),
     )
     .await
