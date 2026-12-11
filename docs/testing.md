@@ -190,17 +190,24 @@ Use `cargo mutants --no-config --list` to inspect the original inventory.
 The [Live B2 integration tests workflow](../.github/workflows/live.yml) runs weekly and can be
 dispatched manually on `main`. Configure `B2_TEST_APPLICATION_KEY_ID` and `B2_TEST_APPLICATION_KEY`
 as secrets in the GitHub Environment `live-tests` and restrict deployments to `main`. Use a
-dedicated throwaway account and an account-wide application key with all capabilities — the
-account's isolation from production is the actual security boundary here, not a scoped key, so
+dedicated throwaway account and an account-wide application key — the account's isolation from
+production is the actual security boundary here, not a bucket-scoped key, so
 don't re-scope this key down per test group. Missing credentials fail the job.
 
 Ordinary tests leave the live functions ignored. The live job explicitly runs the SSE-C re-key
-round trip with a private disposable bucket and verifies the copied bytes and SHA-1. The pre-run
-and post-run sweeps remove only fixtures matching the reserved `rust-sdk-ci-` naming scheme and
+round trip and two-part large-file upload and copy/finish scenarios in private disposable buckets.
+It verifies downloaded bytes and available whole-file SHA-1 checksums. The pre-run and post-run
+sweeps remove only fixtures matching the reserved `rust-sdk-ci-` naming scheme and
 re-list to check that none remain. Reserve this bucket namespace for the Rust test suite. The
 post-run sweep runs after a failed test, and the next run's pre-sweep can recover fixtures after a
 runner interruption. The workflow summary reports each outcome, and a single workflow issue on
 `main` tracks failures until a run passes.
+
+#235 Round B defers application-key, object-lock/retention (including legal hold), and
+notification-rule live groups to [PR #267](https://github.com/backblaze-labs/b2-sdk-rust/pull/267).
+They are **NOT RUN** in the current workflow. The live-tests key has all capabilities, confirmed in
+CI, including `writeKeys`, `listKeys`, `deleteKeys`, `writeFileRetentions`, `writeFileLegalHolds`,
+`writeBucketNotifications`, and `bypassGovernance`. PR #267 exercises these capabilities.
 
 Add or extend a live test when the PR:
 
