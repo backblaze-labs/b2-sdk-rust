@@ -1,0 +1,37 @@
+#![cfg(all(feature = "unstable-data-plane", feature = "simulator"))]
+
+use b2_sdk::{Client, ClientOptions};
+use b2_sdk::transport::Simulator;
+use b2_sdk::types::{BucketId, FileId};
+use bytes::Bytes;
+use std::sync::Arc;
+
+async fn setup() -> (Client, Simulator, BucketId) {
+    let sim = Simulator::new();
+    let bucket = sim.seed("large-operations");
+    let client = Client::new("id", "simulator-key", ClientOptions::new()
+        .transport(Arc::new(sim.clone())).api_base("http://b2sim.invalid")
+        .danger_accept_any_host()).await.unwrap();
+    (client, sim, bucket)
+}
+
+async fn start(client: &Client, bucket: &BucketId) -> FileId {
+    let response = client.send_api("b2_start_large_file", Bytes::from(
+        serde_json::json!({"bucketId":bucket,"fileName":"unfinished","contentType":"b2/x-auto"}).to_string()
+    )).await.unwrap();
+    assert!(response.status().is_success());
+    let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    FileId::new(body["fileId"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn cancel_large_file_removes_unfinished_upload() {
+    let (client, sim, bucket) = setup().await;
+    let id = start(&client, &bucket).await;
+    client.files().cancel_large_file(&id).await.unwrap();
+    assert_eq!(sim.calls().get("b2_cancel_large_file"), Some(&1));
+    let response = client.send_api("b2_list_parts", Bytes::from(
+        serde_json::json!({"fileId":id}).to_string()
+    )).await.unwrap();
+    assert!(!response.status().is_success());
+}
