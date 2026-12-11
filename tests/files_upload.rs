@@ -30,7 +30,12 @@ async fn legacy_reopen_signature_supports_multipart_retry() {
         fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
             let bytes = self.0.clone();
             Box::pin(async move {
-                Ok(Box::pin(futures_util::stream::once(async move { Ok(bytes) })) as RequestBody)
+                let chunks = vec![
+                    Ok(bytes.slice(..2_000_000)),
+                    Ok(bytes.slice(2_000_000..5_000_000)),
+                    Ok(bytes.slice(5_000_000..)),
+                ];
+                Ok(Box::pin(futures_util::stream::iter(chunks)) as RequestBody)
             })
         }
     }
@@ -68,6 +73,19 @@ async fn legacy_reopen_signature_supports_multipart_retry() {
         .unwrap();
     assert_eq!(result.content_length, 5_000_001);
     assert_eq!(sim.calls().get("b2_upload_part"), Some(&3));
+    let mut reader = client
+        .files()
+        .download_by_id(
+            &result.file_id,
+            b2_sdk::files::download::DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let mut actual = Vec::new();
+    while let Some(chunk) = reader.next().await {
+        actual.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(actual, vec![7; 5_000_001]);
 }
 
 #[cfg(feature = "simulator")]
@@ -330,6 +348,10 @@ async fn range_read_error_is_stream_io_without_retry() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::StreamIo);
+    assert_eq!(
+        std::error::Error::source(&error).unwrap().to_string(),
+        "range read failed"
+    );
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert_eq!(
         opens.load(Ordering::SeqCst),

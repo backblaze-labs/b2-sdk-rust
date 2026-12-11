@@ -75,6 +75,7 @@ async fn part_attempt_body(
     meter: Option<crate::progress::Meter>,
     consumed: Arc<std::sync::atomic::AtomicBool>,
     stream_failure: Arc<std::sync::atomic::AtomicU8>,
+    read_error: Arc<std::sync::Mutex<Option<std::io::Error>>>,
 ) -> Result<(RequestBody, usize, &'static str), Error> {
     match payload {
         PartPayload::Buffered(bytes) => {
@@ -115,6 +116,7 @@ async fn part_attempt_body(
                     let consumed = consumed.clone();
                     let meter = meter.clone();
                     let stream_failure = stream_failure.clone();
+                    let read_error = read_error.clone();
                     async move {
                         if left == 0 {
                             return Ok(None);
@@ -123,8 +125,12 @@ async fn part_attempt_body(
                             let chunk = match stream.next().await {
                                 Some(Ok(chunk)) => chunk,
                                 Some(Err(error)) => {
+                                    let forwarded =
+                                        std::io::Error::new(error.kind(), error.to_string());
+                                    *read_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some(error);
                                     stream_failure.store(1, std::sync::atomic::Ordering::Release);
-                                    return Err(error);
+                                    return Err(forwarded);
                                 }
                                 None => {
                                     stream_failure.store(1, std::sync::atomic::Ordering::Release);
@@ -1832,12 +1838,14 @@ impl FilesClient {
                     token.set_sensitive(true);
                     let consumed = Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let stream_failure = Arc::new(std::sync::atomic::AtomicU8::new(0));
+                    let read_error = Arc::new(std::sync::Mutex::new(None));
                     let (stream, content_length, sha1_header) = part_attempt_body(
                         payload,
                         digest,
                         meter,
                         consumed.clone(),
                         stream_failure.clone(),
+                        read_error.clone(),
                     )
                     .await?;
                     let mut request = Request::post(&endpoint.url)
@@ -1869,7 +1877,15 @@ impl FilesClient {
                                 "upload source changed during part retry",
                             ));
                         }
-                        1 => return Err(Error::stream_io("reading reopened upload body failed")),
+                        1 => {
+                            let mut error = Error::stream_io("reading reopened upload body failed");
+                            if let Some(source) =
+                                read_error.lock().unwrap_or_else(|e| e.into_inner()).take()
+                            {
+                                error = error.with_source(Box::new(source));
+                            }
+                            return Err(error);
+                        }
                         _ => {}
                     }
                     let response = response?;
