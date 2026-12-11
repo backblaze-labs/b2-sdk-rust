@@ -25,12 +25,12 @@ This is a map, not a manual. Follow the pointers to the real source of truth.
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting and the security-relevant areas. |
 | `.changes/` | changie fragments; `CHANGELOG.md` is generated from them, never hand-edited. |
 | [`src/`](src/lib.rs) | The `b2-sdk` library crate. Built from the specs in `docs/product-specs/` and the plans in `docs/exec-plans/active/`; the layout is in [`ARCHITECTURE.md`](ARCHITECTURE.md). |
-| [`../rust-sdk-demo`](https://github.com/backblaze-labs/b2-sdk-rust) | A sibling client-perspective demo/acceptance harness: one stub per capability, run against the in-crate simulator. Fill each stub as its feature lands. |
+| `rust-sdk-demo` (local sibling checkout) | A sibling client-perspective demo/acceptance harness: one stub per capability, run against the in-crate simulator. Fill each stub as its feature lands. |
 | [`../b2-sdk-typescript`](https://github.com/backblaze-labs/b2-sdk-typescript) | Sibling SDK. Reference for API surface, simulator-based testing and wire shapes; not a template to copy line by line. |
 
 ## AI-native SDLC
 
-Larger changes follow the artifact chain `docs/product-specs/<slug>/intent.md`
+Larger changes follow the artifact chain `docs/product-specs/features/<slug>/intent.md` (or `foundation/<slug>/intent.md`)
 (problem, in the originator's words) -> `spec.md` (numbered requirements R1..) ->
 `docs/exec-plans/active/<slug>/plan.md` (files, order, proof), with a human
 approving each hand-off. Never mark an artifact approved on someone's behalf.
@@ -87,9 +87,7 @@ healthy run ends with `verify: OK`. If a test fails, fix the code, not the test.
 
 Every `pull_request`-triggered job carries the Dependabot guard
 `if: ${{ github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}`.
-Keep it on every job you add. Pin third-party actions to a commit SHA. Every
-required workflow also triggers on `merge_group` (the merge queue); PR-only jobs
-skip there. Run `make zizmor` after editing a workflow.
+Keep it on every job you add. Pin third-party actions to a commit SHA. Workflows intended as required checks also trigger on `merge_group` for the proposed merge queue; the queue and required checks are not currently enforced by the active rulesets. Run `make zizmor` after editing a workflow.
 
 ## Git and commit policy
 

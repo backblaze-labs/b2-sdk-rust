@@ -33,7 +33,7 @@
     {
       "tier": "low",
       "why": "tests only",
-      "paths": ["tests/**", "src/**/tests.rs", "src/**/tests/**"]
+      "paths": ["tests/**", "src/**/tests.rs", "src/**/tests/**", "src/**/*_tests.rs"]
     },
     {
       "tier": "high",
