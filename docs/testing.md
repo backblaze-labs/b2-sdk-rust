@@ -188,10 +188,11 @@ Use `cargo mutants --no-config --list` to inspect the original inventory.
 ## Live B2 tests
 
 The [Live B2 integration tests workflow](../.github/workflows/live.yml) runs weekly and can be
-dispatched manually on `main`. Configure `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` as secrets in
-the GitHub Environment `live-tests` and restrict deployments to `main`. Use a dedicated throwaway
-account and an account-wide application key with `listBuckets`, `writeBuckets`, `deleteBuckets`,
-`listFiles`, `readFiles`, `writeFiles`, and `deleteFiles`. Missing credentials fail the job.
+dispatched manually on `main`. Configure `B2_TEST_APPLICATION_KEY_ID` and `B2_TEST_APPLICATION_KEY`
+as secrets in the GitHub Environment `live-tests` and restrict deployments to `main`. Use a
+dedicated throwaway account and an account-wide application key with all capabilities — the
+account's isolation from production is the actual security boundary here, not a scoped key, so
+don't re-scope this key down per test group. Missing credentials fail the job.
 
 Ordinary tests leave the live functions ignored. The live job explicitly runs the SSE-C re-key
 round trip with a private disposable bucket and verifies the copied bytes and SHA-1. The pre-run
