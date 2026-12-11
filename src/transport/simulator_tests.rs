@@ -874,7 +874,19 @@ async fn unsupported_endpoint_returns_501_and_is_recorded() {
         let e: ErrorBody = serde_json::from_slice(r.body()).unwrap();
         assert_eq!(e.code.as_deref(), Some("unsupported_operation"));
         assert!(e.message.unwrap().contains(op));
-        assert_eq!(sim.calls()[op], 1);
+        let get = raw(
+            &sim,
+            "GET",
+            &format!("/b2api/v4/{op}"),
+            &[("authorization", TOKEN)],
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(
+            (get.status().as_u16(), code(&get)),
+            (501, "unsupported_operation".into())
+        );
+        assert_eq!(sim.calls()[op], 2);
     }
 }
 
