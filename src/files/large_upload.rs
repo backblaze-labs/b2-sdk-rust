@@ -240,6 +240,15 @@ struct PartEndpoint {
 }
 
 impl FilesClient {
+    /// Cancel an unfinished large file and remove its uploaded parts.
+    pub async fn cancel_large_file(&self, id: &FileId) -> Result<(), Error> {
+        let response = cancel_large_file(&self.client, id).await?;
+        if !response.status().is_success() {
+            return Err(Error::from_api_response(&response));
+        }
+        Ok(())
+    }
+
     pub(super) async fn upload_large<B: UploadBody>(
         &self,
         bucket: &BucketId,
