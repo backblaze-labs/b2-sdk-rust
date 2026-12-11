@@ -97,9 +97,12 @@ fn renew_upload_url(err: &Error) -> bool {
         ErrorKind::Api => match err.status() {
             Some(401 | 408) => true,
             Some(s) if (500..=599).contains(&s) => true,
-            Some(400) => err
-                .message()
-                .starts_with("more than one upload using auth token"),
+            Some(400) => {
+                err.b2_code() == Some("auth_token_limit")
+                    || err
+                        .message()
+                        .starts_with("more than one upload using auth token")
+            }
             _ => false,
         },
         _ => false,
