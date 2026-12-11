@@ -52,11 +52,13 @@ async fn upload_with(
     extra: &[(&str, &str)],
 ) -> Response<Bytes> {
     let enc = codec::encode_file_name(name).unwrap();
+    let length = data.len().to_string();
     let mut headers = vec![
         ("authorization", UPLOAD_TOKEN),
         ("x-bz-file-name", enc.as_str()),
         ("x-bz-content-sha1", sha),
         ("content-type", "text/plain"),
+        ("content-length", length.as_str()),
     ];
     headers.extend_from_slice(extra);
     raw(
@@ -404,7 +406,7 @@ async fn configured_simulator_rejects_wrong_methods() {
     .await;
     assert_eq!(
         (response.status().as_u16(), code(&response)),
-        (400, "bad_request".into())
+        (405, "method_not_allowed".into())
     );
     let response = raw(
         &sim,
@@ -416,8 +418,31 @@ async fn configured_simulator_rejects_wrong_methods() {
     .await;
     assert_eq!(
         (response.status().as_u16(), code(&response)),
+        (405, "method_not_allowed".into())
+    );
+}
+
+#[tokio::test]
+async fn configured_simulator_rejects_large_file_start_without_content_type() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let bucket = sim.seed("missing-large-type");
+    let response = api(
+        &sim,
+        "b2_start_large_file",
+        json!({"bucketId":bucket,"fileName":"f"}),
+    )
+    .await;
+    assert_eq!(
+        (response.status().as_u16(), code(&response)),
         (400, "bad_request".into())
     );
+    let unfinished = api(
+        &sim,
+        "b2_list_unfinished_large_files",
+        json!({"bucketId":bucket}),
+    )
+    .await;
+    assert!(json_of(&unfinished)["files"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -560,6 +585,7 @@ async fn start_large(sim: &Simulator, bucket: &BucketId, name: &str) -> String {
 
 async fn put_part(sim: &Simulator, file_id: &str, n: &str, data: &[u8]) -> Response<Bytes> {
     let sha = hex_sha1(data);
+    let length = data.len().to_string();
     raw(
         sim,
         "POST",
@@ -568,6 +594,7 @@ async fn put_part(sim: &Simulator, file_id: &str, n: &str, data: &[u8]) -> Respo
             ("authorization", PART_TOKEN),
             ("x-bz-part-number", n),
             ("x-bz-content-sha1", &sha),
+            ("content-length", &length),
         ],
         data.to_vec(),
     )

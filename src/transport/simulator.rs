@@ -456,6 +456,9 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         return Err(err(404, "not_found", format!("no such path {path}")));
     }
     if op == "b2_authorize_account" {
+        if req.method() != Method::GET {
+            return Err(err(405, "method_not_allowed", "GET required"));
+        }
         let basic = header_str(req, "authorization")
             .and_then(|v| v.strip_prefix("Basic "))
             .is_some_and(|c| {
@@ -480,6 +483,19 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
         } else {
             return Err(err(401, "bad_auth_token", "Authorization token is invalid"));
         }
+    }
+    let valid_method = match op {
+        "b2_download_file_by_name" | "b2_download_file_by_id" => {
+            req.method() == Method::GET || req.method() == Method::HEAD
+        }
+        "b2_get_bucket_notification_rules" | "b2_list_unfinished_large_files" | "b2_list_parts" => {
+            true
+        }
+        _ if op.starts_with("b2_") => req.method() == Method::POST,
+        _ => true,
+    };
+    if !valid_method {
+        return Err(err(405, "method_not_allowed", "incorrect HTTP method"));
     }
     match op {
         "b2_create_key" => create_key(st, req),
@@ -1121,6 +1137,12 @@ fn get_upload_url(st: &mut State, req: &Request<Bytes>) -> Handled {
 
 /// Splits an upload body into data and the expected hex SHA-1, honoring `hex_digits_at_end`.
 fn split_checked_body(req: &Request<Bytes>) -> Result<Bytes, Reply> {
+    let declared_length = header_str(req, "content-length")
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| bad_request("missing or invalid Content-Length"))?;
+    if declared_length != req.body().len() as u64 {
+        return Err(bad_request("Content-Length does not match upload body"));
+    }
     let declared = header_str(req, "x-bz-content-sha1")
         .ok_or_else(|| bad_request("missing X-Bz-Content-Sha1"))?;
     let body = req.body();
@@ -1295,6 +1317,8 @@ fn upload_lock_settings(
 }
 
 fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
+    let content_type =
+        header_str(req, "content-type").ok_or_else(|| bad_request("missing Content-Type"))?;
     let bucket_id = last_segment(req, "/upload/file/");
     let bucket_index = st
         .bucket_by_id(bucket_id)
@@ -1357,9 +1381,7 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         content_length: data.len() as u64,
         content_md5: None,
         content_sha1: ContentSha1::Digest(Sha1Digest(Sha1::digest(&data).into())),
-        content_type: header_str(req, "content-type")
-            .unwrap_or("b2/x-auto")
-            .into(),
+        content_type: content_type.into(),
         file_id: new_file_id(bucket_id, seq),
         file_info: info,
         file_name: name,
@@ -1435,7 +1457,7 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
     } else {
         (st.buckets[i].default_server_side_encryption.clone(), None)
     };
-    let content_type = field(&v, "contentType").unwrap_or("b2/x-auto").to_string();
+    let content_type = field(&v, "contentType")?.to_string();
     HeaderValue::from_str(&content_type).map_err(|_| bad_request("invalid contentType"))?;
     let file_info: BTreeMap<String, String> = match v.get("fileInfo") {
         Some(f) => serde_json::from_value(f.clone())
