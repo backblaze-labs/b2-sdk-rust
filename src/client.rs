@@ -79,7 +79,7 @@ fn record_persistence_warning(
 }
 
 /// Options for [`Client::new`]: a custom transport, an API-base override, a `User-Agent` suffix, a
-/// session store, and the `danger_`-prefixed host-allowlist override for the local simulator (R8).
+/// session store, and the simulator-only host-allowlist override for the local simulator (R8).
 #[derive(Default)]
 pub struct ClientOptions {
     transport: Option<Arc<dyn HttpTransport>>,
@@ -112,25 +112,61 @@ impl ClientOptions {
     }
 
     /// Injects a custom [`HttpTransport`] (the test seam uses this to supply the simulator).
-    pub fn transport(mut self, transport: Arc<dyn HttpTransport>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::client::*;
+    /// # use b2_sdk::{transport::HttpTransport, auth::SessionStore}; use std::sync::Arc;
+    /// # fn configure(options: ClientOptions, transport: Arc<dyn HttpTransport>) {
+    /// let options = options.with_transport(transport);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_transport(mut self, transport: Arc<dyn HttpTransport>) -> Self {
         self.transport = Some(transport);
         self
     }
 
     /// Overrides the base URL `b2_authorize_account` is sent to.
-    pub fn api_base(mut self, api_base: impl Into<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::client::*;
+    /// # use b2_sdk::{transport::HttpTransport, auth::SessionStore}; use std::sync::Arc;
+    /// # fn configure(options: ClientOptions, api_base: impl Into<String>) {
+    /// let options = options.with_api_base(api_base);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
         self.api_base = Some(api_base.into());
         self
     }
 
     /// Appends a caller suffix to the `User-Agent` (rejected at construction if it contains CR/LF).
-    pub fn user_agent_suffix(mut self, suffix: impl Into<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::client::*;
+    /// # use b2_sdk::{transport::HttpTransport, auth::SessionStore}; use std::sync::Arc;
+    /// # fn configure(options: ClientOptions, suffix: impl Into<String>) {
+    /// let options = options.with_user_agent_suffix(suffix);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_user_agent_suffix(mut self, suffix: impl Into<String>) -> Self {
         self.user_agent_suffix = Some(suffix.into());
         self
     }
 
     /// Supplies a custom [`SessionStore`] in place of the in-memory default.
-    pub fn session_store(mut self, store: Arc<dyn SessionStore>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::client::*;
+    /// # use b2_sdk::{transport::HttpTransport, auth::SessionStore}; use std::sync::Arc;
+    /// # fn configure(options: ClientOptions, store: Arc<dyn SessionStore>) {
+    /// let options = options.with_session_store(store);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_session_store(mut self, store: Arc<dyn SessionStore>) -> Self {
         self.store = Some(store);
         self
     }
@@ -138,7 +174,16 @@ impl ClientOptions {
     /// Relaxes host validation to permit `http`, non-443 ports and any host. For the in-crate
     /// simulator only — never a production option.
     #[cfg(any(debug_assertions, feature = "simulator"))]
-    pub fn danger_accept_any_host(mut self) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::client::*;
+    /// # use b2_sdk::{transport::HttpTransport, auth::SessionStore}; use std::sync::Arc;
+    /// # fn configure(options: ClientOptions) {
+    /// let options = options.with_danger_accept_any_host();
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_danger_accept_any_host(mut self) -> Self {
         self.danger_accept_any_host = true;
         self
     }
@@ -1175,8 +1220,8 @@ mod operation_tests {
             "test-id",
             "test-key",
             ClientOptions::new()
-                .transport(Arc::new(sim.clone()))
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(sim.clone()))
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap()
@@ -1303,7 +1348,7 @@ mod operation_tests {
             let client = Client::new(
                 "test-id",
                 "test-key",
-                ClientOptions::new().transport(Arc::new(EchoRequestCredentials(status))),
+                ClientOptions::new().with_transport(Arc::new(EchoRequestCredentials(status))),
             )
             .await
             .unwrap();
@@ -1393,7 +1438,7 @@ mod operation_tests {
         let client = Client::new(
             "test-id",
             "test-key",
-            ClientOptions::new().transport(Arc::new(EchoStreamingCredentials)),
+            ClientOptions::new().with_transport(Arc::new(EchoStreamingCredentials)),
         )
         .await
         .unwrap();

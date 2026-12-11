@@ -16,9 +16,9 @@ async fn seeded_client() -> (Client, BucketId, BucketName) {
         "test-key",
         "test-secret",
         ClientOptions::new()
-            .transport(Arc::new(simulator.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(simulator.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -113,7 +113,7 @@ async fn simulator_client_file_download() {
         .download_content(
             &bucket,
             "dir/file.txt",
-            DownloadOptions::default().range(1, 10),
+            DownloadOptions::default().with_range(1, 10),
         )
         .await
         .unwrap();

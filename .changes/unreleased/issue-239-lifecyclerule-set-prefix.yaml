@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `LifecycleRule::set_prefix` to `LifecycleRule::with_prefix` (consuming `self`)."

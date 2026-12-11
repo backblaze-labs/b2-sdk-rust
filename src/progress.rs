@@ -3,14 +3,14 @@ use crate::Error;
 use std::fmt;
 use std::sync::{
     Arc, OnceLock,
-    atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tokio::sync::Notify;
 
 #[derive(Clone)]
-pub(crate) struct Callback(Arc<dyn Fn(u64, i64) + Send + Sync + 'static>);
+pub(crate) struct Callback(Arc<dyn Fn(u64, Option<u64>) + Send + Sync + 'static>);
 impl Callback {
-    pub(crate) fn new(callback: impl Fn(u64, i64) + Send + Sync + 'static) -> Self {
+    pub(crate) fn new(callback: impl Fn(u64, Option<u64>) + Send + Sync + 'static) -> Self {
         Self(Arc::new(callback))
     }
 }
@@ -23,7 +23,7 @@ impl fmt::Debug for Callback {
 struct State {
     callback: Callback,
     done: AtomicU64,
-    total: AtomicI64,
+    total: std::sync::Mutex<Option<u64>>,
     stopped: AtomicBool,
     finished: AtomicBool,
     thread: OnceLock<std::thread::Thread>,
@@ -40,8 +40,9 @@ impl State {
         self.wake();
     }
     fn deliver(&self, done: u64) -> bool {
+        let total = *self.total.lock().unwrap_or_else(|e| e.into_inner());
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            (self.callback.0)(done, self.total.load(Ordering::Acquire));
+            (self.callback.0)(done, total);
         }))
         .is_ok()
     }
@@ -112,8 +113,8 @@ impl Reporter {
         self.0.done.fetch_add(bytes, Ordering::AcqRel);
         self.0.wake();
     }
-    pub(crate) fn set_total(&self, total: i64) {
-        self.0.total.store(total, Ordering::Release);
+    pub(crate) fn set_total(&self, total: Option<u64>) {
+        *self.0.total.lock().unwrap_or_else(|e| e.into_inner()) = total;
     }
 }
 
@@ -121,16 +122,19 @@ pub(crate) struct ProgressGuard {
     reporter: Reporter,
 }
 impl ProgressGuard {
-    pub(crate) fn optional(callback: Option<Callback>, total: i64) -> Result<Option<Self>, Error> {
+    pub(crate) fn optional(
+        callback: Option<Callback>,
+        total: Option<u64>,
+    ) -> Result<Option<Self>, Error> {
         callback
             .map(|callback| Self::new(callback, total))
             .transpose()
     }
-    pub(crate) fn new(callback: Callback, total: i64) -> Result<Self, Error> {
+    pub(crate) fn new(callback: Callback, total: Option<u64>) -> Result<Self, Error> {
         let state = Arc::new(State {
             callback,
             done: AtomicU64::new(0),
-            total: AtomicI64::new(total),
+            total: std::sync::Mutex::new(total),
             stopped: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             thread: OnceLock::new(),

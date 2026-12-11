@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `UploadOptions::part_size` to `UploadOptions::with_part_size` (consuming `self`)."

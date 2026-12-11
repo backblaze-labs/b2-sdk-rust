@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `UploadOptions::resume` to `UploadOptions::with_resume` (consuming `self`)."

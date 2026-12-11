@@ -159,17 +159,44 @@ pub struct ListOptions {
 }
 impl ListOptions {
     /// Restrict names to this prefix.
-    pub fn prefix(mut self, value: impl Into<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ListOptions, value: impl Into<String>) {
+    /// let options = options.with_prefix(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_prefix(mut self, value: impl Into<String>) -> Self {
         self.prefix = Some(value.into());
         self
     }
     /// Group names into virtual folders using this delimiter.
-    pub fn delimiter(mut self, value: impl Into<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ListOptions, value: impl Into<String>) {
+    /// let options = options.with_delimiter(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_delimiter(mut self, value: impl Into<String>) -> Self {
         self.delimiter = Some(value.into());
         self
     }
     /// Request a maximum number of entries per page; zero is invalid and values above 10,000 are clamped.
-    pub fn page_size(mut self, value: u32) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ListOptions, value: u32) {
+    /// let options = options.with_page_size(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_page_size(mut self, value: u32) -> Self {
         self.page_size = Some(value);
         self
     }

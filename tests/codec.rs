@@ -1,4 +1,3 @@
-use b2_sdk::CoreError;
 use b2_sdk::codec::{decode_file_name, decode_info, encode_file_name, encode_info};
 use proptest::prelude::*;
 
@@ -39,13 +38,13 @@ fn r6_length_boundary() {
     assert!(encode_file_name(&"a".repeat(1024)).is_ok());
     assert!(matches!(
         encode_file_name(&"a".repeat(1025)),
-        Err(CoreError::InvalidConfig(_))
+        Err(ref error) if error.kind() == b2_sdk::ErrorKind::InvalidConfig
     ));
     // Decoded length counts, not encoded length: 1,024 'a' as %61 is fine, 1,025 is not.
     assert!(decode_file_name(&"%61".repeat(1024)).is_ok());
     assert!(matches!(
         decode_file_name(&"%61".repeat(1025)),
-        Err(CoreError::InvalidConfig(_))
+        Err(ref error) if error.kind() == b2_sdk::ErrorKind::InvalidConfig
     ));
     // Multibyte: 512 two-byte chars is exactly 1,024 bytes.
     assert!(encode_file_name(&"ü".repeat(512)).is_ok());
@@ -56,15 +55,15 @@ fn r6_length_boundary() {
 fn r6_empty_and_malformed() {
     assert!(matches!(
         encode_file_name(""),
-        Err(CoreError::InvalidConfig(_))
+        Err(ref error) if error.kind() == b2_sdk::ErrorKind::InvalidConfig
     ));
     assert!(matches!(
         decode_file_name(""),
-        Err(CoreError::InvalidConfig(_))
+        Err(ref error) if error.kind() == b2_sdk::ErrorKind::InvalidConfig
     ));
     for bad in ["%zz", "%", "%4", "a%4", "%G1", "%FF"] {
         assert!(
-            matches!(decode_file_name(bad), Err(CoreError::InvalidConfig(_))),
+            matches!(decode_file_name(bad), Err(ref error) if error.kind() == b2_sdk::ErrorKind::InvalidConfig),
             "{bad}"
         );
         assert!(decode_info(bad).is_err(), "{bad}");

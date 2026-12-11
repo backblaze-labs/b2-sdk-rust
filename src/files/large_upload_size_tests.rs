@@ -9,16 +9,16 @@ async fn cancelled_before_multipart_start_sends_no_write() {
         "id",
         "simulator-key",
         crate::ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let (_, signal) = tokio::sync::watch::channel(true);
     let body = bytes::Bytes::from(vec![1; 5_000_001]);
     let options = crate::UploadOptions::default()
-        .part_size(5_000_000)
+        .with_part_size(5_000_000)
         .cancel_signal(signal);
     let error = client
         .files()
@@ -77,18 +77,18 @@ async fn resume_disabled_cancel_signal_cleanup_failure_reports_orphan_id() {
         "id",
         "simulator-key",
         crate::ClientOptions::new()
-            .transport(Arc::new(CancelAfterStart {
+            .with_transport(Arc::new(CancelAfterStart {
                 sim: sim.clone(),
                 signal,
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let body = Bytes::from(vec![1; 5_000_001]);
     let options = crate::UploadOptions::default()
-        .part_size(5_000_000)
+        .with_part_size(5_000_000)
         .cancel_signal(receiver);
     let error = client
         .files()
@@ -126,9 +126,9 @@ async fn unknown_stream_limit_cancels_without_uploading_extra_part() {
         "id",
         "simulator-key",
         crate::ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -142,8 +142,8 @@ async fn unknown_stream_limit_cancels_without_uploading_extra_part() {
             "limited",
             &source,
             crate::UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1),
+                .with_part_size(5_000_000)
+                .with_concurrency(1),
             2,
             LARGE_FILE_LIMIT_BYTES,
         )
@@ -166,9 +166,9 @@ async fn unknown_multipart_enforces_inclusive_byte_limit() {
         "id",
         "simulator-key",
         crate::ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -185,7 +185,7 @@ async fn unknown_multipart_enforces_inclusive_byte_limit() {
                     bucket,
                     "limited",
                     &source,
-                    crate::UploadOptions::default().part_size(5_000_000),
+                    crate::UploadOptions::default().with_part_size(5_000_000),
                     10_000,
                     max_bytes,
                 )
@@ -350,14 +350,14 @@ async fn multipart_rejects_part_size_above_single_allocation_limit() {
         "id",
         "simulator-key",
         crate::ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let files = client.files();
-    let options = crate::UploadOptions::default().part_size(isize::MAX as u64 + 1);
+    let options = crate::UploadOptions::default().with_part_size(isize::MAX as u64 + 1);
     let stream = crate::UploadStream::new(futures_util::stream::iter([Ok(Bytes::from_static(
         b"small source",
     ))]));
@@ -482,9 +482,9 @@ mod listing_regression_tests {
             "id",
             "simulator-key",
             crate::ClientOptions::new()
-                .transport(transport.clone())
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(transport.clone())
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();

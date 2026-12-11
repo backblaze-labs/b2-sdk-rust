@@ -8,9 +8,9 @@ async fn compose_disarms_cleanup_guard_on_success_and_explicit_error() {
         "id",
         "simulator-key",
         crate::ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();

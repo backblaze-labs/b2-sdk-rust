@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ListOptions::page_size` to `ListOptions::with_page_size` (consuming `self`)."

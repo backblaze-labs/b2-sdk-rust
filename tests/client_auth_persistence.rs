@@ -189,10 +189,10 @@ async fn restart_reuses_and_never_persists_application_key() {
         "synthetic-id",
         "synthetic-application-key",
         ClientOptions::new()
-            .transport(Arc::new(first.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store.clone()),
+            .with_transport(Arc::new(first.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store.clone()),
     )
     .await
     .unwrap();
@@ -211,10 +211,10 @@ async fn restart_reuses_and_never_persists_application_key() {
         "synthetic-id",
         "synthetic-application-key",
         ClientOptions::new()
-            .transport(Arc::new(second.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store),
+            .with_transport(Arc::new(second.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -229,10 +229,10 @@ async fn different_application_key_with_same_id_reauthorizes() {
         "synthetic-id",
         "first-application-key",
         ClientOptions::new()
-            .transport(Arc::new(first.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store.clone()),
+            .with_transport(Arc::new(first.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store.clone()),
     )
     .await
     .unwrap();
@@ -243,10 +243,10 @@ async fn different_application_key_with_same_id_reauthorizes() {
         "synthetic-id",
         "different-application-key",
         ClientOptions::new()
-            .transport(Arc::new(second.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store),
+            .with_transport(Arc::new(second.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -263,10 +263,10 @@ async fn loose_parent_fails_without_authorizing() {
         "synthetic-id",
         "synthetic-application-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(Arc::new(FileStore::new(dir.path().join("session.json")))),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(Arc::new(FileStore::new(dir.path().join("session.json")))),
     )
     .await;
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -334,8 +334,8 @@ async fn cached_tampered_api_host_is_not_used() {
             "synthetic-id",
             "synthetic-application-key",
             ClientOptions::new()
-                .transport(mock.clone())
-                .session_store(store),
+                .with_transport(mock.clone())
+                .with_session_store(store),
         )
         .await
         .unwrap();
@@ -365,8 +365,8 @@ async fn cached_tampered_api_host_is_not_used() {
             "synthetic-id",
             "synthetic-application-key",
             ClientOptions::new()
-                .transport(mock.clone())
-                .session_store(store),
+                .with_transport(mock.clone())
+                .with_session_store(store),
         )
         .await
         .unwrap();
@@ -428,10 +428,10 @@ async fn expired_token_clears_before_authorize_and_saves_after() {
         "synthetic-id",
         "synthetic-application-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store.clone()),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store.clone()),
     )
     .await
     .unwrap();
@@ -551,8 +551,8 @@ async fn refresh_save_failure_keeps_new_in_memory_session() {
         "synthetic-id",
         "synthetic-application-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .session_store(store),
+            .with_transport(transport.clone())
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -608,10 +608,10 @@ async fn incomplete_or_unsupported_document_reauthorizes() {
             "synthetic-id",
             "synthetic-application-key",
             ClientOptions::new()
-                .transport(Arc::new(sim.clone()))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host()
-                .session_store(store.clone()),
+                .with_transport(Arc::new(sim.clone()))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_session_store(store.clone()),
         )
         .await
         .unwrap();
@@ -647,10 +647,10 @@ async fn clear_failure_is_reported_but_reauthorization_succeeds() {
         "synthetic-id",
         "synthetic-application-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(Arc::new(FailingClear)),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(Arc::new(FailingClear)),
     )
     .await
     .unwrap();
@@ -688,10 +688,10 @@ async fn custom_store_wrong_key_id_forces_reauthorization() {
         "different-key-id",
         "synthetic-application-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(Arc::new(WrongKeyStore)),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(Arc::new(WrongKeyStore)),
     )
     .await
     .unwrap();
@@ -710,10 +710,10 @@ async fn malformed_cached_token_forces_reauthorization() {
         "synthetic-id",
         "synthetic-application-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -818,10 +818,10 @@ async fn refresh_recovers_when_real_file_store_becomes_corrupt() {
         "synthetic-id",
         "synthetic-application-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store.clone()),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store.clone()),
     )
     .await
     .unwrap();

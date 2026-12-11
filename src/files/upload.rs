@@ -463,17 +463,29 @@ impl UploadOptions {
         self.cancel_signal = Some(signal);
         self
     }
-    /// Attach an optional per-transfer progress callback. `total` is `-1` when unknown.
+    /// Attach an optional per-transfer progress callback. `total` is `None` when unknown.
     /// Updates may coalesce. A terminal callback also occurs on error and does not imply success;
     /// inspect the upload result. Callback panics are caught when panics unwind and disable future callbacks, including terminal delivery.
     /// The process panic hook may still run; forced cancellation delivers the terminal callback asynchronously.
     ///
     /// ```
     /// use b2_sdk::UploadOptions;
-    /// let options = UploadOptions::default().progress(|done, total| { let _ = (done, total); });
+    /// let options = UploadOptions::default().with_progress(|done, total| { let _ = (done, total); });
     /// # let _ = options;
     /// ```
-    pub fn progress(mut self, callback: impl Fn(u64, i64) + Send + Sync + 'static) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, callback: impl Fn(u64, Option<u64>) + Send + Sync + 'static) {
+    /// let options = options.with_progress(callback);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_progress(
+        mut self,
+        callback: impl Fn(u64, Option<u64>) + Send + Sync + 'static,
+    ) -> Self {
         self.progress_callback = Some(crate::progress::Callback::new(callback));
         self
     }
@@ -491,27 +503,63 @@ impl UploadOptions {
     /// value must match the attached ID; otherwise the upload fails before any request.
     /// Encoded name and metadata headers together must fit 2,048 bytes, allowing for
     /// bucket-default encryption or Object Lock. Invalid options fail before any request.
-    pub fn file_info(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, name: impl Into<String>, value: impl Into<String>) {
+    /// let options = options.with_file_info(name, value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_file_info(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.file_info.push((name.into(), value.into()));
         self
     }
     /// Encrypt this version with a customer-managed SSE-C key. A key ID consumes one file-info
     /// entry and contributes to the secure-header byte limit.
-    pub fn customer_key(mut self, key: crate::encryption::SseCustomerKey) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, key: b2_sdk::encryption::SseCustomerKey) {
+    /// let options = options.with_customer_key(key);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_customer_key(mut self, key: crate::encryption::SseCustomerKey) -> Self {
         self.customer_key = Some(key);
         self
     }
     /// Request Backblaze-managed AES256 encryption for this upload.
     /// Omission inherits the bucket default; it does not disable encryption.
-    pub fn sse_b2(mut self) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions) {
+    /// let options = options.with_sse_b2();
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_sse_b2(mut self) -> Self {
         self.sse_b2 = true;
         self
     }
     /// Request a typed server-side encryption mode for this upload.
-    pub fn encryption(self, request: impl Into<crate::encryption::EncryptionRequest>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, request: impl Into<b2_sdk::encryption::EncryptionRequest>) {
+    /// let options = options.with_encryption(request);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_encryption(self, request: impl Into<crate::encryption::EncryptionRequest>) -> Self {
         match request.into() {
-            crate::encryption::EncryptionRequest::SseB2 => self.sse_b2(),
-            crate::encryption::EncryptionRequest::SseC(key) => self.customer_key(key),
+            crate::encryption::EncryptionRequest::SseB2 => self.with_sse_b2(),
+            crate::encryption::EncryptionRequest::SseC(key) => self.with_customer_key(key),
         }
     }
     /// Set the multipart part size and single-request threshold, in bytes.
@@ -519,7 +567,16 @@ impl UploadOptions {
     /// The allowed range is 5,000,000 through 5,000,000,000 bytes inclusive.
     /// Invalid values are rejected before making an upload request. If unset, the
     /// account's recommended part size is used.
-    pub fn part_size(mut self, bytes: u64) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, bytes: u64) {
+    /// let options = options.with_part_size(bytes);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_part_size(mut self, bytes: u64) -> Self {
         self.part_size = Some(bytes);
         self
     }
@@ -539,7 +596,16 @@ impl UploadOptions {
     /// `UploadVerification::Verified` regardless of start metadata. Metadata alone leaves
     /// whole-file verification `UploadVerification::Unavailable`, even though each reused
     /// and uploaded part is checked.
-    pub fn resume(mut self, enabled: bool) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, enabled: bool) {
+    /// let options = options.with_resume(enabled);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_resume(mut self, enabled: bool) -> Self {
         self.resume = enabled;
         self
     }
@@ -550,27 +616,72 @@ impl UploadOptions {
     /// source may additionally retain one lookahead slab while selecting the upload path.
     /// Caller-provided stream chunks are retained until consumed; if a source yields chunks
     /// larger than a part, their memory is additional to the SDK's part buffers.
-    pub fn concurrency(mut self, limit: usize) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, limit: usize) {
+    /// let options = options.with_concurrency(limit);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_concurrency(mut self, limit: usize) -> Self {
         self.concurrency = limit;
         self
     }
     /// Supply a whole-file SHA-1 to verify and record for multipart uploads.
-    pub fn whole_file_sha1(mut self, checksum: crate::types::Sha1Digest) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, checksum: b2_sdk::types::Sha1Digest) {
+    /// let options = options.with_whole_file_sha1(checksum);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_whole_file_sha1(mut self, checksum: crate::types::Sha1Digest) -> Self {
         self.whole_file_sha1 = Some(checksum);
         self
     }
     /// Set retention on the created file version. B2 validates that the timestamp is in the future.
-    pub fn retention(mut self, retention: crate::files::retention::FileRetention) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, retention: b2_sdk::files::retention::FileRetention) {
+    /// let options = options.with_retention(retention);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_retention(mut self, retention: crate::files::retention::FileRetention) -> Self {
         self.file_retention = Some(retention);
         self
     }
     /// Set the created version's legal hold state.
-    pub fn legal_hold(mut self, hold: crate::types::LegalHold) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, hold: b2_sdk::types::LegalHold) {
+    /// let options = options.with_legal_hold(hold);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_legal_hold(mut self, hold: crate::types::LegalHold) -> Self {
         self.legal_hold = Some(hold);
         self
     }
     /// Set the content type stored with the object.
-    pub fn content_type(mut self, value: impl Into<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::upload::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: UploadOptions, value: impl Into<String>) {
+    /// let options = options.with_content_type(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_content_type(mut self, value: impl Into<String>) -> Self {
         self.content_type = value.into();
         self.content_type_explicit = true;
         self
@@ -686,10 +797,7 @@ impl FilesClient {
         body: B,
         mut options: UploadOptions,
     ) -> Result<UploadResult, Error> {
-        let total = body
-            .len()
-            .and_then(|length| i64::try_from(length).ok())
-            .unwrap_or(-1);
+        let total = body.len();
         let mut guard =
             crate::progress::ProgressGuard::optional(options.progress_callback.take(), total)?;
         if let Some(guard) = &guard {

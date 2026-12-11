@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 #[test]
 fn no_callback_creates_no_progress_owner() {
-    assert!(ProgressGuard::optional(None, -1).unwrap().is_none());
+    assert!(ProgressGuard::optional(None, None).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -12,7 +12,7 @@ async fn meter_counts_only_increments_above_the_previous_highwater() {
     let seen = calls.clone();
     let callback = Callback::new(move |done, total| seen.lock().unwrap().push((done, total)));
     assert_eq!(format!("{callback:?}"), "ProgressCallback(..)");
-    let mut guard = ProgressGuard::new(callback, 10).unwrap();
+    let mut guard = ProgressGuard::new(callback, Some(10)).unwrap();
     let reporter = guard.reporter();
     assert_eq!(format!("{reporter:?}"), "ProgressReporter(..)");
     let meter = Meter::new(reporter.clone());
@@ -26,11 +26,11 @@ async fn meter_counts_only_increments_above_the_previous_highwater() {
         10
     );
     let calls = calls.lock().unwrap();
-    assert_eq!(calls.last(), Some(&(10, 10)));
+    assert_eq!(calls.last(), Some(&(10, Some(10))));
     assert!(
         calls
             .iter()
-            .all(|(done, total)| *done <= 10 && *total == 10)
+            .all(|(done, total)| *done <= 10 && *total == Some(10))
     );
 }
 
@@ -39,12 +39,12 @@ async fn reporter_delivers_monotonic_terminal_update() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let output = seen.clone();
     let callback = Callback::new(move |done, total| output.lock().unwrap().push((done, total)));
-    let mut guard = ProgressGuard::new(callback, 5).unwrap();
+    let mut guard = ProgressGuard::new(callback, Some(5)).unwrap();
     guard.reporter().add(2);
     guard.reporter().add(3);
     guard.finish().await;
     let calls = seen.lock().unwrap().clone();
-    assert_eq!(calls.last(), Some(&(5, 5)));
+    assert_eq!(calls.last(), Some(&(5, Some(5))));
     assert!(calls.windows(2).all(|values| values[0].0 <= values[1].0));
 }
 
@@ -75,18 +75,18 @@ async fn callback_consuming_wakeup_does_not_hide_new_progress() {
             let _ = second.send(total);
         }
     });
-    let mut guard = ProgressGuard::new(callback, 2).unwrap();
+    let mut guard = ProgressGuard::new(callback, Some(2)).unwrap();
     let reporter = guard.reporter();
     reporter.add(1);
     let first = tokio::time::timeout(Duration::from_secs(3), first_call).await;
     reporter.add(1);
     may_park.store(true, Ordering::Release);
-    assert_eq!(first.unwrap().unwrap(), 2);
+    assert_eq!(first.unwrap().unwrap(), Some(2));
 
     // The caller does not stop the reporter until the second update arrives.
     let second = tokio::time::timeout(Duration::from_secs(3), second_call).await;
     guard.finish().await;
-    assert_eq!(second.unwrap().unwrap(), 2);
+    assert_eq!(second.unwrap().unwrap(), Some(2));
 }
 
 #[cfg(target_os = "linux")]
@@ -102,7 +102,7 @@ async fn progress_worker_sleeps_after_delivering_pending_bytes() {
             let _ = send.send(std::path::Path::new("/proc").join(thread).join("stat"));
         }
     });
-    let mut guard = ProgressGuard::new(callback, 2).unwrap();
+    let mut guard = ProgressGuard::new(callback, Some(2)).unwrap();
     guard.reporter().add(1);
     let stat = tokio::time::timeout(Duration::from_secs(3), receive)
         .await
@@ -132,7 +132,7 @@ async fn terminal_count_includes_updates_before_stop() {
     let callback = Callback::new(move |done, _| {
         output.store(done, Ordering::Release);
     });
-    let mut guard = ProgressGuard::new(callback, 1).unwrap();
+    let mut guard = ProgressGuard::new(callback, Some(1)).unwrap();
     // Let the owner start before racing an update with completion.
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     guard.reporter().add(1);
@@ -145,14 +145,14 @@ async fn no_callback_after_terminal() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let output = seen.clone();
     let callback = Callback::new(move |done, total| output.lock().unwrap().push((done, total)));
-    let mut guard = ProgressGuard::new(callback, 5).unwrap();
+    let mut guard = ProgressGuard::new(callback, Some(5)).unwrap();
     let reporter = guard.reporter();
     reporter.add(5);
     guard.finish().await;
     let count = seen.lock().unwrap().len();
     reporter.add(7);
     assert_eq!(seen.lock().unwrap().len(), count);
-    assert_eq!(seen.lock().unwrap().last(), Some(&(5, 5)));
+    assert_eq!(seen.lock().unwrap().last(), Some(&(5, Some(5))));
 }
 
 #[tokio::test]
@@ -164,7 +164,7 @@ async fn panic_disables_all_later_callbacks() {
         observed.fetch_add(1, Ordering::AcqRel);
         panic!("synthetic panic");
     });
-    let mut guard = ProgressGuard::new(callback, 2).unwrap();
+    let mut guard = ProgressGuard::new(callback, Some(2)).unwrap();
     guard.reporter().add(1);
     guard.finish().await;
     assert_eq!(count.load(Ordering::Acquire), 1);
@@ -173,7 +173,7 @@ async fn panic_disables_all_later_callbacks() {
 #[tokio::test]
 async fn panicking_callback_does_not_escape_finish() {
     let callback = Callback::new(|_, _| panic!("synthetic callback panic"));
-    let mut guard = ProgressGuard::new(callback, 1).unwrap();
+    let mut guard = ProgressGuard::new(callback, Some(1)).unwrap();
     guard.reporter().add(1);
     guard.finish().await;
 }

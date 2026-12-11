@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `LifecycleRule::days_from_uploading_to_hiding` to `LifecycleRule::with_days_from_uploading_to_hiding` (consuming `self`)."

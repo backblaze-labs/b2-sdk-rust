@@ -1,7 +1,7 @@
 #[test]
 fn metadata_containers_debug_redact_key_labels() {
     use crate::files::{copy::CopyMetadata, upload::UploadOptions};
-    let options = UploadOptions::default().file_info("sse_c_key_id", "metadata-label-canary");
+    let options = UploadOptions::default().with_file_info("sse_c_key_id", "metadata-label-canary");
     let copy = CopyMetadata::Replace {
         content_type: "application/octet-stream".into(),
         info: [("sse_c_key_id".into(), "metadata-label-canary".into())].into(),

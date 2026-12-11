@@ -59,7 +59,7 @@ async fn client(fixture: &str) -> (Client, Arc<IdentityMock>) {
     let client = Client::new(
         "id",
         "key",
-        ClientOptions::new().transport(transport.clone()),
+        ClientOptions::new().with_transport(transport.clone()),
     )
     .await
     .unwrap();
@@ -306,8 +306,8 @@ async fn native_url_recipe_sends_exact_dot_segments_on_wire() {
             "id",
             "key",
             ClientOptions::new()
-                .transport(mock)
-                .danger_accept_any_host(),
+                .with_transport(mock)
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();

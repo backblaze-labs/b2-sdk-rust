@@ -7,9 +7,9 @@ use serde_json::json;
 #[test]
 fn notifications_r4_serialization_shape() {
     let target = WebhookTarget::new("https://example.invalid/hook")
-        .custom_headers(vec![CustomHeader::new("X-Custom", "secret-header-canary")])
-        .signing_secret("0123456789abcdef0123456789abcdef")
-        .max_events_per_batch(10);
+        .with_custom_headers(vec![CustomHeader::new("X-Custom", "secret-header-canary")])
+        .with_signing_secret("0123456789abcdef0123456789abcdef")
+        .with_max_events_per_batch(10);
     let rule = NotificationRule::new(
         "alerts",
         vec![NotificationEvent::ObjectCreatedUpload],
@@ -109,9 +109,13 @@ impl HttpTransport for Mock {
 }
 async fn setup() -> (Client, Arc<Mock>) {
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     (client, mock)
 }
 #[tokio::test]
@@ -167,8 +171,8 @@ fn rule(name: &str) -> NotificationRule {
         vec![NotificationEvent::ObjectCreatedUpload],
         NotificationTarget::Webhook(
             WebhookTarget::new("https://example.invalid/hook")
-                .custom_headers(vec![CustomHeader::new("X-Token", "header-secret-canary")])
-                .signing_secret("0123456789abcdef0123456789abcdef"),
+                .with_custom_headers(vec![CustomHeader::new("X-Token", "header-secret-canary")])
+                .with_signing_secret("0123456789abcdef0123456789abcdef"),
         ),
     )
 }
@@ -366,7 +370,7 @@ impl HttpTransport for RaceMock {
     }
 }
 async fn race_client(mock: Arc<RaceMock>) -> Client {
-    Client::new("id", "secret", ClientOptions::new().transport(mock))
+    Client::new("id", "secret", ClientOptions::new().with_transport(mock))
         .await
         .unwrap()
 }
@@ -619,20 +623,20 @@ fn notification_targets_preserve_future_values_and_typed_settings() {
     );
 
     let webhook = WebhookTarget::new("https://example.invalid/hook")
-        .custom_headers(vec![CustomHeader::new("X-Test", "header-value")])
-        .signing_secret("0123456789abcdef0123456789abcdef")
-        .max_events_per_batch(4);
+        .with_custom_headers(vec![CustomHeader::new("X-Test", "header-value")])
+        .with_signing_secret("0123456789abcdef0123456789abcdef")
+        .with_max_events_per_batch(4);
     assert_eq!(webhook.url(), "https://example.invalid/hook");
-    let [only] = webhook.headers().unwrap() else {
+    let [only] = webhook.custom_headers().unwrap() else {
         panic!("expected one header")
     };
     assert_eq!(only.name(), "X-Test");
     assert_eq!(only.value().expose(), "header-value");
     assert_eq!(
-        webhook.secret().unwrap().expose(),
+        webhook.signing_secret().unwrap().expose(),
         "0123456789abcdef0123456789abcdef"
     );
-    assert_eq!(webhook.batch_size(), Some(4));
+    assert_eq!(webhook.max_events_per_batch(), Some(4));
 }
 
 #[tokio::test]

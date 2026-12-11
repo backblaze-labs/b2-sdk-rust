@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ParallelDownloadOptions::chunk_size` to `ParallelDownloadOptions::with_chunk_size` (consuming `self`)."

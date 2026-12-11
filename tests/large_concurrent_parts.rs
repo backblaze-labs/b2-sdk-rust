@@ -87,9 +87,9 @@ async fn concurrent_parts_overlap_and_finish_in_part_order() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -102,7 +102,7 @@ async fn concurrent_parts_overlap_and_finish_in_part_order() {
             &bucket,
             "overlap",
             Bytes::from(input),
-            UploadOptions::default().concurrency(2),
+            UploadOptions::default().with_concurrency(2),
         ),
     )
     .await
@@ -144,9 +144,9 @@ async fn invalid_concurrency_fails_before_upload_requests() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -158,7 +158,7 @@ async fn invalid_concurrency_fails_before_upload_requests() {
                 &bucket,
                 "bad",
                 Bytes::new(),
-                UploadOptions::default().concurrency(limit),
+                UploadOptions::default().with_concurrency(limit),
             )
             .await;
         assert!(matches!(result, Err(ref e) if e.kind() == b2_sdk::ErrorKind::InvalidConfig));
@@ -198,9 +198,9 @@ async fn unknown_length_stream_uploads_parts_concurrently() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -213,7 +213,7 @@ async fn unknown_length_stream_uploads_parts_concurrently() {
             &bucket,
             "unknown",
             Unknown(Bytes::from(input)),
-            UploadOptions::default().concurrency(2),
+            UploadOptions::default().with_concurrency(2),
         ),
     )
     .await
@@ -299,9 +299,9 @@ async fn default_concurrency_allows_four_parts_in_flight() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -329,9 +329,9 @@ async fn concurrency_range_includes_one_and_thirty_two() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -342,7 +342,7 @@ async fn concurrency_range_includes_one_and_thirty_two() {
                 &bucket,
                 "valid",
                 Bytes::new(),
-                UploadOptions::default().concurrency(limit),
+                UploadOptions::default().with_concurrency(limit),
             )
             .await
             .unwrap();
@@ -424,9 +424,9 @@ async fn unrecoverable_concurrent_part_error_aborts_siblings_before_cancel() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -436,7 +436,7 @@ async fn unrecoverable_concurrent_part_error_aborts_siblings_before_cancel() {
             &bucket,
             "failure",
             Bytes::from(vec![1; 10_000_001]),
-            UploadOptions::default().concurrency(2),
+            UploadOptions::default().with_concurrency(2),
         ),
     )
     .await
@@ -516,9 +516,9 @@ async fn dropping_concurrent_upload_aborts_siblings_before_cancel() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -529,7 +529,7 @@ async fn dropping_concurrent_upload_aborts_siblings_before_cancel() {
                 &bucket,
                 "drop",
                 Bytes::from(vec![1; 10_000_001]),
-                UploadOptions::default().concurrency(2),
+                UploadOptions::default().with_concurrency(2),
             )
             .await
     });
@@ -607,9 +607,9 @@ async fn blocked_parts_apply_backpressure_to_known_and_unknown_sources() {
             "id",
             "simulator-key",
             ClientOptions::new()
-                .transport(transport.clone())
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(transport.clone())
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -627,7 +627,7 @@ async fn blocked_parts_apply_backpressure_to_known_and_unknown_sources() {
                     &bucket,
                     "backpressure",
                     source,
-                    UploadOptions::default().concurrency(2),
+                    UploadOptions::default().with_concurrency(2),
                 )
                 .await
         });
@@ -733,9 +733,9 @@ async fn part_retry_stays_within_concurrency_bound_and_keeps_checksum() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -745,7 +745,7 @@ async fn part_retry_stays_within_concurrency_bound_and_keeps_checksum() {
             &bucket,
             "retry",
             Bytes::from(vec![1; 10_000_001]),
-            UploadOptions::default().concurrency(2),
+            UploadOptions::default().with_concurrency(2),
         ),
     )
     .await
@@ -800,9 +800,9 @@ async fn concurrency_one_uses_sequential_part_request_order() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -812,7 +812,9 @@ async fn concurrency_one_uses_sequential_part_request_order() {
             &bucket,
             "ordered",
             Bytes::from(vec![7; 10_000_001]),
-            UploadOptions::default().part_size(5_000_000).concurrency(1),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_concurrency(1),
         )
         .await
         .unwrap();
@@ -829,9 +831,9 @@ async fn concurrent_and_sequential_uploads_store_original_bytes() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -846,8 +848,8 @@ async fn concurrent_and_sequential_uploads_store_original_bytes() {
                     "object",
                     Bytes::copy_from_slice(&input),
                     UploadOptions::default()
-                        .part_size(5_000_000)
-                        .concurrency(concurrency),
+                        .with_part_size(5_000_000)
+                        .with_concurrency(concurrency),
                 )
                 .await
                 .unwrap();
@@ -885,7 +887,7 @@ fn concurrent_upload_future_is_send_and_static() {
                     &bucket,
                     "file",
                     Bytes::new(),
-                    UploadOptions::default().concurrency(2),
+                    UploadOptions::default().with_concurrency(2),
                 )
                 .await
         });
@@ -901,11 +903,11 @@ proptest::proptest! {
         let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async move {
             let sim=Simulator::new(); let bucket=sim.seed("property-concurrent");
-            let client=Client::new("id","simulator-key",ClientOptions::new().transport(Arc::new(sim)).api_base("http://b2sim.invalid").danger_accept_any_host()).await.unwrap();
+            let client=Client::new("id","simulator-key",ClientOptions::new().with_transport(Arc::new(sim)).with_api_base("http://b2sim.invalid").with_danger_accept_any_host()).await.unwrap();
             let size=5_000_000+extra;
             let input:Vec<u8>=(0..size).map(|n| (n as u8).wrapping_add(seed)).collect();
             let expected=b2_sdk::types::Sha1Digest(sha1::Sha1::digest(&input).into()).to_string();
-            let file=client.files().upload(&bucket,"property",Bytes::copy_from_slice(&input),UploadOptions::default().part_size(5_000_000).concurrency(concurrency)).await.unwrap();
+            let file=client.files().upload(&bucket,"property",Bytes::copy_from_slice(&input),UploadOptions::default().with_part_size(5_000_000).with_concurrency(concurrency)).await.unwrap();
             assert_eq!(file.file_info.get("large_file_sha1"),Some(&expected));
             let mut reader=client.files().download_by_id(&file.file_id,b2_sdk::files::download::DownloadOptions::default()).await.unwrap();
             let mut actual=Vec::new(); use futures_util::StreamExt as _;
@@ -963,9 +965,9 @@ async fn unknown_concurrency_one_buffers_at_most_one_lookahead_slab() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(gate.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(gate.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -983,7 +985,7 @@ async fn unknown_concurrency_one_buffers_at_most_one_lookahead_slab() {
                 &bucket,
                 "stream",
                 source,
-                UploadOptions::default().concurrency(1),
+                UploadOptions::default().with_concurrency(1),
             )
             .await
     });

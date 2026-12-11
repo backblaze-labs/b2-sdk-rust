@@ -40,7 +40,7 @@ async fn create_sends_expected_body() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -68,7 +68,7 @@ async fn lifetime_valid_bounds_and_invalid_options_send_nothing() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -83,7 +83,7 @@ async fn lifetime_valid_bounds_and_invalid_options_send_nothing() {
         ),
     ] {
         let options = CreateKeyOptions::builder(vec![Capability::ReadFiles])
-            .lifetime(duration)
+            .with_lifetime(duration)
             .build()
             .unwrap();
         client.keys().create("robot", options).await.unwrap();
@@ -103,13 +103,13 @@ async fn lifetime_valid_bounds_and_invalid_options_send_nothing() {
         Duration::MAX,
     ] {
         let error = CreateKeyOptions::builder(vec![])
-            .lifetime(duration)
+            .with_lifetime(duration)
             .build()
             .unwrap_err();
         assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
     }
     let error = CreateKeyOptions::builder(vec![])
-        .name_prefix("x/")
+        .with_name_prefix("x/")
         .build()
         .unwrap_err();
     assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
@@ -152,7 +152,7 @@ async fn list_follows_cursor_until_null_and_yields_last_batch() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -211,7 +211,7 @@ async fn repeated_key_cursor_errors_for_nonempty_and_empty_pages() {
         let client = Client::new(
             "key-id",
             "secret",
-            ClientOptions::new().transport(mock.clone()),
+            ClientOptions::new().with_transport(mock.clone()),
         )
         .await
         .unwrap();
@@ -278,7 +278,7 @@ async fn delete_by_id_and_not_found() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -327,7 +327,7 @@ async fn list_page_size_zero_rejected_before_request() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -346,13 +346,13 @@ async fn single_bucket_scope_and_prefix_are_encoded_for_v3() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
     let opts = CreateKeyOptions::builder(vec![Capability::ReadFiles])
-        .bucket_id(BucketId::new("bucket-1").unwrap())
-        .name_prefix("logs/")
+        .with_bucket_id(BucketId::new("bucket-1").unwrap())
+        .with_name_prefix("logs/")
         .build()
         .unwrap();
     client.keys().create("robot", opts).await.unwrap();
@@ -391,7 +391,7 @@ async fn list_page_defaults_clamps_and_empty_cursor_terminates() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -415,7 +415,7 @@ async fn key_operations_are_send() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Mock::default())),
+        ClientOptions::new().with_transport(Arc::new(Mock::default())),
     )
     .await
     .unwrap();
@@ -474,7 +474,7 @@ async fn malformed_creation_response_does_not_expose_secret() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Malformed)),
+        ClientOptions::new().with_transport(Arc::new(Malformed)),
     )
     .await
     .unwrap();
@@ -525,7 +525,7 @@ async fn blazer_create_fixture_is_parsed() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Fixture)),
+        ClientOptions::new().with_transport(Arc::new(Fixture)),
     )
     .await
     .unwrap();
@@ -572,9 +572,13 @@ async fn key_listing_error_is_yielded_once_and_never_restarts() {
         }
     }
     let mock = Arc::new(Failing::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let stream = client.keys().list(None).unwrap();
     futures_util::pin_mut!(stream);
     assert_eq!(
@@ -621,7 +625,7 @@ async fn key_listing_rejects_cycle_through_empty_pages() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -671,7 +675,7 @@ async fn key_creation_reports_provider_denial_and_malformed_reads_fail_decoding(
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(MalformedReads)),
+        ClientOptions::new().with_transport(Arc::new(MalformedReads)),
     )
     .await
     .unwrap();

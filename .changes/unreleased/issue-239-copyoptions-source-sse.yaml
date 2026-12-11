@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `CopyOptions::source_sse` to `CopyOptions::with_source_sse` (consuming `self`)."

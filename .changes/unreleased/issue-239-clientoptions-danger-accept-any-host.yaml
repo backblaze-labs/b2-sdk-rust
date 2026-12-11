@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ClientOptions::danger_accept_any_host` to `ClientOptions::with_danger_accept_any_host` (consuming `self`)."

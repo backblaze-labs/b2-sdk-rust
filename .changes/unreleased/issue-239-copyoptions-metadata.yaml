@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `CopyOptions::metadata` to `CopyOptions::with_metadata` (consuming `self`)."

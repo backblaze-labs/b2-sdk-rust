@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ComposeOptions::content_type` to `ComposeOptions::with_content_type` (consuming `self`)."

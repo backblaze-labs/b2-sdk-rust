@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `LifecycleRule::uploading_to_hiding` to the field getter `LifecycleRule::days_from_uploading_to_hiding`."

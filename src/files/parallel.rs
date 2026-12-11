@@ -76,22 +76,61 @@ impl ParallelDownloadOptions {
     /// Attach a per-transfer progress callback. Updates can coalesce; a terminal callback can
     /// accompany an error and does not imply success. Panics are caught when they unwind and disable future callbacks, including terminal delivery.
     /// The process panic hook may still run; forced cancellation delivers the terminal callback asynchronously.
-    pub fn progress(mut self, callback: impl Fn(u64, i64) + Send + Sync + 'static) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::parallel::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ParallelDownloadOptions, callback: impl Fn(u64, Option<u64>) + Send + Sync + 'static) {
+    /// let options = options.with_progress(callback);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_progress(
+        mut self,
+        callback: impl Fn(u64, Option<u64>) + Send + Sync + 'static,
+    ) -> Self {
         self.progress_callback = Some(crate::progress::Callback::new(callback));
         self
     }
     /// Set the chunk size in bytes; zero is invalid.
-    pub fn chunk_size(mut self, size: u64) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::parallel::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ParallelDownloadOptions, size: u64) {
+    /// let options = options.with_chunk_size(size);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_chunk_size(mut self, size: u64) -> Self {
         self.chunk_size = size;
         self
     }
     /// Set the maximum number of buffered or in-flight chunks (1 through 32).
-    pub fn concurrency(mut self, value: usize) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::parallel::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ParallelDownloadOptions, value: usize) {
+    /// let options = options.with_concurrency(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_concurrency(mut self, value: usize) -> Self {
         self.concurrency = value;
         self
     }
     /// Supply the customer-managed key required to read an SSE-C object.
-    pub fn sse_customer_key(mut self, key: SseCustomerKey) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::parallel::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ParallelDownloadOptions, key: SseCustomerKey) {
+    /// let options = options.with_sse_customer_key(key);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_sse_customer_key(mut self, key: SseCustomerKey) -> Self {
         self.sse_customer_key = Some(key);
         self
     }
@@ -301,11 +340,11 @@ async fn fetch_pinned_chunk(
             client.download_retry_delay(attempts).await;
         }
         let mut options = DownloadOptions::default()
-            .range(start as i64, (end - start + 1) as i64)
+            .with_range(start as i64, (end - start + 1) as i64)
             .without_resume()
             .attempt_budget(20 - attempts);
         if let Some(key) = key.clone() {
-            options = options.sse_customer_key(key);
+            options = options.with_sse_customer_key(key);
         }
         let mut reader = client.files().download_by_id(&id, options).await?;
         attempts += reader.attempts();
@@ -406,13 +445,13 @@ impl FilesClient {
         mut options: ParallelDownloadOptions,
     ) -> Result<ParallelDownload, Error> {
         let mut guard =
-            crate::progress::ProgressGuard::optional(options.progress_callback.take(), -1)?;
+            crate::progress::ProgressGuard::optional(options.progress_callback.take(), None)?;
         match self.parallel_download_inner(target, options).await {
             Ok(mut stream) => {
                 if let Some(guard) = &guard {
                     guard
                         .reporter()
-                        .set_total(i64::try_from(stream.metadata.content_length).unwrap_or(-1));
+                        .set_total(Some(stream.metadata.content_length));
                 }
                 stream.progress = guard;
                 Ok(stream)
@@ -444,10 +483,10 @@ impl FilesClient {
         let (id, metadata) = match target {
             ParallelDownloadTarget::Name { bucket, name } => {
                 let mut opts = DownloadOptions::default()
-                    .range(0, options.chunk_size as i64)
+                    .with_range(0, options.chunk_size as i64)
                     .without_resume();
                 if let Some(key) = options.sse_customer_key.clone() {
-                    opts = opts.sse_customer_key(key);
+                    opts = opts.with_sse_customer_key(key);
                 }
                 let mut reader = self.download_content(&bucket, &name, opts).await?;
                 let mut metadata = reader.metadata().clone();

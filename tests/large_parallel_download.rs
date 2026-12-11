@@ -16,9 +16,9 @@ async fn simulator_parallel_download_empty_by_name_succeeds() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(simulator.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(simulator.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -55,9 +55,9 @@ async fn simulator_parallel_download_verifies_at_advertised_length() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(simulator))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(simulator))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -75,7 +75,7 @@ async fn simulator_parallel_download_verifies_at_advertised_length() {
         .files()
         .parallel_download(
             ParallelDownloadTarget::Id(file.file_id.clone()),
-            ParallelDownloadOptions::default().chunk_size(2),
+            ParallelDownloadOptions::default().with_chunk_size(2),
         )
         .await
         .unwrap();
@@ -94,9 +94,9 @@ async fn oversized_parallel_chunks_are_rejected_before_download() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(simulator.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(simulator.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -109,7 +109,7 @@ async fn oversized_parallel_chunks_are_rejected_before_download() {
                     bucket: BucketName::new("parallel-boundary").unwrap(),
                     name: "missing".into(),
                 },
-                ParallelDownloadOptions::default().chunk_size(size),
+                ParallelDownloadOptions::default().with_chunk_size(size),
             )
             .await;
         let error = match result {

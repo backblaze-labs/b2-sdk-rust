@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `CopyPartOptions::destination_sse` to `CopyPartOptions::with_destination_sse` (consuming `self`)."

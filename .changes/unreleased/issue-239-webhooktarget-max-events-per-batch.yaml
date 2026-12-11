@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `WebhookTarget::max_events_per_batch` to `WebhookTarget::with_max_events_per_batch` (consuming `self`). The `batch_size` getter is now `max_events_per_batch`."

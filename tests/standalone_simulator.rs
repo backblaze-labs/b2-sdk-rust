@@ -100,9 +100,9 @@ async fn authorize_simulator(base: &str, inner: Arc<dyn HttpTransport>) -> Resul
         "sim-test-id",
         "sim-test-secret",
         ClientOptions::new()
-            .api_base(base.to_owned())
-            .danger_accept_any_host()
-            .transport(Arc::new(transport)),
+            .with_api_base(base.to_owned())
+            .with_danger_accept_any_host()
+            .with_transport(Arc::new(transport)),
     )
     .await
     .map_err(|error| error.to_string())
@@ -367,7 +367,7 @@ async fn file_lifecycle_over_http() {
                     .await
                     .unwrap();
                 let range = files
-                    .download_by_id(&copy.file_id, DownloadOptions::default().range(1, 3))
+                    .download_by_id(&copy.file_id, DownloadOptions::default().with_range(1, 3))
                     .await
                     .unwrap();
                 let body: Vec<Bytes> = range.try_collect().await.unwrap();
@@ -419,7 +419,7 @@ async fn multipart_upload_over_http() {
                         &bucket,
                         "large",
                         expected.clone(),
-                        UploadOptions::default().part_size(5_000_000),
+                        UploadOptions::default().with_part_size(5_000_000),
                     )
                     .await
                     .unwrap();
@@ -523,7 +523,7 @@ async fn customer_encryption_and_legal_hold() {
                         &bucket,
                         name,
                         Bytes::from_static(b"protected"),
-                        UploadOptions::default().customer_key(key.clone()),
+                        UploadOptions::default().with_customer_key(key.clone()),
                     )
                     .await
                     .unwrap();
@@ -547,7 +547,7 @@ async fn customer_encryption_and_legal_hold() {
                 let reader = files
                     .download_by_id(
                         &file.file_id,
-                        DownloadOptions::default().sse_customer_key(key),
+                        DownloadOptions::default().with_sse_customer_key(key),
                     )
                     .await
                     .unwrap();
@@ -775,7 +775,7 @@ async fn cleanup_reports_listing_failure_and_keeps_bucket_for_retry() {
     let client = Client::new(
         "id",
         "test-key",
-        ClientOptions::new().transport(transport.clone()),
+        ClientOptions::new().with_transport(transport.clone()),
     )
     .await
     .unwrap();
@@ -914,9 +914,13 @@ async fn cleanup_key_failure_is_reported_and_retained() {
         fail_key: true,
         ..Default::default()
     });
-    let client = Client::new("id", "test-key", ClientOptions::new().transport(transport))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "test-key",
+        ClientOptions::new().with_transport(transport),
+    )
+    .await
+    .unwrap();
     let mut fixture = Fixture::new(client);
     fixture
         .keys
@@ -938,7 +942,7 @@ async fn cleanup_bucket_delete_failure_is_retained_for_retry() {
     let client = Client::new(
         "id",
         "test-key",
-        ClientOptions::new().transport(transport.clone()),
+        ClientOptions::new().with_transport(transport.clone()),
     )
     .await
     .unwrap();
@@ -975,9 +979,13 @@ async fn cleanup_hold_failure_is_reported_and_retained() {
         fail_hold: true,
         ..Default::default()
     });
-    let client = Client::new("id", "test-key", ClientOptions::new().transport(transport))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "test-key",
+        ClientOptions::new().with_transport(transport),
+    )
+    .await
+    .unwrap();
     let mut fixture = Fixture::new(client);
     fixture.buckets.push(BucketId::new("bucket").unwrap());
     let error = fixture

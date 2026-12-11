@@ -174,9 +174,9 @@ mod upload_contracts {
             "id",
             "simulator-key",
             ClientOptions::new()
-                .transport(capture.clone())
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(capture.clone())
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -191,7 +191,7 @@ mod upload_contracts {
                 &bucket,
                 "small",
                 Bytes::from_static(b"abc"),
-                UploadOptions::default().sse_b2(),
+                UploadOptions::default().with_sse_b2(),
             )
             .await
             .unwrap();
@@ -208,7 +208,9 @@ mod upload_contracts {
                 &bucket,
                 "large",
                 Bytes::from(vec![1; 5_000_001]),
-                UploadOptions::default().part_size(5_000_000).sse_b2(),
+                UploadOptions::default()
+                    .with_part_size(5_000_000)
+                    .with_sse_b2(),
             )
             .await
             .unwrap();
@@ -235,8 +237,8 @@ mod upload_contracts {
                 "conflict",
                 Bytes::from_static(b"abc"),
                 UploadOptions::default()
-                    .sse_b2()
-                    .customer_key(b2_sdk::encryption::SseCustomerKey::new([7; 32])),
+                    .with_sse_b2()
+                    .with_customer_key(b2_sdk::encryption::SseCustomerKey::new([7; 32])),
             )
             .await
             .unwrap_err();
@@ -252,7 +254,7 @@ mod upload_contracts {
                 &bucket,
                 "typed",
                 Bytes::from_static(b"abc"),
-                UploadOptions::default().encryption(b2_sdk::encryption::SseB2),
+                UploadOptions::default().with_encryption(b2_sdk::encryption::SseB2),
             )
             .await
             .unwrap();
@@ -292,9 +294,9 @@ async fn simulator_inherits_and_reports_bucket_sse_b2() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -414,9 +416,9 @@ async fn encryption_error_classified_no_mode_fallback() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -426,7 +428,7 @@ async fn encryption_error_classified_no_mode_fallback() {
             &bucket,
             "file",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().sse_b2(),
+            UploadOptions::default().with_sse_b2(),
         )
         .await
         .unwrap_err();
@@ -451,9 +453,9 @@ async fn bucket_update_omits_default_when_unset() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -491,9 +493,9 @@ async fn per_upload_encryption_overrides_bucket_default() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -512,7 +514,8 @@ async fn per_upload_encryption_overrides_bucket_default() {
             &bucket,
             "override",
             bytes::Bytes::from_static(b"abc"),
-            UploadOptions::default().customer_key(b2_sdk::encryption::SseCustomerKey::new([7; 32])),
+            UploadOptions::default()
+                .with_customer_key(b2_sdk::encryption::SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();
@@ -562,9 +565,9 @@ async fn sse_b2_rejects_oversized_file_info_before_upload_or_start() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -577,9 +580,9 @@ async fn sse_b2_rejects_oversized_file_info_before_upload_or_start() {
                 "file",
                 bytes::Bytes::from(vec![0; length]),
                 UploadOptions::default()
-                    .part_size(5_000_000)
-                    .sse_b2()
-                    .file_info("key", "v".repeat(3000)),
+                    .with_part_size(5_000_000)
+                    .with_sse_b2()
+                    .with_file_info("key", "v".repeat(3000)),
             )
             .await;
         assert!(
@@ -628,9 +631,9 @@ async fn sse_b2_secure_header_limit_has_inclusive_boundary() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -644,8 +647,8 @@ async fn sse_b2_secure_header_limit_has_inclusive_boundary() {
                 "file",
                 bytes::Bytes::from_static(b"x"),
                 UploadOptions::default()
-                    .sse_b2()
-                    .file_info("k", "v".repeat(length)),
+                    .with_sse_b2()
+                    .with_file_info("k", "v".repeat(length)),
             )
             .await;
         assert_eq!(result.is_ok(), accepted);
@@ -667,9 +670,9 @@ async fn unknown_readback_cannot_become_a_bucket_write_or_send_a_request() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();

@@ -30,13 +30,13 @@ fn cors_rules_use_the_same_wire_shape_on_create_and_update() {
         vec![CorsOperation::DownloadByName],
         60,
     )
-    .allowed_headers(vec!["X-Bz-File-Name".into()])
-    .expose_headers(vec!["X-Bz-File-Id".into()]);
+    .with_allowed_headers(vec!["X-Bz-File-Name".into()])
+    .with_expose_headers(vec!["X-Bz-File-Id".into()]);
     assert_eq!(rule.name(), "web");
     assert_eq!(rule.origins(), ["https://example.invalid"]);
     assert_eq!(rule.operations(), [CorsOperation::DownloadByName]);
-    assert_eq!(rule.allowed_header_names(), ["X-Bz-File-Name"]);
-    assert_eq!(rule.exposed_header_names(), ["X-Bz-File-Id"]);
+    assert_eq!(rule.allowed_headers(), ["X-Bz-File-Name"]);
+    assert_eq!(rule.expose_headers(), ["X-Bz-File-Id"]);
     assert_eq!(rule.max_age_seconds(), Some(60));
     let create = BucketCreate::default()
         .with_cors_rules(vec![rule.clone()])
@@ -97,7 +97,7 @@ fn response_null_allowed_headers() {
     let mut value = rule();
     value["allowedHeaders"] = Value::Null;
     let parsed: CorsRule = serde_json::from_value(value).unwrap();
-    assert!(parsed.allowed_header_names().is_empty());
+    assert!(parsed.allowed_headers().is_empty());
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn response_null_expose_headers() {
     let mut value = rule();
     value["exposeHeaders"] = Value::Null;
     let parsed: CorsRule = serde_json::from_value(value).unwrap();
-    assert!(parsed.exposed_header_names().is_empty());
+    assert!(parsed.expose_headers().is_empty());
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn response_two_rules_keep_zero_age_and_unknown_values() {
     other["futureField"] = json!({"value": 7});
     let rules: Vec<CorsRule> = serde_json::from_value(json!([rule(), other.clone()])).unwrap();
     assert_eq!(rules[0].max_age_seconds(), Some(0));
-    assert!(rules[0].allowed_header_names().is_empty());
-    assert!(rules[0].exposed_header_names().is_empty());
+    assert!(rules[0].allowed_headers().is_empty());
+    assert!(rules[0].expose_headers().is_empty());
     assert_eq!(serde_json::to_value(&rules[1]).unwrap(), other);
 }

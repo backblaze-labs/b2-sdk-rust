@@ -42,7 +42,7 @@ async fn info_by_id_parses_v4_fixture() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -129,7 +129,7 @@ async fn info_by_name_exact_match_and_not_found() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -275,7 +275,7 @@ async fn info_refreshes_once_on_expired_token() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -289,9 +289,13 @@ async fn info_refreshes_once_on_expired_token() {
 async fn metadata_futures_are_send() {
     use b2_sdk::types::BucketId;
     let mock = Arc::new(Mock::default());
-    let client = Client::new("key-id", "secret", ClientOptions::new().transport(mock))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "key-id",
+        "secret",
+        ClientOptions::new().with_transport(mock),
+    )
+    .await
+    .unwrap();
     fn assert_send<T: Send>(_: &T) {}
     let id = FileId::new("id").unwrap();
     let files = client.files();
@@ -349,7 +353,7 @@ async fn info_server_error_is_classified_without_customer_key_headers() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -411,7 +415,7 @@ async fn metadata_rejects_malformed_success_and_propagates_api_failure() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(InvalidInfo)),
+        ClientOptions::new().with_transport(Arc::new(InvalidInfo)),
     )
     .await
     .unwrap();

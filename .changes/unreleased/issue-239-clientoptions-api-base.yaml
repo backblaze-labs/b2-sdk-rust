@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ClientOptions::api_base` to `ClientOptions::with_api_base` (consuming `self`)."

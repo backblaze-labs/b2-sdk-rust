@@ -6,7 +6,7 @@ fn wire_ids_reject_empty_strings_and_display_verbatim() {
     assert!(error.to_string().contains("FileId must not be empty"));
     assert!(matches!(
         BucketName::new(""),
-        Err(CoreError::InvalidConfig(_))
+        Err(ref error) if error.kind() == crate::ErrorKind::InvalidConfig
     ));
     let id = FileId::new("4_z-test-id").unwrap();
     assert_eq!(id.to_string(), "4_z-test-id");

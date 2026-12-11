@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ParallelDownloadOptions::progress` to `ParallelDownloadOptions::with_progress` (consuming `self`). Callbacks now receive `(u64, Option<u64>)`; unknown totals are `None` and known totals are `Some(length)`."

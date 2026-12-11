@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `UploadOptions::customer_key` to `UploadOptions::with_customer_key` (consuming `self`)."

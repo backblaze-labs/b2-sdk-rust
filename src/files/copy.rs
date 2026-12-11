@@ -102,29 +102,74 @@ impl CopyKey {
 }
 impl CopyOptions {
     /// Copy only this inclusive range.
-    pub fn range(mut self, range: CopyRange) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::copy::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CopyOptions, range: CopyRange) {
+    /// let options = options.with_range(range);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_range(mut self, range: CopyRange) -> Self {
         self.range = Some(range);
         self
     }
     /// Select the metadata directive.
-    pub fn metadata(mut self, metadata: CopyMetadata) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::copy::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CopyOptions, metadata: CopyMetadata) {
+    /// let options = options.with_metadata(metadata);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_metadata(mut self, metadata: CopyMetadata) -> Self {
         self.metadata = metadata;
         self
     }
     /// Supply the source SSE-C key and its optional file-info key ID.
     /// If both the key and this argument carry an ID, they must match.
-    pub fn source_sse(mut self, key: SseCustomerKey, key_id: Option<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::copy::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CopyOptions, key: SseCustomerKey, key_id: Option<String>) {
+    /// let options = options.with_source_sse(key, key_id);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_source_sse(mut self, key: SseCustomerKey, key_id: Option<String>) -> Self {
         self.source_sse = Some(CopyKey { key, id: key_id });
         self
     }
     /// Encrypt the destination with Backblaze-managed AES256 encryption.
-    pub fn destination_sse_b2(mut self) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::copy::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CopyOptions) {
+    /// let options = options.with_destination_sse_b2();
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_destination_sse_b2(mut self) -> Self {
         self.destination_sse_b2 = true;
         self
     }
     /// Supply the destination SSE-C key and its optional file-info key ID.
     /// If both the key and this argument carry an ID, they must match.
-    pub fn destination_sse(mut self, key: SseCustomerKey, key_id: Option<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::copy::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CopyOptions, key: SseCustomerKey, key_id: Option<String>) {
+    /// let options = options.with_destination_sse(key, key_id);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_destination_sse(mut self, key: SseCustomerKey, key_id: Option<String>) -> Self {
         self.destination_sse = Some(CopyKey { key, id: key_id });
         self
     }
@@ -139,17 +184,44 @@ pub struct CopyPartOptions {
 }
 impl CopyPartOptions {
     /// Supply the customer key used to encrypt the source version.
-    pub fn source_sse(mut self, key: SseCustomerKey) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::copy::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CopyPartOptions, key: SseCustomerKey) {
+    /// let options = options.with_source_sse(key);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_source_sse(mut self, key: SseCustomerKey) -> Self {
         self.source_sse = Some(key);
         self
     }
     /// Supply the customer key used to start the destination large file.
-    pub fn destination_sse(mut self, key: SseCustomerKey) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::copy::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CopyPartOptions, key: SseCustomerKey) {
+    /// let options = options.with_destination_sse(key);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_destination_sse(mut self, key: SseCustomerKey) -> Self {
         self.destination_sse = Some(key);
         self
     }
     /// Copy only this inclusive range.
-    pub fn range(mut self, range: CopyRange) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::copy::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CopyPartOptions, range: CopyRange) {
+    /// let options = options.with_range(range);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_range(mut self, range: CopyRange) -> Self {
         self.range = Some(range);
         self
     }

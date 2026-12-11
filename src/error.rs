@@ -1122,14 +1122,23 @@ impl StdError for Error {
     }
 }
 
-impl From<crate::types::CoreError> for Error {
-    fn from(e: crate::types::CoreError) -> Self {
-        use crate::types::CoreError;
-        let kind = match e {
-            CoreError::InvalidConfig(_) => ErrorKind::InvalidConfig,
-            CoreError::Serialization(_) => ErrorKind::Serialization,
+/// Preserves the store error as the source without printing its private diagnostics.
+impl From<crate::auth::SessionStoreError> for Error {
+    fn from(error: crate::auth::SessionStoreError) -> Self {
+        Self::new(ErrorKind::SessionStore, "session persistence failed")
+            .with_source(Box::new(error))
+    }
+}
+
+/// Classifies an empty key as configuration and rejected webhook input as serialization.
+#[cfg(feature = "unstable-data-plane")]
+impl From<crate::notifications::WebhookError> for Error {
+    fn from(error: crate::notifications::WebhookError) -> Self {
+        let kind = match error {
+            crate::notifications::WebhookError::EmptySecret => ErrorKind::InvalidConfig,
+            _ => ErrorKind::Serialization,
         };
-        Self::new(kind, e.to_string()).with_source(Box::new(e))
+        Self::new(kind, error.to_string()).with_source(Box::new(error))
     }
 }
 

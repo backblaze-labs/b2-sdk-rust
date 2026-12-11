@@ -13,9 +13,9 @@ async fn zero_concurrency_is_rejected_before_local_or_remote_io() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -26,7 +26,7 @@ async fn zero_concurrency_is_rejected_before_local_or_remote_io() {
         &bucket,
         "prefix",
         nonexistent,
-        SyncOptions::default().concurrency(0),
+        SyncOptions::default().with_concurrency(0),
     )
     .await
     .unwrap_err();
@@ -45,9 +45,9 @@ async fn sync_uploads_new_files_then_skips_identical_without_deleting_cloud_only
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -190,12 +190,12 @@ async fn sync_reuploads_with_unverified_list_checksum_and_continues_other_files(
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(UnverifiedListing {
+            .with_transport(Arc::new(UnverifiedListing {
                 sim: sim.clone(),
                 listed_digest: Some("a9993e364706816aba3e25717850c26c9cd0d89d"),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -217,7 +217,7 @@ async fn sync_reuploads_with_unverified_list_checksum_and_continues_other_files(
         &bucket,
         "prefix",
         root.path(),
-        SyncOptions::default().compare(Comparator::Sha1),
+        SyncOptions::default().with_compare(Comparator::Sha1),
     )
     .await
     .unwrap();
@@ -234,12 +234,12 @@ async fn sync_reuploads_hex_digits_at_end_with_matching_metadata() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(UnverifiedListing {
+            .with_transport(Arc::new(UnverifiedListing {
                 sim: sim.clone(),
                 listed_digest: Some("hex_digits_at_end"),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -260,7 +260,7 @@ async fn sync_reuploads_hex_digits_at_end_with_matching_metadata() {
         &bucket,
         "prefix",
         root.path(),
-        SyncOptions::default().compare(b2_sdk::sync::Comparator::Sha1),
+        SyncOptions::default().with_compare(b2_sdk::sync::Comparator::Sha1),
     )
     .await
     .unwrap();
@@ -279,12 +279,12 @@ async fn sha1_sync_reuploads_when_unverified_digest_matches_but_length_differs()
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(UnverifiedListing {
+            .with_transport(Arc::new(UnverifiedListing {
                 sim: sim.clone(),
                 listed_digest: Some("a9993e364706816aba3e25717850c26c9cd0d89d"),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -306,7 +306,7 @@ async fn sha1_sync_reuploads_when_unverified_digest_matches_but_length_differs()
         &bucket,
         "prefix",
         root.path(),
-        SyncOptions::default().compare(Comparator::Sha1),
+        SyncOptions::default().with_compare(Comparator::Sha1),
     )
     .await
     .unwrap();
@@ -381,12 +381,12 @@ async fn sync_cancellation_returns_partial_result_and_excludes_cancelled_file() 
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(StallSecondUpload {
+            .with_transport(Arc::new(StallSecondUpload {
                 sim: sim.clone(),
                 started: started.clone(),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -396,8 +396,8 @@ async fn sync_cancellation_returns_partial_result_and_excludes_cancelled_file() 
     let path = root.path().to_owned();
     let token = SyncCancellation::new();
     let options = SyncOptions::default()
-        .concurrency(1)
-        .cancellation(token.clone());
+        .with_concurrency(1)
+        .with_cancellation(token.clone());
     let job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
         .await
@@ -471,13 +471,13 @@ async fn changed_multipart_source_is_cancelled_without_finishing_or_replacing_de
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(PauseParts {
+            .with_transport(Arc::new(PauseParts {
                 sim: sim.clone(),
                 started: started.clone(),
                 release: release.clone(),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -504,7 +504,7 @@ async fn changed_multipart_source_is_cancelled_without_finishing_or_replacing_de
             &bucket2,
             "",
             &directory,
-            SyncOptions::default().compare(b2_sdk::sync::Comparator::Sha1),
+            SyncOptions::default().with_compare(b2_sdk::sync::Comparator::Sha1),
         )
         .await
     });
@@ -542,9 +542,9 @@ async fn dry_run_makes_no_write_calls_and_reports_planned_files() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -561,8 +561,8 @@ async fn dry_run_makes_no_write_calls_and_reports_planned_files() {
         "",
         root.path(),
         SyncOptions::default()
-            .compare(b2_sdk::sync::Comparator::Sha1)
-            .dry_run(true),
+            .with_compare(b2_sdk::sync::Comparator::Sha1)
+            .with_dry_run(true),
     )
     .await
     .unwrap();
@@ -592,9 +592,9 @@ async fn malformed_remote_mtime_fails_only_that_file() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -604,7 +604,8 @@ async fn malformed_remote_mtime_fails_only_that_file() {
             &bucket,
             "a",
             bytes::Bytes::from_static(b"old"),
-            b2_sdk::UploadOptions::default().file_info("src_last_modified_millis", "not-a-number"),
+            b2_sdk::UploadOptions::default()
+                .with_file_info("src_last_modified_millis", "not-a-number"),
         )
         .await
         .unwrap();
@@ -646,9 +647,9 @@ async fn listing_error_aborts_before_uploads() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -674,9 +675,9 @@ async fn symlink_root_is_followed_but_inner_symlinks_are_ignored() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -706,9 +707,9 @@ async fn file_root_is_rejected_before_destination_listing() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -729,9 +730,9 @@ async fn overlong_remote_name_is_failed_without_uploading() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -742,7 +743,7 @@ async fn overlong_remote_name_is_failed_without_uploading() {
         &bucket,
         &"p".repeat(900),
         root.path(),
-        SyncOptions::default().dry_run(true),
+        SyncOptions::default().with_dry_run(true),
     )
     .await
     .unwrap_err();
@@ -806,9 +807,9 @@ async fn sync_upload_concurrency_is_bounded() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -823,7 +824,7 @@ async fn sync_upload_concurrency_is_bounded() {
             &bucket,
             "",
             &path,
-            SyncOptions::default().concurrency(2),
+            SyncOptions::default().with_concurrency(2),
         )
         .await
     });
@@ -869,9 +870,9 @@ async fn individual_upload_failure_does_not_stop_other_files() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -883,7 +884,7 @@ async fn individual_upload_failure_does_not_stop_other_files() {
         &bucket,
         "",
         root.path(),
-        SyncOptions::default().concurrency(1),
+        SyncOptions::default().with_concurrency(1),
     )
     .await
     .unwrap_err();
@@ -903,18 +904,20 @@ async fn conflicting_options_fail_before_any_local_or_remote_io() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let before = sim.calls();
     for options in [
-        SyncOptions::default().concurrency(2).concurrency(3),
         SyncOptions::default()
-            .compare(b2_sdk::sync::Comparator::Size)
-            .compare(b2_sdk::sync::Comparator::Sha1),
+            .with_concurrency(2)
+            .with_concurrency(3),
+        SyncOptions::default()
+            .with_compare(b2_sdk::sync::Comparator::Size)
+            .with_compare(b2_sdk::sync::Comparator::Sha1),
     ] {
         let error = sync(
             &client,
@@ -940,13 +943,13 @@ async fn assert_multipart_sync_cleanup(drop_future: bool) {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(PauseParts {
+            .with_transport(Arc::new(PauseParts {
                 sim: sim.clone(),
                 started: started.clone(),
                 release,
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -954,7 +957,7 @@ async fn assert_multipart_sync_cleanup(drop_future: bool) {
     std::fs::write(root.path().join("large"), vec![42; 5_000_001]).unwrap();
     let path = root.path().to_owned();
     let token = SyncCancellation::new();
-    let options = SyncOptions::default().cancellation(token.clone());
+    let options = SyncOptions::default().with_cancellation(token.clone());
     let job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
         .await
@@ -1004,9 +1007,9 @@ async fn comparison_modes_and_remote_newer_overwrite() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1016,7 +1019,8 @@ async fn comparison_modes_and_remote_newer_overwrite() {
             &bucket,
             "a",
             bytes::Bytes::from_static(b"other"),
-            b2_sdk::UploadOptions::default().file_info("src_last_modified_millis", "4102444800000"),
+            b2_sdk::UploadOptions::default()
+                .with_file_info("src_last_modified_millis", "4102444800000"),
         )
         .await
         .unwrap();
@@ -1028,7 +1032,7 @@ async fn comparison_modes_and_remote_newer_overwrite() {
             &bucket,
             "",
             root.path(),
-            SyncOptions::default().compare(mode),
+            SyncOptions::default().with_compare(mode),
         )
         .await
         .unwrap();
@@ -1039,7 +1043,7 @@ async fn comparison_modes_and_remote_newer_overwrite() {
         &bucket,
         "",
         root.path(),
-        SyncOptions::default().compare(Comparator::Sha1),
+        SyncOptions::default().with_compare(Comparator::Sha1),
     )
     .await
     .unwrap();
@@ -1050,7 +1054,8 @@ async fn comparison_modes_and_remote_newer_overwrite() {
             &bucket,
             "a",
             bytes::Bytes::from_static(b"newer"),
-            b2_sdk::UploadOptions::default().file_info("src_last_modified_millis", "4102444800000"),
+            b2_sdk::UploadOptions::default()
+                .with_file_info("src_last_modified_millis", "4102444800000"),
         )
         .await
         .unwrap();
@@ -1083,9 +1088,9 @@ async fn sync_uploads_empty_files() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1152,9 +1157,9 @@ async fn malformed_listed_file_is_isolated_without_blocking_other_uploads() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(MalformedEntryListing(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(MalformedEntryListing(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1191,9 +1196,9 @@ async fn malformed_listed_file_is_isolated_without_blocking_other_uploads() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1261,9 +1266,9 @@ async fn cooperative_cancellation_waits_for_multipart_cleanup() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(transport))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(transport))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1271,7 +1276,7 @@ async fn cooperative_cancellation_waits_for_multipart_cleanup() {
     std::fs::write(root.path().join("large"), vec![42; 5_000_001]).unwrap();
     let path = root.path().to_owned();
     let token = SyncCancellation::new();
-    let options = SyncOptions::default().cancellation(token.clone());
+    let options = SyncOptions::default().with_cancellation(token.clone());
     let job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
         .await
@@ -1306,9 +1311,9 @@ async fn sync_uploads_new_and_changed_files() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1334,7 +1339,7 @@ async fn sync_uploads_new_and_changed_files() {
             &bucket,
             "a",
             bytes::Bytes::from_static(b"same"),
-            b2_sdk::UploadOptions::default().file_info("src_last_modified_millis", millis),
+            b2_sdk::UploadOptions::default().with_file_info("src_last_modified_millis", millis),
         )
         .await
         .unwrap();
@@ -1344,7 +1349,7 @@ async fn sync_uploads_new_and_changed_files() {
             &bucket,
             "b",
             bytes::Bytes::from_static(b"old"),
-            b2_sdk::UploadOptions::default().file_info("src_last_modified_millis", "1"),
+            b2_sdk::UploadOptions::default().with_file_info("src_last_modified_millis", "1"),
         )
         .await
         .unwrap();
@@ -1364,13 +1369,13 @@ async fn large_file_checksum_from_listing_skips_matching_source() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(PauseParts {
+            .with_transport(Arc::new(PauseParts {
                 sim: sim.clone(),
                 started: Arc::new(tokio::sync::Notify::new()),
                 release: Arc::new(tokio::sync::Semaphore::new(10)),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1381,7 +1386,7 @@ async fn large_file_checksum_from_listing_skips_matching_source() {
         &bucket,
         "",
         root.path(),
-        SyncOptions::default().compare(b2_sdk::sync::Comparator::Sha1),
+        SyncOptions::default().with_compare(b2_sdk::sync::Comparator::Sha1),
     )
     .await
     .unwrap();
@@ -1398,7 +1403,7 @@ async fn large_file_checksum_from_listing_skips_matching_source() {
         &bucket,
         "",
         root.path(),
-        SyncOptions::default().compare(b2_sdk::sync::Comparator::Sha1),
+        SyncOptions::default().with_compare(b2_sdk::sync::Comparator::Sha1),
     )
     .await
     .unwrap();
@@ -1423,13 +1428,13 @@ async fn cancellation_reports_failed_multipart_cleanup() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(PauseParts {
+            .with_transport(Arc::new(PauseParts {
                 sim: sim.clone(),
                 started: started.clone(),
                 release: Arc::new(tokio::sync::Semaphore::new(0)),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1437,7 +1442,7 @@ async fn cancellation_reports_failed_multipart_cleanup() {
     std::fs::write(root.path().join("large"), vec![42; 5_000_001]).unwrap();
     let path = root.path().to_owned();
     let token = SyncCancellation::new();
-    let options = SyncOptions::default().cancellation(token.clone());
+    let options = SyncOptions::default().with_cancellation(token.clone());
     let job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
         .await
@@ -1464,9 +1469,9 @@ async fn modification_times_compare_at_millisecond_resolution() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1491,7 +1496,7 @@ async fn modification_times_compare_at_millisecond_resolution() {
             "file",
             bytes::Bytes::from_static(b"abc"),
             b2_sdk::UploadOptions::default()
-                .file_info("src_last_modified_millis", millis.to_string()),
+                .with_file_info("src_last_modified_millis", millis.to_string()),
         )
         .await
         .unwrap();
@@ -1536,9 +1541,9 @@ async fn cooperative_cancellation_bounds_stalled_cleanup() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(transport))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(transport))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1546,7 +1551,7 @@ async fn cooperative_cancellation_bounds_stalled_cleanup() {
     std::fs::write(root.path().join("large"), vec![42; 5_000_001]).unwrap();
     let path = root.path().to_owned();
     let token = SyncCancellation::new();
-    let options = SyncOptions::default().cancellation(token.clone());
+    let options = SyncOptions::default().with_cancellation(token.clone());
     let job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
         .await
@@ -1611,9 +1616,9 @@ async fn malformed_large_checksum_is_isolated_instead_of_overwriting() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(InvalidLargeChecksumListing(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(InvalidLargeChecksumListing(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1635,7 +1640,7 @@ async fn malformed_large_checksum_is_isolated_instead_of_overwriting() {
         &bucket,
         "prefix",
         root.path(),
-        SyncOptions::default().compare(b2_sdk::sync::Comparator::Sha1),
+        SyncOptions::default().with_compare(b2_sdk::sync::Comparator::Sha1),
     )
     .await
     .unwrap_err();
@@ -1647,9 +1652,9 @@ async fn malformed_large_checksum_is_isolated_instead_of_overwriting() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1683,13 +1688,13 @@ async fn multipart_upload_failure_reports_failed_cleanup_and_preserves_original_
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(PauseParts {
+            .with_transport(Arc::new(PauseParts {
                 sim: sim.clone(),
                 started: Arc::new(tokio::sync::Notify::new()),
                 release: Arc::new(tokio::sync::Semaphore::new(8)),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1784,13 +1789,13 @@ async fn cancel_during_multipart_start(
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(HoldStartResponse {
+            .with_transport(Arc::new(HoldStartResponse {
                 sim: sim.clone(),
                 started: started.clone(),
                 release: release.clone(),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1798,7 +1803,7 @@ async fn cancel_during_multipart_start(
     std::fs::write(root.path().join("large"), vec![42; 5_000_001]).unwrap();
     let path = root.path().to_owned();
     let token = SyncCancellation::new();
-    let options = SyncOptions::default().cancellation(token.clone());
+    let options = SyncOptions::default().with_cancellation(token.clone());
     let bucket = bucket.clone();
     let mut job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
@@ -1890,13 +1895,13 @@ async fn cancellation_reports_unknown_start_outcome_when_response_stalls() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(HoldStartResponse {
+            .with_transport(Arc::new(HoldStartResponse {
                 sim: sim.clone(),
                 started: started.clone(),
                 release: Arc::new(tokio::sync::Semaphore::new(0)),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1904,7 +1909,7 @@ async fn cancellation_reports_unknown_start_outcome_when_response_stalls() {
     std::fs::write(root.path().join("large"), vec![42; 5_000_001]).unwrap();
     let path = root.path().to_owned();
     let token = SyncCancellation::new();
-    let options = SyncOptions::default().cancellation(token.clone());
+    let options = SyncOptions::default().with_cancellation(token.clone());
     let job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(15), started.notified())
         .await
@@ -1932,13 +1937,13 @@ async fn uncancelled_multipart_start_is_not_limited_by_cleanup_deadline() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(HoldStartResponse {
+            .with_transport(Arc::new(HoldStartResponse {
                 sim: sim.clone(),
                 started: started.clone(),
                 release: release.clone(),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2007,19 +2012,19 @@ async fn cancellation_reports_unknown_single_upload_outcome() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(HoldUploadResponse {
+            .with_transport(Arc::new(HoldUploadResponse {
                 sim: sim.clone(),
                 uploaded: uploaded.clone(),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("one"), b"data").unwrap();
     let token = SyncCancellation::new();
-    let options = SyncOptions::default().cancellation(token.clone());
+    let options = SyncOptions::default().with_cancellation(token.clone());
     let path = root.path().to_owned();
     let task_client = client.clone();
     let task_bucket = bucket.clone();
@@ -2060,9 +2065,9 @@ async fn invalid_sync_sources_are_reported_without_uploads() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(simulator.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(simulator.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2143,9 +2148,9 @@ async fn pre_cancelled_sync_has_no_filesystem_or_service_side_effects() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2157,7 +2162,7 @@ async fn pre_cancelled_sync_has_no_filesystem_or_service_side_effects() {
         &bucket,
         "",
         &missing,
-        SyncOptions::default().cancellation(cancellation),
+        SyncOptions::default().with_cancellation(cancellation),
     )
     .await
     .unwrap_err();
@@ -2202,9 +2207,9 @@ async fn sync_reports_panicking_upload_task_with_completed_results() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(PanicUpload(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(PanicUpload(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2216,7 +2221,7 @@ async fn sync_reports_panicking_upload_task_with_completed_results() {
         &bucket,
         "prefix",
         root.path(),
-        SyncOptions::default().concurrency(1),
+        SyncOptions::default().with_concurrency(1),
     )
     .await
     .unwrap_err();
@@ -2261,16 +2266,16 @@ async fn cancellation_during_destination_listing_returns_without_uploading() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("would-upload"), b"content").unwrap();
     let token = b2_sdk::sync::SyncCancellation::new();
-    let options = SyncOptions::default().cancellation(token.clone());
+    let options = SyncOptions::default().with_cancellation(token.clone());
     let result = sync(&client, &bucket, "", dir.path(), options);
     tokio::pin!(result);
     tokio::select! {

@@ -13,9 +13,9 @@ async fn compose_rejects_invalid_layout_before_any_write() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -53,9 +53,9 @@ async fn compose_copies_and_uploads_in_order() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -143,12 +143,12 @@ async fn compose_cancels_after_caller_cancel() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(StallComposeUpload {
+            .with_transport(Arc::new(StallComposeUpload {
                 sim: sim.clone(),
                 started: started.clone(),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -160,7 +160,7 @@ async fn compose_cancels_after_caller_cancel() {
         ComposePart::upload(Box::new(std::io::Cursor::new(vec![2])), 1),
     ];
     let token = ComposeCancellation::new();
-    let options = ComposeOptions::default().cancellation(token.clone());
+    let options = ComposeOptions::default().with_cancellation(token.clone());
     let job =
         tokio::spawn(async move { client.files().compose(&bucket, "out", parts, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
@@ -185,9 +185,9 @@ async fn compose_sends_caller_file_info_on_start() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -201,9 +201,9 @@ async fn compose_sends_caller_file_info_on_start() {
     let checksum =
         b2_sdk::types::Sha1Digest::from_hex("0123456789012345678901234567890123456789").unwrap();
     let options = ComposeOptions::default()
-        .content_type("application/test")
-        .whole_file_sha1(checksum)
-        .last_modified_millis(1234);
+        .with_content_type("application/test")
+        .with_whole_file_sha1(checksum)
+        .with_last_modified_millis(1234);
     let file = client
         .files()
         .compose(&bucket, "out", parts, options)
@@ -230,9 +230,9 @@ async fn compose_cancels_started_file_if_source_is_short() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -268,9 +268,9 @@ async fn compose_reports_cleanup_failure_without_masking_original() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -362,13 +362,13 @@ async fn compose_drop_during_explicit_cleanup_retries_best_effort() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(StallFirstCancel {
+            .with_transport(Arc::new(StallFirstCancel {
                 sim: sim.clone(),
                 started: started.clone(),
                 seen: std::sync::atomic::AtomicBool::new(false),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -414,9 +414,9 @@ async fn compose_renews_failed_part_url_and_reuses_it() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -447,9 +447,9 @@ async fn compose_layout_boundaries_are_checked_without_requests() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -540,9 +540,9 @@ async fn copy_part_inconsistent_response_fails() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(WrongCopyLength(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(WrongCopyLength(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -596,12 +596,12 @@ async fn compose_cancels_on_drop() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(StallComposeUpload {
+            .with_transport(Arc::new(StallComposeUpload {
                 sim: sim.clone(),
                 started: started.clone(),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -645,9 +645,9 @@ async fn compose_cancels_on_panic() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -740,13 +740,13 @@ async fn compose_with_lost_finish(
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(LostComposeFinish {
+            .with_transport(Arc::new(LostComposeFinish {
                 sim: sim.clone(),
                 reported_sha1,
                 first: std::sync::atomic::AtomicBool::new(false),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -765,7 +765,7 @@ async fn compose_with_lost_finish(
 const COMPOSE_SHA1: &str = "a8dcca358ddb714ca2a65bcb7584c15e0cbb7e8f";
 fn compose_with_digest() -> ComposeOptions {
     ComposeOptions::default()
-        .whole_file_sha1(b2_sdk::types::Sha1Digest::from_hex(COMPOSE_SHA1).unwrap())
+        .with_whole_file_sha1(b2_sdk::types::Sha1Digest::from_hex(COMPOSE_SHA1).unwrap())
 }
 
 #[tokio::test(start_paused = true)]
@@ -860,12 +860,12 @@ fn compose_drop_during_runtime_shutdown() {
                     "id",
                     "simulator-key",
                     ClientOptions::new()
-                        .transport(Arc::new(StallComposeUpload {
+                        .with_transport(Arc::new(StallComposeUpload {
                             sim,
                             started: started.clone(),
                         }))
-                        .api_base("http://b2sim.invalid")
-                        .danger_accept_any_host(),
+                        .with_api_base("http://b2sim.invalid")
+                        .with_danger_accept_any_host(),
                 )
                 .await
                 .unwrap();
@@ -956,9 +956,9 @@ async fn compose_upload_copy_upload_preserves_order_and_hashes() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1047,9 +1047,9 @@ async fn compose_calls_in_expected_order_and_finishes_with_ordered_hashes() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1150,9 +1150,9 @@ async fn upload_part_inconsistent_response_cancels() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(WrongUploadDigest(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(WrongUploadDigest(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1225,15 +1225,15 @@ async fn compose_parts_processed_sequentially() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(HoldFirstPart {
+            .with_transport(Arc::new(HoldFirstPart {
                 sim,
                 first: first.clone(),
                 second: second.clone(),
                 release: release.clone(),
                 count: std::sync::atomic::AtomicUsize::new(0),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1277,13 +1277,13 @@ async fn compose_bounds_stalled_cleanup() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(StallFirstCancel {
+            .with_transport(Arc::new(StallFirstCancel {
                 sim,
                 started: started.clone(),
                 seen: std::sync::atomic::AtomicBool::new(false),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1324,9 +1324,9 @@ async fn compose_overlapping_copy_ranges_repeat_source_bytes() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1381,9 +1381,9 @@ async fn copied_range_size_boundaries_are_rejected_before_start() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1418,9 +1418,9 @@ async fn compose_upload_retry_attempts_are_capped_at_five() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1452,9 +1452,9 @@ async fn compose_reads_only_declared_source_length() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1541,13 +1541,13 @@ async fn compose_rejects_each_inconsistent_upload_part_response_field() {
             "id",
             "simulator-key",
             ClientOptions::new()
-                .transport(Arc::new(IncorrectPartResponse {
+                .with_transport(Arc::new(IncorrectPartResponse {
                     sim: sim.clone(),
                     field,
                     value,
                 }))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -1590,9 +1590,9 @@ async fn pre_cancelled_compose_sends_no_start_or_cancel_request() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1611,7 +1611,7 @@ async fn pre_cancelled_compose_sends_no_start_or_cancel_request() {
             &bucket,
             "out",
             parts,
-            ComposeOptions::default().cancellation(token),
+            ComposeOptions::default().with_cancellation(token),
         )
         .await
         .unwrap_err();
@@ -1641,9 +1641,9 @@ async fn compose_reader_error_is_preserved_and_cancels_started_file() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1713,9 +1713,9 @@ async fn compose_rejects_mismatched_part_endpoint_before_upload() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1813,9 +1813,9 @@ async fn compose_rejects_bad_part_endpoint_replies_and_cancels_the_start() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(sim.clone()))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(sim.clone()))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -1904,9 +1904,9 @@ async fn compose_does_not_finish_after_a_premature_or_malformed_part_response() 
             "id",
             "secret",
             ClientOptions::new()
-                .transport(transport)
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(transport)
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -2002,9 +2002,9 @@ async fn compose_checksum_mismatch_exposes_committed_file_id() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();

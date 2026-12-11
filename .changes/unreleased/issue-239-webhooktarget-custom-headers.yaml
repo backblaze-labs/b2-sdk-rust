@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `WebhookTarget::custom_headers` to `WebhookTarget::with_custom_headers` (consuming `self`). The `headers` getter is now `custom_headers`."

@@ -386,3 +386,11 @@ tests (`trybuild`) pin API shape, such as no `Default` and no `Serialize` on `Ss
 [PyErrors]: https://github.com/Backblaze/b2-sdk-python/blob/17a6be766237899f8d807feab4102533085d0683/b2sdk/_internal/exception.py#L755-L776
 [CLIEncryption]: https://github.com/Backblaze/B2_Command_Line_Tool/blob/685dc497f8bde0374dcaf5edcae0210d4dc9492b/b2/_internal/console_tool.py#L410-L463
 [CreateBucket]: https://www.backblaze.com/apidocs/b2-create-bucket
+
+## Public error classification (0.2.0)
+
+Invalid constructor arguments and invalid file names return the root `Error` with
+`ErrorKind::InvalidConfig`. Malformed SHA-1 wire values return `ErrorKind::Serialization`.
+`CoreError` has been folded into `Error`; the public conversion and naming rules are in
+[public-api-conventions.md](public-api-conventions.md).
+Pinned by `tests/api_conventions.rs::foundation_errors_use_root_classification`.

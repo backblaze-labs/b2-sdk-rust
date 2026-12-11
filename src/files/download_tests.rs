@@ -65,7 +65,7 @@ async fn download_client(
     Client::new(
         "test-key-id",
         "test-key",
-        ClientOptions::new().transport(transport),
+        ClientOptions::new().with_transport(transport),
     )
     .await
     .unwrap()
@@ -99,7 +99,7 @@ async fn ranged_416_returns_empty_stream() {
             .files()
             .download_by_id(
                 &FileId::new("file-id").unwrap(),
-                DownloadOptions::default().range(offset, -1),
+                DownloadOptions::default().with_range(offset, -1),
             )
             .await
             .unwrap();
@@ -121,7 +121,7 @@ async fn ranged_416_rejects_satisfiable_offset() {
             .files()
             .download_by_id(
                 &FileId::new("file-id").unwrap(),
-                DownloadOptions::default().range(2, 1),
+                DownloadOptions::default().with_range(2, 1),
             )
             .await;
         let Err(error) = result else {
@@ -142,7 +142,7 @@ async fn ranged_416_rejects_mismatched_response_file_ids() {
             .files()
             .download_by_id(
                 &FileId::new("file-id").unwrap(),
-                DownloadOptions::default().range(3, -1),
+                DownloadOptions::default().with_range(3, -1),
             )
             .await;
         let Err(error) = result else {
@@ -166,7 +166,7 @@ async fn resume_budget_resets_only_after_nonempty_progress() {
         .files()
         .download_by_id(
             &FileId::new("file-id").unwrap(),
-            DownloadOptions::default().range(3, -1),
+            DownloadOptions::default().with_range(3, -1),
         )
         .await
         .unwrap();
@@ -241,7 +241,7 @@ async fn repeated_short_resume_responses_share_the_request_budget() {
     let client = Client::new(
         "test-key-id",
         "test-key",
-        ClientOptions::new().transport(transport.clone()),
+        ClientOptions::new().with_transport(transport.clone()),
     )
     .await
     .unwrap();

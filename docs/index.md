@@ -22,6 +22,7 @@ To implement the SDK, start at the master build plan:
 | [b2-contracts.md](b2-contracts.md) | You touch any B2 call, encryption, file info, bucket settings, downloads, retries or large files. The B2 behavior facts, each with its source and a pinning test. |
 | [product-specs/README.md](product-specs/README.md) | You start a feature: the layout, the 34-capability list, and the spec template. |
 | [product-specs/foundation/transport-auth/](product-specs/foundation/transport-auth/) | A worked example of the intent + spec shape. |
+| [public-api-conventions.md](public-api-conventions.md) | You change public names, bucket argument types, builders, errors, or progress callbacks (0.2.0). |
 | [testing.md](testing.md) | You write or run tests. Test levels and what each proves. |
 | [testing-standard.md](testing-standard.md) | You write or review tests. The TDD loop and the evidence a PR carries. |
 | [design-docs/index.md](design-docs/index.md) | You review credential flows, encryption or host validation. Recorded decisions and threat models. |

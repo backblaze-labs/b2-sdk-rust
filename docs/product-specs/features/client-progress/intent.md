@@ -8,6 +8,11 @@ owner: team:applied-ai
 ---
 
 # Intent: Report upload and download progress
+
+> The 0.2.0 API supersedes the original callback spelling and sentinel below: use
+> `with_progress(Fn(u64, Option<u64>))`, with `None` for unknown and `Some(0)` for known empty.
+> See [public API conventions](../../../public-api-conventions.md).
+
 Author: Felipe Fumero, Applied AI. Issue: #19. Status: draft.
 
 ## Problem

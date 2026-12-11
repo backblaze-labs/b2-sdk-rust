@@ -51,9 +51,13 @@ async fn setup(script: Vec<(u16, Value)>) -> (Client, Arc<Mock>, BucketId) {
         replies: Mutex::new(script.into()),
         ..Default::default()
     });
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     (client, mock, BucketId::new("bucket").unwrap())
 }
 #[tokio::test]

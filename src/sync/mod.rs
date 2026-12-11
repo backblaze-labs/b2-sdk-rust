@@ -71,7 +71,16 @@ pub struct SyncOptions {
 
 impl SyncOptions {
     /// Set the comparison mode. Setting different modes is invalid.
-    pub fn compare(mut self, mode: Comparator) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::sync::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: SyncOptions, mode: Comparator) {
+    /// let options = options.with_compare(mode);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_compare(mut self, mode: Comparator) -> Self {
         self.conflicting_comparator |= self.comparator.is_some_and(|old| old != mode);
         self.comparator = Some(mode);
         self
@@ -82,20 +91,47 @@ impl SyncOptions {
     /// Peak SDK part-buffer memory is bounded by sync concurrency × per-file parts
     /// concurrency × part size. At defaults this is 4 × 4 × 100 MB ≈ 1.6 GB,
     /// plus caller-owned source chunks and small request metadata.
-    pub fn concurrency(mut self, limit: usize) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::sync::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: SyncOptions, limit: usize) {
+    /// let options = options.with_concurrency(limit);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_concurrency(mut self, limit: usize) -> Self {
         self.conflicting_concurrency |= self.concurrency.is_some_and(|old| old != limit);
         self.concurrency = Some(limit);
         self
     }
 
     /// Set the cooperative cancellation handle.
-    pub fn cancellation(mut self, handle: SyncCancellation) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::sync::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: SyncOptions, handle: SyncCancellation) {
+    /// let options = options.with_cancellation(handle);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_cancellation(mut self, handle: SyncCancellation) -> Self {
         self.cancellation = Some(handle);
         self
     }
 
     /// Report the planned changes without writing to B2.
-    pub fn dry_run(mut self, enabled: bool) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::sync::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: SyncOptions, enabled: bool) {
+    /// let options = options.with_dry_run(enabled);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_dry_run(mut self, enabled: bool) -> Self {
         self.dry_run = enabled;
         self
     }
@@ -617,8 +653,8 @@ fn io_error(message: &'static str, error: std::io::Error) -> crate::Error {
 /// # async fn example(client: &b2_sdk::Client, bucket: &b2_sdk::types::BucketId) -> Result<(), b2_sdk::SyncError> {
 /// use b2_sdk::{sync, Comparator, SyncCancellation, SyncOptions};
 /// let cancellation = SyncCancellation::new();
-/// let options = SyncOptions::default().compare(Comparator::Sha1).dry_run(true)
-///     .concurrency(1).cancellation(cancellation.clone());
+/// let options = SyncOptions::default().with_compare(Comparator::Sha1).with_dry_run(true)
+///     .with_concurrency(1).with_cancellation(cancellation.clone());
 /// let result = sync(client, bucket, "backup", std::path::Path::new("/local/data"), options).await?;
 /// println!("{} planned uploads", result.uploaded().len());
 /// # Ok(())
@@ -837,7 +873,7 @@ async fn sync_platform(
     let stream = files
         .list_names_for_sync(
             bucket,
-            crate::files::ListOptions::default().prefix(prefix.clone()),
+            crate::files::ListOptions::default().with_prefix(prefix.clone()),
         )
         .map_err(|error| SyncError::new(error, SyncResult::default()))?;
     futures_util::pin_mut!(stream);
@@ -1101,7 +1137,7 @@ async fn sync_platform(
                     digest: item.digest,
                 };
                 let upload_options = crate::UploadOptions::default()
-                    .file_info("src_last_modified_millis", millis.to_string())
+                    .with_file_info("src_last_modified_millis", millis.to_string())
                     .cleanup_tracker(cleanup_tracker)
                     .cancel_signal(cancel_signal);
                 let outcome = files

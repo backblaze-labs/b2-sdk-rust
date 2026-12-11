@@ -54,9 +54,13 @@ impl HttpTransport for Mock {
 }
 async fn setup() -> (Client, Arc<Mock>) {
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     (client, mock)
 }
 fn source() -> FileId {
@@ -98,7 +102,7 @@ async fn copy_name_validation() {
     }
     assert!(matches!(
         BucketId::new(""),
-        Err(crate::types::CoreError::InvalidConfig(_))
+        Err(ref error) if error.kind() == crate::ErrorKind::InvalidConfig
     ));
     assert!(mock.calls.lock().unwrap().is_empty());
     client
@@ -136,7 +140,7 @@ async fn copy_range_inclusive_and_malformed() {
             &source(),
             &bucket(),
             "new",
-            CopyOptions::default().range(range),
+            CopyOptions::default().with_range(range),
         )
         .await
         .unwrap();
@@ -152,7 +156,7 @@ async fn copy_metadata_directive_copy_vs_replace() {
             &source(),
             &bucket(),
             "new",
-            CopyOptions::default().metadata(CopyMetadata::Replace {
+            CopyOptions::default().with_metadata(CopyMetadata::Replace {
                 content_type: "text/plain".into(),
                 info,
             }),
@@ -178,7 +182,7 @@ async fn replace_requires_content_type_and_sends_empty_info() {
                 &source(),
                 &bucket(),
                 "new",
-                CopyOptions::default().metadata(metadata)
+                CopyOptions::default().with_metadata(metadata)
             )
             .await
             .unwrap_err()
@@ -196,7 +200,7 @@ async fn replace_requires_content_type_and_sends_empty_info() {
             &source(),
             &bucket(),
             "new",
-            CopyOptions::default().metadata(metadata),
+            CopyOptions::default().with_metadata(metadata),
         )
         .await
         .unwrap();
@@ -224,7 +228,7 @@ async fn copy_part_body_and_number_bounds() {
             &source(),
             &large,
             2,
-            CopyPartOptions::default().range(CopyRange::new(1, 3).unwrap()),
+            CopyPartOptions::default().with_range(CopyRange::new(1, 3).unwrap()),
         )
         .await
         .unwrap();
@@ -294,8 +298,8 @@ async fn copy_rekey_swaps_key_id_case_insensitively() {
         info_response(Some(("Sse_C_Key_Id", "old")), "text/plain"),
     ));
     let options = CopyOptions::default()
-        .source_sse(key(), Some("old".into()))
-        .destination_sse(
+        .with_source_sse(key(), Some("old".into()))
+        .with_destination_sse(
             crate::encryption::SseCustomerKey::new([43; 32]),
             Some("new".into()),
         );
@@ -337,7 +341,7 @@ async fn copy_rekey_same_id_keeps_copy() {
         200,
         info_response(Some(("SSE_C_KEY_ID", "same")), "text/plain"),
     ));
-    let options = CopyOptions::default().destination_sse(key(), Some("same".into()));
+    let options = CopyOptions::default().with_destination_sse(key(), Some("same".into()));
     client
         .files()
         .copy(&source(), &bucket(), "new", options)
@@ -354,7 +358,7 @@ async fn copy_source_only_key_removes_id() {
         200,
         info_response(Some(("SSE_C_KEY_ID", "old")), "text/plain"),
     ));
-    let options = CopyOptions::default().source_sse(key(), Some("old".into()));
+    let options = CopyOptions::default().with_source_sse(key(), Some("old".into()));
     client
         .files()
         .copy(&source(), &bucket(), "new", options)
@@ -371,7 +375,7 @@ async fn copy_rekey_empty_source_content_type_errors() {
         .lock()
         .unwrap()
         .push_back((200, info_response(Some(("sse_c_key_id", "old")), "")));
-    let options = CopyOptions::default().destination_sse(key(), Some("new".into()));
+    let options = CopyOptions::default().with_destination_sse(key(), Some("new".into()));
     let error = client
         .files()
         .copy(&source(), &bucket(), "new", options)
@@ -393,8 +397,8 @@ async fn copy_replace_key_id_conflicts_are_rejected() {
         info: BTreeMap::from([("SSE_C_KEY_ID".into(), "other".into())]),
     };
     let options = CopyOptions::default()
-        .metadata(metadata)
-        .destination_sse(key(), Some("new".into()));
+        .with_metadata(metadata)
+        .with_destination_sse(key(), Some("new".into()));
     assert_eq!(
         client
             .files()
@@ -416,7 +420,7 @@ async fn copy_sse_c_canary_not_leaked() {
         403,
         json!({"code":"access_denied","message":format!("{encoded} {fingerprint}")}).to_string(),
     ));
-    let options = CopyOptions::default().source_sse(key(), None);
+    let options = CopyOptions::default().with_source_sse(key(), None);
     assert!(!format!("{options:?}").contains(encoded));
     let err = client
         .files()
@@ -437,11 +441,11 @@ async fn destination_only_sse_c_key_is_redacted_from_copy_error() {
         json!({"code":"access_denied", "message":encoded}).to_string(),
     ));
     let options = CopyOptions::default()
-        .metadata(CopyMetadata::Replace {
+        .with_metadata(CopyMetadata::Replace {
             content_type: "text/plain".into(),
             info: BTreeMap::new(),
         })
-        .destination_sse(key(), None);
+        .with_destination_sse(key(), None);
     assert!(super::copy_has_sse_key(&options));
     let error = client
         .files()
@@ -566,7 +570,7 @@ async fn replace_info_oversize_surfaces_server_error() {
             &source(),
             &bucket(),
             "new",
-            CopyOptions::default().metadata(metadata),
+            CopyOptions::default().with_metadata(metadata),
         )
         .await
         .unwrap_err();
@@ -612,13 +616,13 @@ async fn copy_sse_c_error_code_and_request_id_do_not_leak() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Leaky)),
+        ClientOptions::new().with_transport(Arc::new(Leaky)),
     )
     .await
     .unwrap();
     for options in [
-        CopyOptions::default().source_sse(key(), None),
-        CopyOptions::default().destination_sse(key(), None),
+        CopyOptions::default().with_source_sse(key(), None),
+        CopyOptions::default().with_destination_sse(key(), None),
     ] {
         let err = client
             .files()
@@ -660,7 +664,7 @@ async fn copy_sse_c_transport_error_source_does_not_leak() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(LeakyTransport)),
+        ClientOptions::new().with_transport(Arc::new(LeakyTransport)),
     )
     .await
     .unwrap();
@@ -670,7 +674,7 @@ async fn copy_sse_c_transport_error_source_does_not_leak() {
             &source(),
             &bucket(),
             "new",
-            CopyOptions::default().source_sse(key(), None),
+            CopyOptions::default().with_source_sse(key(), None),
         )
         .await
         .unwrap_err();
@@ -703,9 +707,13 @@ async fn copy_does_not_retry_unknown_outcome_transport_failure() {
         }
     }
     let mock = Arc::new(Timeout::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let err = client
         .files()
         .copy(&source(), &bucket(), "new", CopyOptions::default())
@@ -727,8 +735,8 @@ async fn copy_replace_sets_matching_key_id_and_rejects_unconfigured_id() {
         info,
     };
     let options = CopyOptions::default()
-        .metadata(metadata)
-        .destination_sse(key(), Some("same".into()));
+        .with_metadata(metadata)
+        .with_destination_sse(key(), Some("same".into()));
     client
         .files()
         .copy(&source(), &bucket(), "new", options)
@@ -744,8 +752,8 @@ async fn copy_replace_sets_matching_key_id_and_rejects_unconfigured_id() {
         info,
     };
     let options = CopyOptions::default()
-        .metadata(metadata)
-        .destination_sse(key(), None);
+        .with_metadata(metadata)
+        .with_destination_sse(key(), None);
     let error = client
         .files()
         .copy(&source(), &bucket(), "new", options)
@@ -774,7 +782,7 @@ async fn copy_rekey_info_lookup_error_does_not_leak_key() {
             &source(),
             &bucket(),
             "new",
-            CopyOptions::default().destination_sse(key(), Some("new".into())),
+            CopyOptions::default().with_destination_sse(key(), Some("new".into())),
         )
         .await
         .unwrap_err();
@@ -789,7 +797,7 @@ async fn copy_key_id_values_are_case_sensitive() {
         200,
         info_response(Some(("SSE_C_KEY_ID", "OLD")), "text/plain"),
     ));
-    let options = CopyOptions::default().destination_sse(key(), Some("old".into()));
+    let options = CopyOptions::default().with_destination_sse(key(), Some("old".into()));
     client
         .files()
         .copy(&source(), &bucket(), "new", options)
@@ -825,11 +833,11 @@ async fn copy_uses_id_from_customer_key() {
     let id = crate::encryption::KeyId::new("key-label").unwrap();
     let key = key().with_key_id(id).unwrap();
     let options = CopyOptions::default()
-        .metadata(CopyMetadata::Replace {
+        .with_metadata(CopyMetadata::Replace {
             content_type: "text/plain".into(),
             info: BTreeMap::new(),
         })
-        .destination_sse(key, None);
+        .with_destination_sse(key, None);
     client
         .files()
         .copy(&source(), &bucket(), "new", options)
@@ -851,7 +859,7 @@ async fn copy_rejects_conflicting_key_ids_before_request() {
             &source(),
             &bucket(),
             "new",
-            CopyOptions::default().destination_sse(key, Some("different".into())),
+            CopyOptions::default().with_destination_sse(key, Some("different".into())),
         )
         .await
         .unwrap_err();
@@ -873,7 +881,7 @@ async fn copy_rejects_invalid_legacy_key_ids_before_request() {
                 &source(),
                 &bucket(),
                 "new",
-                CopyOptions::default().destination_sse(key(), Some(id.into())),
+                CopyOptions::default().with_destination_sse(key(), Some(id.into())),
             )
             .await
             .unwrap_err();
@@ -891,7 +899,7 @@ async fn copy_body_has_destination_sse_b2() {
             &source(),
             &bucket(),
             "new",
-            CopyOptions::default().destination_sse_b2(),
+            CopyOptions::default().with_destination_sse_b2(),
         )
         .await
         .unwrap();
@@ -910,8 +918,8 @@ async fn copy_rejects_conflicting_destination_encryption() {
             &bucket(),
             "new",
             CopyOptions::default()
-                .destination_sse_b2()
-                .destination_sse(key(), None),
+                .with_destination_sse_b2()
+                .with_destination_sse(key(), None),
         )
         .await
         .unwrap_err();
@@ -932,8 +940,8 @@ async fn copy_allows_sse_c_source_and_sse_b2_destination() {
             &bucket(),
             "new",
             CopyOptions::default()
-                .source_sse(key(), None)
-                .destination_sse_b2(),
+                .with_source_sse(key(), None)
+                .with_destination_sse_b2(),
         )
         .await
         .unwrap();
@@ -958,9 +966,9 @@ async fn sse_b2_copy_preserves_explicit_replacement_key_id_metadata() {
             &bucket(),
             "new",
             CopyOptions::default()
-                .source_sse(crate::encryption::SseCustomerKey::new([7; 32]), None)
-                .destination_sse_b2()
-                .metadata(CopyMetadata::Replace {
+                .with_source_sse(crate::encryption::SseCustomerKey::new([7; 32]), None)
+                .with_destination_sse_b2()
+                .with_metadata(CopyMetadata::Replace {
                     content_type: "text/plain".into(),
                     info,
                 }),
@@ -982,8 +990,8 @@ async fn plaintext_copy_rejects_replacement_metadata_with_a_source_key_id() {
             &bucket(),
             "plaintext",
             CopyOptions::default()
-                .source_sse(key(), Some("source-label".into()))
-                .metadata(CopyMetadata::Replace {
+                .with_source_sse(key(), Some("source-label".into()))
+                .with_metadata(CopyMetadata::Replace {
                     content_type: "text/plain".into(),
                     info: BTreeMap::from([("sse_c_key_id".into(), "source-label".into())]),
                 }),
@@ -1047,8 +1055,8 @@ async fn copy_returns_provider_failures_and_rejects_malformed_successes() {
 async fn copy_part_sends_both_customer_keys() {
     let (client, mock) = setup().await;
     let options = CopyPartOptions::default()
-        .source_sse(crate::encryption::SseCustomerKey::new([42; 32]))
-        .destination_sse(crate::encryption::SseCustomerKey::new([43; 32]));
+        .with_source_sse(crate::encryption::SseCustomerKey::new([42; 32]))
+        .with_destination_sse(crate::encryption::SseCustomerKey::new([43; 32]));
     client
         .files()
         .copy_part(&source(), &FileId::new("large-id").unwrap(), 2, options)
@@ -1104,8 +1112,8 @@ async fn copy_part_redacts_echoed_customer_keys_on_failure() {
             &FileId::new("large-id").unwrap(),
             1,
             CopyPartOptions::default()
-                .source_sse(source_key)
-                .destination_sse(destination_key),
+                .with_source_sse(source_key)
+                .with_destination_sse(destination_key),
         )
         .await
         .unwrap_err();

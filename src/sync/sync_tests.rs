@@ -87,9 +87,9 @@ async fn sync_waits_for_active_hash_on_cancellation() {
         "id",
         "simulator-key",
         crate::ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -107,8 +107,8 @@ async fn sync_waits_for_active_hash_on_cancellation() {
     });
     let cancellation = SyncCancellation::new();
     let options = SyncOptions::default()
-        .compare(Comparator::Sha1)
-        .cancellation(cancellation.clone());
+        .with_compare(Comparator::Sha1)
+        .with_cancellation(cancellation.clone());
     let path = root.path().to_owned();
     let mut job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
@@ -153,9 +153,9 @@ async fn sync_waits_for_active_walk_on_cancellation() {
         "id",
         "simulator-key",
         crate::ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -172,7 +172,7 @@ async fn sync_waits_for_active_walk_on_cancellation() {
         finished: finished.clone(),
     });
     let cancellation = SyncCancellation::new();
-    let options = SyncOptions::default().cancellation(cancellation.clone());
+    let options = SyncOptions::default().with_cancellation(cancellation.clone());
     let path = root.path().to_owned();
     let mut job = tokio::spawn(async move { sync(&client, &bucket, "", &path, options).await });
     tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
@@ -730,9 +730,9 @@ async fn supported_platform_guard_accepts_current_target() {
         "id",
         "simulator-key",
         crate::ClientOptions::new()
-            .transport(std::sync::Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(std::sync::Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -764,34 +764,44 @@ fn options_reject_zero_and_conflicting_values() {
     );
     assert_eq!(
         SyncOptions::default()
-            .concurrency(0)
+            .with_concurrency(0)
             .validate()
             .unwrap_err()
             .kind(),
         crate::ErrorKind::InvalidConfig
     );
-    assert!(SyncOptions::default().concurrency(1).validate().is_ok());
-    assert!(SyncOptions::default().concurrency(32).validate().is_ok());
     assert!(
         SyncOptions::default()
-            .concurrency(2)
-            .concurrency(3)
+            .with_concurrency(1)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        SyncOptions::default()
+            .with_concurrency(32)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        SyncOptions::default()
+            .with_concurrency(2)
+            .with_concurrency(3)
             .validate()
             .is_err()
     );
     assert!(
         SyncOptions::default()
-            .compare(Comparator::Size)
-            .compare(Comparator::Sha1)
+            .with_compare(Comparator::Size)
+            .with_compare(Comparator::Sha1)
             .validate()
             .is_err()
     );
     assert!(
         SyncOptions::default()
-            .concurrency(2)
-            .concurrency(2)
-            .compare(Comparator::Size)
-            .compare(Comparator::Size)
+            .with_concurrency(2)
+            .with_concurrency(2)
+            .with_compare(Comparator::Size)
+            .with_compare(Comparator::Size)
             .validate()
             .is_ok()
     );
@@ -801,7 +811,7 @@ fn options_reject_zero_and_conflicting_values() {
 fn options_reject_concurrency_above_32() {
     assert_eq!(
         SyncOptions::default()
-            .concurrency(33)
+            .with_concurrency(33)
             .validate()
             .unwrap_err()
             .kind(),

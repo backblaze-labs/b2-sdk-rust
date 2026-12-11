@@ -105,13 +105,13 @@ async fn malformed_start_client(
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(MalformedStart {
+            .with_transport(Arc::new(MalformedStart {
                 simulator: sim.clone(),
                 cancellation,
                 cancel_reply,
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -126,7 +126,7 @@ async fn run_malformed_start(
     let (sim, bucket, client) = malformed_start_client(cancel_reply, cancellation.clone()).await;
     let files = client.files();
     let part_size = 5_000_000;
-    let mut options = UploadOptions::default().part_size(part_size);
+    let mut options = UploadOptions::default().with_part_size(part_size);
     if let Some(StartCancellation::Upload(signal)) = &cancellation {
         options = options.cancel_signal(signal.subscribe());
     }
@@ -157,7 +157,7 @@ async fn run_malformed_start(
             ];
             let mut options = ComposeOptions::default();
             if let Some(StartCancellation::Compose(token)) = &cancellation {
-                options = options.cancellation(token.clone());
+                options = options.with_cancellation(token.clone());
             }
             files
                 .compose(&bucket, name, parts, options)
@@ -284,7 +284,7 @@ async fn dropping_malformed_start_bounds_background_cancel() {
         "dropped-cleanup",
         Bytes::from(vec![1; 5_000_001]),
         UploadOptions::default()
-            .part_size(5_000_000)
+            .with_part_size(5_000_000)
             .cleanup_tracker(tracker.clone()),
     );
     let result = tokio::time::timeout(Duration::from_secs(1), upload).await;
@@ -314,9 +314,9 @@ async fn successful_background_cancel_completes_cleanup_tracker() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -424,9 +424,9 @@ async fn retry_after_cancel_client(
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -591,13 +591,13 @@ async fn multipart_start_rejects_wrong_destination() {
             "id",
             "simulator-key",
             ClientOptions::new()
-                .transport(Arc::new(RedirectStart {
+                .with_transport(Arc::new(RedirectStart {
                     simulator: sim.clone(),
                     destination,
                     name: target_name,
                 }))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -607,7 +607,7 @@ async fn multipart_start_rejects_wrong_destination() {
                 &bucket,
                 "intended",
                 Bytes::from(vec![1; 5_000_001]),
-                UploadOptions::default().part_size(5_000_000),
+                UploadOptions::default().with_part_size(5_000_000),
             )
             .await;
 
@@ -638,7 +638,7 @@ async fn orphaned_id_can_be_cancelled_by_the_caller() {
             &bucket,
             "orphan",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000),
+            UploadOptions::default().with_part_size(5_000_000),
         )
         .await
         .unwrap_err();

@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `CorsRule::exposed_header_names` to the field getter `CorsRule::expose_headers`."
