@@ -354,6 +354,37 @@ async fn r7_upload_429_sleeps_and_reuses_same_url() {
 }
 
 #[cfg(feature = "unstable-data-plane")]
+#[tokio::test]
+async fn upload_auth_token_limit_fetches_fresh_url() {
+    let mut fetches = 0;
+    let result = run_upload(
+        &RetryPolicy::default(),
+        &RecordingSleeper::default(),
+        1,
+        || {
+            fetches += 1;
+            std::future::ready(Ok(fetches))
+        },
+        |url, _| async move {
+            if url == 1 {
+                let response = Response::builder()
+                    .status(400)
+                    .body(Bytes::from_static(
+                        br#"{"code":"auth_token_limit","message":"token limit reached"}"#,
+                    ))
+                    .unwrap();
+                Err(Error::from_upload_response(&response, &[], None, true))
+            } else {
+                Ok(url)
+            }
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap(), 2);
+    assert_eq!(fetches, 2);
+}
+
+#[cfg(feature = "unstable-data-plane")]
 #[test]
 fn upload_renewal_distinguishes_token_and_permanent_errors() {
     for (status, message, renew) in [
