@@ -818,3 +818,52 @@ fn options_reject_concurrency_above_32() {
         crate::ErrorKind::InvalidConfig
     );
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[tokio::test]
+async fn sync_body_reopens_and_reads_only_the_requested_range() {
+    use crate::files::upload::UploadBody;
+    use futures_util::TryStreamExt;
+    use sha1::{Digest, Sha1};
+    let temp = tempfile::tempdir().unwrap();
+    let data: Vec<u8> = (0..150_000).map(|i| (i % 251) as u8).collect();
+    std::fs::write(temp.path().join("file"), &data).unwrap();
+    let root = std::sync::Arc::new(
+        cap_std::fs::Dir::open_ambient_dir(temp.path(), cap_std::ambient_authority()).unwrap(),
+    );
+    let relative = std::path::PathBuf::from("file");
+    let snapshot = snapshot_file(&safe_open_anchored(&root, &relative).unwrap()).unwrap();
+    let body = SyncBody {
+        root,
+        relative,
+        snapshot,
+        digest: crate::types::Sha1Digest(Sha1::digest(&data).into()),
+    };
+    let reopened = body.reopen().expect("sync body is replayable");
+    assert_eq!(
+        reopened
+            .open()
+            .await
+            .unwrap()
+            .try_fold(Vec::new(), |mut data, chunk| async move {
+                data.extend_from_slice(&chunk);
+                Ok(data)
+            })
+            .await
+            .unwrap()
+            .as_slice(),
+        data.as_slice()
+    );
+    let source = body.range_source().expect("sync body supports ranges");
+    let range = source
+        .open_range(13, 100_000)
+        .await
+        .unwrap()
+        .try_fold(Vec::new(), |mut data, chunk| async move {
+            data.extend_from_slice(&chunk);
+            Ok(data)
+        })
+        .await
+        .unwrap();
+    assert_eq!(range.as_slice(), &data[13..100_013]);
+}

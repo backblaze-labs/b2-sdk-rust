@@ -5989,3 +5989,53 @@ async fn multipart_finish_retries_transient_503_before_cleanup() {
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
     assert_eq!(sim.calls().get("b2_cancel_large_file"), None);
 }
+
+#[tokio::test]
+async fn built_in_upload_sources_reopen_and_limit_ranges() {
+    use b2_sdk::files::upload::ReplayableSource;
+    use b2_sdk::{UploadBody, UploadFile};
+    use futures_util::TryStreamExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("source");
+    let data: Vec<u8> = (0..150_000).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&path, &data).unwrap();
+    let bytes = Bytes::copy_from_slice(&data);
+    let file = UploadFile::open(&path).await.unwrap();
+    for source in [&bytes as &dyn UploadBody, &file as &dyn UploadBody] {
+        let reopened = source.reopen().expect("source must be reopenable");
+        let full = reopened
+            .open()
+            .await
+            .unwrap()
+            .try_fold(Vec::new(), |mut data, chunk| async move {
+                data.extend_from_slice(&chunk);
+                Ok(data)
+            })
+            .await
+            .unwrap();
+        assert_eq!(full.as_slice(), data.as_slice());
+        let ranged = source.range_source().expect("source must support ranges");
+        let actual = ranged
+            .open_range(17, 100_000)
+            .await
+            .unwrap()
+            .try_fold(Vec::new(), |mut data, chunk| async move {
+                data.extend_from_slice(&chunk);
+                Ok(data)
+            })
+            .await
+            .unwrap();
+        assert_eq!(actual.as_slice(), &data[17..100_017]);
+    }
+    let actual = ReplayableSource::open_range(&file, 19, 90_000)
+        .await
+        .unwrap()
+        .try_fold(Vec::new(), |mut data, chunk| async move {
+            data.extend_from_slice(&chunk);
+            Ok(data)
+        })
+        .await
+        .unwrap();
+    assert_eq!(actual.as_slice(), &data[19..90_019]);
+}

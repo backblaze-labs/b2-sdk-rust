@@ -1185,3 +1185,7 @@ impl std::fmt::Debug for UploadOptions {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "upload_replay_tests.rs"]
+mod replay_tests;
