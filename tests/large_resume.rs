@@ -422,8 +422,9 @@ async fn assert_resume_existing(
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("/upload/part/{file_id}"))
-        .header("authorization", "simulator-token")
+        .header("authorization", "simulator-part-token")
         .header("x-bz-part-number", "1")
+        .header("content-length", "5000000")
         .header(
             "x-bz-content-sha1",
             "3156039fd71e182ec1edcddda5c0071339cc4d5e",
@@ -2239,8 +2240,9 @@ async fn seed_unfinished_part(sim: &Simulator, bucket: &b2_sdk::types::BucketId)
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("/upload/part/{id}"))
-        .header("authorization", "simulator-token")
+        .header("authorization", "simulator-part-token")
         .header("x-bz-part-number", "1")
+        .header("content-length", "5000000")
         .header(
             "x-bz-content-sha1",
             "3156039fd71e182ec1edcddda5c0071339cc4d5e",

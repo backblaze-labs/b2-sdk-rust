@@ -4320,9 +4320,10 @@ impl HttpTransport for LostFinish {
                     // B overwrites A's last part and commits its own ordered hash list.
                     let b_hash = "ae4f281df5a5d0ff3cad6371f76d5c29b6d953ec"; // SHA-1("B")
                     let part = Request::post(format!("/upload/part/{id}"))
-                        .header("authorization", "simulator-token")
+                        .header("authorization", "simulator-part-token")
                         .header("x-bz-part-number", "2")
                         .header("x-bz-content-sha1", b_hash)
+                        .header("content-length", "1")
                         .body(Bytes::from_static(b"B"))
                         .unwrap();
                     assert!(self.inner.execute(part).await?.status().is_success());
@@ -4870,7 +4871,7 @@ async fn resume_after_unknown_finish(
     let start = Request::post("/b2api/v4/b2_start_large_file")
         .header("authorization", "simulator-token")
         .body(Bytes::from(
-            serde_json::json!({"bucketId":bucket,"fileName":"shared","fileInfo":file_info})
+            serde_json::json!({"bucketId":bucket,"fileName":"shared","contentType":"b2/x-auto","fileInfo":file_info})
                 .to_string(),
         ))
         .unwrap();

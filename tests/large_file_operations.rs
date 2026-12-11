@@ -112,6 +112,7 @@ async fn list_parts_follows_pages_and_returns_part_metadata() {
             .uri(url["uploadUrl"].as_str().unwrap())
             .header("authorization", url["authorizationToken"].as_str().unwrap())
             .header("x-bz-part-number", number.to_string())
+            .header("content-length", "3")
             .header(
                 "x-bz-content-sha1",
                 "a9993e364706816aba3e25717850c26c9cd0d89d",

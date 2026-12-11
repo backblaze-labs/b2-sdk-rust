@@ -43,6 +43,7 @@ async fn seeded_client() -> (Client, BucketId, BucketName) {
                 "a9993e364706816aba3e25717850c26c9cd0d89d",
             )
             .header("content-type", "text/plain")
+            .header("content-length", "3")
             .body(Bytes::from_static(b"abc"))
             .unwrap();
         assert!(

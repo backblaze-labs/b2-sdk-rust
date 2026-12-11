@@ -12,7 +12,7 @@ implements: docs/product-specs/features/client-simulator/intent.md
 From: intent.md (Felipe Fumero). Status: ready for review.
 Covers capability: `client.simulator`.
 Test infrastructure (issue #18), not a production feature. Fixtures come from `foundation/core-types`
-(`tests/fixtures/v4/`); the seam it plugs into is `foundation/transport-auth`.
+(`src/transport/fixtures/`); the seam it plugs into is `foundation/transport-auth`.
 Parity target: blazer `x/b2sim/sim.go` (package doc, `RoundTrip`, `upload`, `uploadPart`, `finish`, `list`,
 `download`, `Seed`, `Buckets`, `Calls`) and `x/b2sim/sim_test.go`. Items marked "recommendation" have no blazer
 counterpart.
@@ -30,8 +30,9 @@ download by name (GET and HEAD, ranges) and by ID, `b2_list_file_names`, `b2_lis
 It supports `seed`, inspection of buckets and recorded calls, and scripted failures.
 
 ## What it does not do
-No application-key credential or capability enforcement (any credentials authorize; the simulator's own token is
-still required on account operations); no encryption, replication, CORS, lifecycle or real
+`Simulator::new()` does not check application-key credentials (any non-empty Basic credentials authorize), while
+`Simulator::with_credentials(key_id, key)` checks the exact Basic `keyId:key` value. Neither constructor enforces
+application-key capabilities. No encryption, replication, CORS, lifecycle or real
 cryptographic download-authorization signature validation; no real network. It
 does not replace live verification, and a passing simulator test says nothing about those behaviors. It is not the
 standalone simulator of any integration harness.
@@ -47,9 +48,10 @@ with version-preserving markers, and `b2_copy_file`/`b2_copy_part` with range, m
 customer-key validation; synthetic download grants also enforce bucket, prefix, expiry and a disposition
 when one was bound at issuance. An unbound grant can use a response disposition override. Notification-rule calls
 store and validate bucket rules without delivering webhooks. Uploads, copies, and multipart starts apply explicit and bucket-default retention and legal holds; multipart completion preserves them. Default years use 365 days as in the sibling simulator; live B2 year-boundary behavior remains unverified. Retention and legal-hold updates retain exact-version state. Retention updates enforce the documented transition rules even for expired settings, matching the sibling simulator; deletion respects active retention and legal holds. Live B2 behavior for expired-setting updates remains unverified. For active settings, the [live verification](../../live-verification.md#object-lock-and-notifications) run observed HTTP 403 `access_denied` on compliance shortening and HTTP 401 `access_denied` on deletion under compliance retention or legal hold. These are live service observations, separate from simulator fixtures. This models key management
-but does not enforce key credentials or capabilities. Other paths outside `/b2api/v4/` return 404 `not_found`.
-A call without the simulator token or a valid synthetic download grant returns 401, and
-authorize without HTTP Basic returns 401 `unauthorized`. Every request, including rejected and unsupported ones,
+but does not enforce key capabilities. Other paths outside `/b2api/v4/` return 404 `not_found`.
+Account, whole-file upload, and part-upload endpoints use distinct tokens; a token of the wrong kind returns 401.
+A name download may instead use a valid synthetic download grant. Authorize without valid HTTP Basic returns 401
+`unauthorized`. The simulator rejects an unsupported HTTP method for a modeled endpoint. Every request, including rejected and unsupported ones,
 is counted in `calls()`. Do not report an example as verified because a simpler transfer passed. Behind the
 `simulator` cargo feature (simulator-only; on in the crate's own tests and in `--all-features` CI).
 Not for production use; the host allowlist override it needs is the `danger_`-prefixed builder from
@@ -57,17 +59,20 @@ Not for production use; the host allowlist override it needs is the `danger_`-pr
 
 ## Requirements
 
-- **R1.** `Simulator` MUST implement `HttpTransport` and let `Client::new(key_id, key, opts)` authorize against it
-  with any non-empty credentials sent as HTTP Basic, returning a fixture-shaped nested `apiInfo.storageApi` session
-  (`absoluteMinimumPartSize` 5,000,000, `recommendedPartSize` 100,000,000, a fixed token, `allowed.buckets` and
-  `allowed.namePrefix` null). — Verify: `client_authorizes_against_simulator` using the v4 authorize fixture.
+- **R1.** `Simulator` MUST implement `HttpTransport`; `new()` accepts any non-empty HTTP Basic credentials for
+  existing tests, and `with_credentials(key_id, key)` requires the exact base64 `keyId:key` pair. Authorization
+  returns a fixture-shaped nested `apiInfo.storageApi` session (`absoluteMinimumPartSize` 5,000,000,
+  `recommendedPartSize` 100,000,000, an account token, `allowed.buckets` and `allowed.namePrefix` null).
+  — Verify: `configured_simulator_authorization_wire_response`, `simulator_rejects_swapped_basic_credentials`, `configured_simulator_client_checks_credential_order`.
 - **R2.** A simple upload followed by a by-name download MUST round-trip the exact bytes, including SHA-1,
   content-length, `X-Bz-File-Id`, `X-Bz-File-Name` and `X-Bz-Info-*` headers; an upload whose `X-Bz-Content-Sha1`
-  (or `hex_digits_at_end` trailer) does not match MUST fail with 400. A by-ID download MUST return the pinned
+  (or `hex_digits_at_end` trailer) does not match MUST fail with 400. Uploads MUST supply `Content-Type` and an
+  exact `Content-Length`; a missing or mismatched field MUST fail with 400. A by-ID download MUST return the pinned
   version, including an older one. — Verify: `upload_then_download_round_trips_bytes`,
   `sha1_mismatch_is_rejected`, `download_by_id_keeps_historical_version`.
 - **R3.** Multipart upload (start, part URL, parts, finish) MUST assemble the file and return the large-file
-  response shape (`contentSha1: none`); a part number outside 1 to 10,000, or a finish with fewer than 2 parts, a
+  response shape (`contentSha1: none`); start MUST supply `contentType` and parts MUST supply an exact
+  `Content-Length`. A part number outside 1 to 10,000, or a finish with fewer than 2 parts, a
   missing or mismatched part hash, or a non-final part under 5,000,000 bytes, MUST fail with 400 and leave the large
   file unfinished; `b2_cancel_large_file` MUST discard it; a ranged download MUST return 206 with a correct,
   end-clipped `Content-Range` (`bytes start-end/total`) and an unsatisfiable range MUST return 416
@@ -80,9 +85,12 @@ Not for production use; the host allowlist override it needs is the `danger_`-pr
   endpoint and be recorded in `calls()`; they MUST NOT return success. Paths outside `/b2api/v4/` MUST return 404
   `not_found`, except for supported v3 `b2_create_key`. — Verify:
   `unsupported_endpoint_returns_501_and_is_recorded` (including unknown operations), `non_v4_path_returns_404`.
-- **R6.** The simulator MUST NOT enforce application-key credentials or capabilities (any key authorizes), MUST
-  require its own token on account calls after authorize (or a scoped synthetic grant for a name download), and
-  the docs MUST say so. — Verify: `wrong_key_still_authorizes_documented_non_enforcement`,
+- **R6.** `new()` MUST remain credential-permissive, `with_credentials()` MUST check the configured key pair,
+  and neither constructor enforces application-key capabilities. Account, whole-file upload, and part-upload
+  calls MUST use their respective token kinds (or a scoped synthetic grant for a name download).
+  — Verify: `wrong_key_still_authorizes_documented_non_enforcement`,
+  `configured_simulator_rejects_account_token_for_file_upload`,
+  `configured_simulator_rejects_account_token_for_part_upload`,
   `missing_token_is_rejected_with_401`, `simulator_download_token_is_bound_to_bucket_and_prefix`,
   `simulator_download_token_enforces_expiry_disposition_and_read_methods`.
 - **R7.** `seed(bucket)` (idempotent by name, returns the id), `buckets()` (sorted names) and `calls()` (a snapshot
@@ -93,7 +101,8 @@ Not for production use; the host allowlist override it needs is the `danger_`-pr
   still counted in `calls()` (simulator-only). — Verify: `scripted_503_then_success_exercises_retry`,
   `scripted_401_expired_token_exercises_refresh`.
 - **R9.** All fixture-backed responses MUST deserialize with the SDK's own wire types, so a fixture or type drift
-  fails a test. — Verify: `every_fixture_response_parses_with_core_types`.
+  fails a test. The simulator MUST construct response JSON independently of the SDK response serializers.
+  — Verify: `every_fixture_response_parses_with_core_types` and the simulator wire-response tests.
 - **R10.** The simulator MUST be thread-safe and usable from concurrent tasks without data races; the state lock
   MUST NOT be held while reading a request body or across an await. — Verify: `concurrent_uploads_to_simulator`
   (tokio multi-thread, 16 tasks).
@@ -108,7 +117,7 @@ counter, a failure script). It implements the `HttpTransport` trait: `send(Reque
 first, then takes the lock, counts the call, maps the path to an operation name (`/upload/file/` to
 `b2_upload_file`, `/upload/part/` to `b2_upload_part`, `/file/` to `b2_download_file_by_name`, otherwise
 `/b2api/v4/<operation>`), checks the failure script, then dispatches to a handler table, building responses from
-fixture templates loaded with `include_str!` from `tests/fixtures/v4/`. Upload and download URLs it issues point
+fixture templates loaded with `include_str!` from `src/transport/fixtures/`. Upload and download URLs it issues point
 back at `http://b2sim.invalid` so the real client code adopts and uses them; the host allowlist is relaxed only
 through the `danger_` builder. Unknown operations hit a fallback returning 501. The module sits in
 `src/transport/simulator.rs` behind the `simulator` feature (`cfg(any(test, feature = "simulator"))`); integration
@@ -120,7 +129,7 @@ tests declare `required-features = ["simulator"]`.
 | --- | --- |
 | Offline, no credentials, real SDK paths | R1, R2, R3 |
 | Unsupported endpoints fail loudly | R5 |
-| No policy or credential enforcement (stated) | R6 and Limits & caveats |
+| No capability enforcement; optional credential check | R6 and Limits & caveats |
 | Multipart limits like B2 | R3 |
 | Fixtures stay in sync with wire types | R9 |
 | Usable for retry and refresh tests | R8 |

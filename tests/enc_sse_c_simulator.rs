@@ -114,8 +114,10 @@ async fn simulator_sse_c_rejects_mismatched_protocol_checksum() {
     let sim = Simulator::new();
     let bucket = sim.seed("ssec-invalid-checksum");
     let request = http::Request::post(format!("/upload/file/{bucket}"))
-        .header("authorization", "simulator-token")
+        .header("authorization", "simulator-upload-token")
         .header("x-bz-file-name", "bad")
+        .header("content-type", "text/plain")
+        .header("content-length", "3")
         .header(
             "x-bz-content-sha1",
             "a9993e364706816aba3e25717850c26c9cd0d89d",
@@ -159,8 +161,9 @@ async fn simulator_sse_c_multipart_parts_require_original_key() {
         (key, http::StatusCode::OK),
     ] {
         let request = http::Request::post(format!("/upload/part/{id}"))
-            .header("authorization", "simulator-token")
+            .header("authorization", "simulator-part-token")
             .header("x-bz-part-number", "1")
+            .header("content-length", "3")
             .header(
                 "x-bz-content-sha1",
                 "a9993e364706816aba3e25717850c26c9cd0d89d",
