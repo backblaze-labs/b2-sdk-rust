@@ -1,0 +1,9 @@
+[bans]
+# Procedural macro dependencies independently require syn 2 and 3.
+skip = [
+    { name = "syn", version = "2" },
+    # macOS proxy configuration and TLS platform verification require different versions.
+    { name = "core-foundation", version = "0.9" },
+    # fs-set-times and cap-std use different io-lifetimes generations.
+    { name = "io-lifetimes", version = "2" },
+]

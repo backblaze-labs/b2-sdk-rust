@@ -1,0 +1,2 @@
+kind: Changed
+body: Align cryptographic hash dependencies to reduce duplicate transitive crates.
