@@ -204,12 +204,10 @@ runner interruption. The workflow summary reports each outcome, and a single wor
 `main` tracks failures until a run passes.
 
 #235 Round B defers application-key, object-lock/retention (including legal hold), and
-notification-rule live groups until the live-tests key is widened and confirmed. They are **NOT
-RUN** in the current workflow and do not count toward its pass criteria. The planned capabilities
-are `writeKeys`, `listKeys`, `deleteKeys`, `writeFileRetentions`, `writeFileLegalHolds`,
-`writeBucketNotifications`, and `bypassGovernance`. Add tests with real B2 assertions and update
-this guide with the confirmed key capabilities when Round B lands; do not add passing placeholders
-or silently skip missing capabilities.
+notification-rule live groups to [PR #267](https://github.com/backblaze-labs/b2-sdk-rust/pull/267).
+They are **NOT RUN** in the current workflow. The live-tests key has all capabilities, confirmed in
+CI, including `writeKeys`, `listKeys`, `deleteKeys`, `writeFileRetentions`, `writeFileLegalHolds`,
+`writeBucketNotifications`, and `bypassGovernance`. PR #267 exercises these capabilities.
 
 Add or extend a live test when the PR:
 

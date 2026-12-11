@@ -27,10 +27,8 @@ const PAYLOAD: &[u8] = b"B2 Rust SDK live re-key fixture";
 const LARGE_PART_BYTES: usize = 5_000_001;
 
 // #235 Round B: application-key, object-lock/retention (including legal hold),
-// and notification-rule live groups remain disabled until the live-tests key
-// gains writeKeys/listKeys/deleteKeys, writeFileRetentions/writeFileLegalHolds,
-// writeBucketNotifications, and bypassGovernance. Add real B2 assertions before
-// enabling them; do not add placeholders or silently skip on missing capabilities.
+// and notification-rule live groups are covered by PR #267. The live-tests key
+// has all capabilities, including those needed for these groups.
 
 #[tokio::test]
 #[ignore = "requires a throwaway B2 account with bucket and file permissions"]
