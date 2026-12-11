@@ -795,9 +795,11 @@ impl ReqwestTransport {
                 TransportError::outcome_unknown("sending upload failed")
             }
         })?;
-        buffer_api_response(response, |_| {
-            TransportError::outcome_unknown("reading upload response failed")
-        })
+        buffer_api_response(
+            response,
+            |_| TransportError::outcome_unknown("reading upload response failed"),
+            Some(self.timeout_api),
+        )
         .await
     }
 
@@ -832,7 +834,7 @@ impl ReqwestTransport {
             })?;
 
         let response_url = resp.url().clone();
-        buffer_api_response(resp, |error| {
+        buffer_api_response(resp, move |error| {
             // Streaming body errors can omit the response URL.
             let error = if error.url().is_none() {
                 error.with_url(response_url.clone())
@@ -843,7 +845,7 @@ impl ReqwestTransport {
                 format!("reading response body: {:?}", redact_error_url(error)),
                 true,
             )
-        })
+        }, None)
         .await
     }
 }
@@ -863,7 +865,8 @@ fn buffered_file_limit(headers: &http::HeaderMap) -> usize {
 
 async fn buffer_api_response(
     response: reqwest::Response,
-    read_error: impl Fn(reqwest::Error) -> TransportError,
+    read_error: impl Fn(reqwest::Error) -> TransportError + Send + 'static,
+    idle: Option<Duration>,
 ) -> Result<Response<Bytes>, TransportError> {
     let limit = match response.content_length() {
         Some(length) if length > API_RESPONSE_LIMIT as u64 => {
@@ -874,9 +877,15 @@ async fn buffer_api_response(
     };
     let status = response.status();
     let headers = response.headers().clone();
-    let body = response
-        .bytes_stream()
-        .map(|chunk| chunk.map_err(&read_error));
+    let body: ResponseBody = Box::pin(
+        response
+            .bytes_stream()
+            .map(move |chunk| chunk.map_err(&read_error)),
+    );
+    let body = match idle {
+        Some(idle) => timed_response_body(body, idle),
+        None => body,
+    };
     let mut response = Response::new(buffer_response_body(body, limit).await?);
     *response.status_mut() = status;
     *response.headers_mut() = headers;
