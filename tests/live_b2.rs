@@ -61,9 +61,9 @@ async fn live_large_file_upload_finish() -> FixtureResult {
     Ok(())
 }
 
-// Exercises b2_copy_part twice and b2_finish_large_file on B2; does not cover
-// encrypted copies or retries. Expected two copied parts of 5,000,001 bytes
-// follow https://www.backblaze.com/docs/cloud-storage-create-large-files-with-the-native-api
+// Exercises two b2_upload_part calls, one b2_copy_part and b2_finish_large_file
+// on B2; does not cover encrypted copies or retries. Three 5,000,001-byte
+// parts follow https://www.backblaze.com/docs/cloud-storage-create-large-files-with-the-native-api
 #[tokio::test]
 #[ignore = "requires a throwaway B2 account with bucket and file permissions"]
 async fn live_large_file_copy_finish() -> FixtureResult {
@@ -102,7 +102,7 @@ async fn live_governance_retention_and_legal_hold() -> FixtureResult {
 // 32-character alphanumeric secret stay within B2's 25-rule limit and target constraints:
 // https://www.backblaze.com/apidocs/b2-set-bucket-notification-rules
 #[tokio::test]
-#[ignore = "requires the live key's writeBucketNotifications capability"]
+#[ignore = "requires the live key's writeBucketNotifications and readBucketNotifications capabilities"]
 async fn live_bucket_notification_rule() -> FixtureResult {
     run_live_case(FixtureCase::Notifications).await
 }
@@ -346,13 +346,20 @@ async fn large_copy_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResu
             bucket,
             "large-copy",
             vec![
+                ComposePart::upload(
+                    Box::new(std::io::Cursor::new(vec![0x41; LARGE_PART_BYTES])),
+                    LARGE_PART_BYTES as u64,
+                ),
+                ComposePart::upload(
+                    Box::new(std::io::Cursor::new(vec![0x42; LARGE_PART_BYTES])),
+                    LARGE_PART_BYTES as u64,
+                ),
                 ComposePart::copy(source.version().file_id.clone(), Some(range)),
-                ComposePart::copy(source.version().file_id.clone(), None),
             ],
             ComposeOptions::default(),
         )
         .await?;
-    if copied.content_length != (LARGE_PART_BYTES * 2) as u64 {
+    if copied.content_length != (LARGE_PART_BYTES * 3) as u64 {
         return Err("multipart copy size did not match".into());
     }
     let mut reader = files
@@ -360,8 +367,14 @@ async fn large_copy_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResu
         .await?;
     let mut content = Vec::new();
     reader.read_to_end(&mut content).await?;
-    if content != vec![0x43; LARGE_PART_BYTES * 2] {
-        return Err("multipart copied content did not match".into());
+    let expected = [
+        vec![0x41; LARGE_PART_BYTES],
+        vec![0x42; LARGE_PART_BYTES],
+        vec![0x43; LARGE_PART_BYTES],
+    ]
+    .concat();
+    if content != expected {
+        return Err("multipart composed content did not match".into());
     }
     Ok(())
 }
@@ -593,7 +606,7 @@ fn live_diagnostic(error: &(dyn std::error::Error + 'static)) -> String {
 #[cfg(feature = "simulator")]
 mod simulator_checks {
     use super::*;
-    use b2_sdk::transport::{HttpTransport, ScriptedFailure, Simulator};
+    use b2_sdk::transport::{HttpTransport, RequestBody, ResponseBody, ScriptedFailure, Simulator};
     use std::sync::Arc;
 
     async fn simulate(simulator: &Simulator) -> Client {
@@ -627,6 +640,81 @@ mod simulator_checks {
         assert!(simulator.buckets().is_empty());
     }
 
+    #[derive(Debug)]
+    struct RestrictedCleanup(Simulator);
+
+    impl HttpTransport for RestrictedCleanup {
+        fn execute_upload(
+            &self,
+            req: http::Request<RequestBody>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            self.0.execute_upload(req)
+        }
+
+        fn execute_stream(
+            &self,
+            req: http::Request<Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<ResponseBody>, b2_sdk::transport::TransportError>,
+        > {
+            self.0.execute_stream(req)
+        }
+
+        fn execute(
+            &self,
+            req: http::Request<Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            let path = req.uri().path();
+            let needs_extra_capability = path.ends_with("/b2_list_keys")
+                || path.ends_with("/b2_get_bucket_notification_rules")
+                || (path.ends_with("/b2_delete_file_version")
+                    && serde_json::from_slice::<serde_json::Value>(req.body())
+                        .ok()
+                        .and_then(|body| body.get("bypassGovernance").and_then(|v| v.as_bool()))
+                        == Some(true));
+            Box::pin(async move {
+                if needs_extra_capability {
+                    return Ok(http::Response::builder()
+                        .status(403)
+                        .body(Bytes::from_static(
+                            br#"{"status":403,"code":"access_denied","message":"capability unavailable"}"#,
+                        ))
+                        .unwrap());
+                }
+                self.0.execute(req).await
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_fixture_cleanup_needs_no_key_notification_or_bypass_capabilities() {
+        let simulator = Simulator::new();
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_transport(Arc::new(RestrictedCleanup(simulator.clone()))),
+        )
+        .await
+        .unwrap();
+
+        run_fixture(&client, "rust-sdk-ci-restricted")
+            .await
+            .unwrap();
+
+        assert_eq!(simulator.calls().get("b2_delete_file_version"), Some(&2));
+        assert!(simulator.buckets().is_empty());
+    }
+
     #[tokio::test]
     async fn fixture_uploads_and_finishes_two_large_parts() {
         let simulator = Simulator::new();
@@ -645,7 +733,7 @@ mod simulator_checks {
     }
 
     #[tokio::test]
-    async fn fixture_copies_and_finishes_two_large_parts() {
+    async fn fixture_uploads_and_copies_parts_before_finishing() {
         let simulator = Simulator::new();
         run_fixture_case(
             &simulate(&simulator).await,
@@ -655,7 +743,8 @@ mod simulator_checks {
         .await
         .unwrap();
         let calls = simulator.calls();
-        assert_eq!(calls.get("b2_copy_part"), Some(&2));
+        assert_eq!(calls.get("b2_upload_part"), Some(&2));
+        assert_eq!(calls.get("b2_copy_part"), Some(&1));
         assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
         assert_eq!(calls.get("b2_delete_file_version"), Some(&2));
         assert!(simulator.buckets().is_empty());
