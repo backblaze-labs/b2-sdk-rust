@@ -419,3 +419,184 @@ async fn multipart_slabs_split_crossing_source_chunks_at_the_limit() {
         .unwrap();
     assert_eq!((&second[..], eof), (&b"def"[..], true));
 }
+
+#[cfg(feature = "simulator")]
+mod listing_regression_tests {
+    use crate::files::ListUnfinishedOptions;
+    use crate::transport::{BoxFuture, HttpTransport, Simulator, TransportError};
+    use bytes::Bytes;
+    use futures_util::TryStreamExt;
+    use http::{Request, Response};
+    use serde_json::{Value, json};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug)]
+    struct ListingTransport {
+        simulator: Simulator,
+        requests: Mutex<Vec<(String, Value)>>,
+        part_pages: Mutex<VecDeque<Value>>,
+        unfinished_pages: Mutex<VecDeque<Value>>,
+    }
+
+    impl HttpTransport for ListingTransport {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            let path = request.uri().path().to_owned();
+            if path.ends_with("b2_list_parts") || path.ends_with("b2_list_unfinished_large_files") {
+                let body = serde_json::from_slice(request.body()).unwrap();
+                self.requests.lock().unwrap().push((path.clone(), body));
+            }
+            if path.ends_with("b2_list_parts") {
+                let page = self
+                    .part_pages
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected extra part request");
+                return Box::pin(async move { Ok(Response::new(Bytes::from(page.to_string()))) });
+            }
+            if path.ends_with("b2_list_unfinished_large_files")
+                && let Some(page) = self.unfinished_pages.lock().unwrap().pop_front()
+            {
+                return Box::pin(async move { Ok(Response::new(Bytes::from(page.to_string()))) });
+            }
+            self.simulator.execute(request)
+        }
+    }
+
+    async fn setup(
+        pages: Vec<Value>,
+    ) -> (crate::Client, crate::types::BucketId, Arc<ListingTransport>) {
+        let simulator = Simulator::new();
+        let bucket = simulator.seed("listing-regression");
+        let transport = Arc::new(ListingTransport {
+            simulator,
+            requests: Mutex::new(Vec::new()),
+            part_pages: Mutex::new(pages.into()),
+            unfinished_pages: Mutex::new(VecDeque::new()),
+        });
+        let client = crate::Client::new(
+            "id",
+            "simulator-key",
+            crate::ClientOptions::new()
+                .transport(transport.clone())
+                .api_base("http://b2sim.invalid")
+                .danger_accept_any_host(),
+        )
+        .await
+        .unwrap();
+        (client, bucket, transport)
+    }
+
+    #[tokio::test]
+    async fn unfinished_prefix_is_sent_on_the_wire() {
+        let (client, bucket, transport) = setup(vec![]).await;
+        let files: Vec<_> = client
+            .files()
+            .list_unfinished_large_files(
+                &bucket,
+                Some(ListUnfinishedOptions::default().prefix("foo").page_size(37)),
+            )
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(files.is_empty());
+        let requests = transport.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].1["namePrefix"], "foo");
+        assert_eq!(requests[0].1["maxFileCount"], 37);
+    }
+
+    #[tokio::test]
+    async fn empty_unfinished_cursor_ends_pagination() {
+        let (client, bucket, transport) = setup(vec![]).await;
+        transport
+            .unfinished_pages
+            .lock()
+            .unwrap()
+            .push_back(json!({"files": [], "nextFileId": ""}));
+        let files: Vec<_> = client
+            .files()
+            .list_unfinished_large_files(&bucket, None)
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(files.is_empty());
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unfinished_cursor_fetches_next_page() {
+        let (client, bucket, transport) = setup(vec![]).await;
+        transport.unfinished_pages.lock().unwrap().extend([
+            json!({"files": [], "nextFileId": "next-id"}),
+            json!({"files": [], "nextFileId": null}),
+        ]);
+        let files: Vec<_> = client
+            .files()
+            .list_unfinished_large_files(&bucket, None)
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(files.is_empty());
+        let requests = transport.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].1["startFileId"], "next-id");
+    }
+
+    #[tokio::test]
+    async fn zero_next_part_number_ends_pagination() {
+        let (client, _, transport) = setup(vec![json!({"parts": [], "nextPartNumber": 0})]).await;
+        let id = crate::types::FileId::new("file-id").unwrap();
+        let parts: Vec<_> = client
+            .files()
+            .list_parts(&id, None)
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(parts.is_empty());
+        assert_eq!(transport.requests.lock().unwrap().len(), 1);
+    }
+
+    async fn rejects_cursor(next: u32) {
+        let (client, _, transport) = setup(vec![
+            json!({"parts": [], "nextPartNumber": 10}),
+            json!({"parts": [], "nextPartNumber": next}),
+        ])
+        .await;
+        let id = crate::types::FileId::new("file-id").unwrap();
+        let result: Result<Vec<_>, _> = client
+            .files()
+            .list_parts(&id, None)
+            .unwrap()
+            .try_collect()
+            .await;
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Serialization);
+        assert_eq!(
+            error.to_string(),
+            "serialization error: invalid part listing cursor"
+        );
+        let requests = transport.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].1["startPartNumber"], 1);
+        assert_eq!(requests[1].1["startPartNumber"], 10);
+    }
+
+    #[tokio::test]
+    async fn backwards_part_cursor_is_a_serialization_error() {
+        rejects_cursor(5).await;
+    }
+
+    #[tokio::test]
+    async fn unchanged_part_cursor_is_a_serialization_error() {
+        rejects_cursor(10).await;
+    }
+}

@@ -673,7 +673,7 @@ impl FilesClient {
     /// unavailable whole-file SHA-1, and can retry buffered parts without reopening the source.
     /// In-flight buffers are bounded by the configured concurrency and part size, in addition
     /// to caller-provided chunks. If multipart cleanup fails or times out, the returned error
-    /// identifies the unfinished file so the caller can cancel it.
+    /// identifies the unfinished file so the caller can call [`FilesClient::cancel_large_file`].
     ///
     /// A replayable single-request upload may be retried after a response is lost or its outcome
     /// is unknown. If the earlier attempt succeeded, the retry may leave an extra stored version.
