@@ -284,6 +284,45 @@ async fn response_consumer_pause_then_steady_chunks_does_not_count_as_idle() {
     server.await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn timed_body_progress_resets_idle_deadline_past_total_duration() {
+    use super::{TimedBody, watch_idle};
+    use futures_util::StreamExt;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+    use std::time::Duration;
+
+    let epoch = tokio::time::Instant::now();
+    let progress = Arc::new(AtomicU64::new(0));
+    let chunks = futures_util::stream::unfold(0u8, |n| async move {
+        if n == 12 {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        Some((
+            Ok::<_, crate::transport::TransportError>(Bytes::from_static(b"x")),
+            n + 1,
+        ))
+    });
+    let chunks: crate::transport::ResponseBody = Box::pin(chunks);
+    let timed = TimedBody::new(chunks, progress.clone(), epoch);
+    let body = watch_idle(
+        timed.collect::<Vec<_>>(),
+        progress,
+        epoch,
+        Duration::from_millis(30),
+        None,
+    )
+    .await
+    .expect("each 10ms chunk must renew the 30ms idle deadline");
+    assert_eq!(body.len(), 12);
+    assert!(body.into_iter().all(|chunk| chunk.unwrap() == b"x"[..]));
+    assert_eq!(
+        tokio::time::Instant::now() - epoch,
+        Duration::from_millis(120)
+    );
+}
+
 #[tokio::test]
 async fn raw_headers_with_byte_progress_outlast_transfer_idle_budget() {
     use crate::transport::{HostPolicy, HttpTransport};
@@ -562,7 +601,8 @@ async fn upload_response_body_stall_uses_api_idle_timeout() {
             .timeout_transfer(std::time::Duration::from_secs(1))
             .build()
             .unwrap();
-        let body: RequestBody = Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(b"x"))]));
+        let body: RequestBody =
+            Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(b"x"))]));
         let request = http::Request::post(format!("http://{address}/b2api/v4/{endpoint}"))
             .header(http::header::CONTENT_LENGTH, "1")
             .body(body)

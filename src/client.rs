@@ -1100,9 +1100,9 @@ impl ClientInner {
         // clear ahead of every later save even if this waiter times out.
         let (cleared, finished) = tokio::sync::oneshot::channel();
         self.queue_persistence(PersistenceJob::Clear {
-                key_id: self.credentials.key_id.as_str().to_owned(),
-                completed: cleared,
-            })?;
+            key_id: self.credentials.key_id.as_str().to_owned(),
+            completed: cleared,
+        })?;
         let _ = finished.await;
         let session = do_authorize(
             &self.transport,
@@ -1126,22 +1126,28 @@ impl ClientInner {
             state.session = Arc::new(session);
             state.generation = Arc::default();
             self.queue_persistence(PersistenceJob::Save {
-                    snapshot: Box::new(snapshot),
-                    completed,
-                })?;
+                snapshot: Box::new(snapshot),
+                completed,
+            })?;
         }
         let _ = finished.await;
         Ok(())
     }
 
     fn queue_persistence(&self, job: PersistenceJob) -> Result<(), Error> {
-        let mut tx = self.persistence_tx.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tx = self
+            .persistence_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Err(error) = tx.send(job) {
             // The runtime that constructed this client may have shut down. Install a
             // worker on the current runtime, then retry the unsent job.
             *tx = spawn_persistence_worker(self.store.clone(), self.persistence_warnings.clone());
             tx.send(error.0).map_err(|_| {
-                Error::new(crate::ErrorKind::SessionStore, "session store worker unavailable")
+                Error::new(
+                    crate::ErrorKind::SessionStore,
+                    "session store worker unavailable",
+                )
             })?;
         }
         Ok(())

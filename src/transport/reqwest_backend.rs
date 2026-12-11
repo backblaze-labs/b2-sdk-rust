@@ -834,18 +834,22 @@ impl ReqwestTransport {
             })?;
 
         let response_url = resp.url().clone();
-        buffer_api_response(resp, move |error| {
-            // Streaming body errors can omit the response URL.
-            let error = if error.url().is_none() {
-                error.with_url(response_url.clone())
-            } else {
-                error
-            };
-            TransportError::with_sanitized_diagnostic(
-                format!("reading response body: {:?}", redact_error_url(error)),
-                true,
-            )
-        }, None)
+        buffer_api_response(
+            resp,
+            move |error| {
+                // Streaming body errors can omit the response URL.
+                let error = if error.url().is_none() {
+                    error.with_url(response_url.clone())
+                } else {
+                    error
+                };
+                TransportError::with_sanitized_diagnostic(
+                    format!("reading response body: {:?}", redact_error_url(error)),
+                    true,
+                )
+            },
+            None,
+        )
         .await
     }
 }
