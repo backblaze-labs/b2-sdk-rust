@@ -18,6 +18,65 @@ fn pooled_sender_expires_at_exact_idle_deadline() {
     ));
 }
 
+#[tokio::test]
+async fn raw_pool_janitor_releases_expired_connections() {
+    use crate::transport::{HostPolicy, HttpTransport};
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(socket.read(&mut request).await.unwrap() > 0);
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        let _ = stopped.await;
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .build()
+        .unwrap();
+    let request = http::Request::get(format!("http://{address}/file/bucket/name"))
+        .body(Bytes::new())
+        .unwrap();
+    let mut body = transport.execute_stream(request).await.unwrap().into_body();
+    while let Some(chunk) = body.next().await {
+        chunk.unwrap();
+    }
+    {
+        let pool = transport.raw_path_client.senders.lock().unwrap();
+        assert_eq!(pool.entries.values().map(Vec::len).sum::<usize>(), 1);
+        assert!(pool.janitor_running);
+    }
+    // Let the spawned janitor register its sleep before advancing the paused clock.
+    tokio::task::yield_now().await;
+    tokio::time::pause();
+    tokio::time::advance(POOL_IDLE_TIMEOUT - std::time::Duration::from_secs(1)).await;
+    {
+        let pool = transport.raw_path_client.senders.lock().unwrap();
+        assert_eq!(pool.entries.values().map(Vec::len).sum::<usize>(), 1);
+        assert!(pool.janitor_running);
+    }
+    // The janitor schedules its sleep just after the sender gets its idle timestamp.
+    tokio::time::advance(std::time::Duration::from_millis(1001)).await;
+    tokio::task::yield_now().await;
+    {
+        let pool = transport.raw_path_client.senders.lock().unwrap();
+        assert!(
+            pool.entries.is_empty(),
+            "expired raw connection was retained"
+        );
+        assert!(!pool.janitor_running);
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap();
+}
+
 #[test]
 fn transport_builder_rejects_each_zero_timeout() {
     for build in [
