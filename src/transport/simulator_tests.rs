@@ -86,13 +86,12 @@ async fn download(
 
 #[tokio::test]
 async fn client_authorizes_against_simulator() {
-    // Transport-level stand-in: `Client::new` arrives with foundation/transport-auth.
-    let sim = Simulator::new();
+    let sim = Simulator::with_credentials("key-id", "secret");
     let r = raw(
         &sim,
         "GET",
         "/b2api/v4/b2_authorize_account",
-        &[("authorization", concat!("Basic ", "a2V5OnNlY3JldA=="))],
+        &[("authorization", "Basic a2V5LWlkOnNlY3JldA==")],
         Bytes::new(),
     )
     .await;
@@ -114,6 +113,21 @@ async fn client_authorizes_against_simulator() {
     assert_eq!(a.authorization_token, TOKEN);
     assert!(s.allowed.buckets.is_none() && s.allowed.name_prefix.is_none());
     assert!(s.api_url.starts_with("http://b2sim.invalid"));
+}
+
+#[tokio::test]
+async fn configured_simulator_rejects_swapped_basic_credentials() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let response = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_authorize_account",
+        &[("authorization", "Basic c2VjcmV0OmtleS1pZA==")],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&response), "unauthorized");
 }
 
 #[tokio::test]
