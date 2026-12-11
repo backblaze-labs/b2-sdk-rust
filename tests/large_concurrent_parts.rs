@@ -71,7 +71,7 @@ impl HttpTransport for Overlap {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_parts_overlap_and_finish_in_part_order() {
     let sim = Simulator::new();
     let bucket = sim.seed("concurrent-overlap");
@@ -182,7 +182,7 @@ impl b2_sdk::UploadBody for Unknown {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unknown_length_stream_uploads_parts_concurrently() {
     let sim = Simulator::new();
     let bucket = sim.seed("unknown-concurrent-overlap");
@@ -285,7 +285,7 @@ impl HttpTransport for FirstFourGate {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn default_concurrency_allows_four_parts_in_flight() {
     let sim = Simulator::new();
     let bucket = sim.seed("default-concurrency");
@@ -409,7 +409,7 @@ impl HttpTransport for FailureGate {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unrecoverable_concurrent_part_error_aborts_siblings_before_cancel() {
     let sim = Simulator::new();
     let bucket = sim.seed("concurrent-error");
