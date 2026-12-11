@@ -45,7 +45,7 @@ async fn client_options_transfer_timeout_reaches_builtin_transport() {
     let server = tokio::spawn(async move {
         let (mut auth, _) = listener.accept().await.unwrap();
         let mut bytes = [0u8; 4096];
-        auth.read(&mut bytes).await.unwrap();
+        assert!(auth.read(&mut bytes).await.unwrap() > 0);
         let base = format!("http://{address}");
         let authorization = MASTER
             .replace("https://api000.backblazeb2.com", &base)
@@ -62,7 +62,7 @@ async fn client_options_transfer_timeout_reaches_builtin_transport() {
         .await
         .unwrap();
         let (mut download, _) = listener.accept().await.unwrap();
-        download.read(&mut bytes).await.unwrap();
+        assert!(download.read(&mut bytes).await.unwrap() > 0);
         download
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\na")
             .await
@@ -1739,21 +1739,15 @@ async fn timed_out_store_clear_cannot_erase_newer_refresh_save() {
         ErrorKind::RefreshStalled
     );
     Arc::get_mut(&mut client.inner).unwrap().timeout_api = Duration::from_secs(2);
-    let previous = client.inner.current().0;
     let second_client = client.clone();
     let second = tokio::spawn(async move {
         second_client
             .send_api("b2_list_buckets", empty_body())
             .await
     });
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while Arc::ptr_eq(&previous, &client.inner.current().0) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("newer refresh must install while the old clear is blocked");
-    let _ = tokio::time::timeout(Duration::from_millis(30), async {
+    // The former detached clear lets the second save finish first. The ordered worker
+    // may hold the second refresh here until the old clear is released.
+    let _ = tokio::time::timeout(Duration::from_millis(100), async {
         while store.saves.load(Ordering::SeqCst) < 2 {
             tokio::task::yield_now().await;
         }

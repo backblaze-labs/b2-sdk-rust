@@ -329,11 +329,10 @@ where
                         None => {
                             if let Some(mut pooled) = sender
                                 && !pooled.sender.is_closed()
+                                && let Ok(mut pool) = senders.lock()
                             {
-                                if let Ok(mut pool) = senders.lock() {
-                                    pooled.idle_since = tokio::time::Instant::now();
-                                    pool.entry(pool_key).or_default().push(pooled);
-                                }
+                                pooled.idle_since = tokio::time::Instant::now();
+                                pool.entry(pool_key).or_default().push(pooled);
                             }
                             None
                         }
