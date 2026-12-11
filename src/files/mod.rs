@@ -14,7 +14,7 @@ pub mod download;
 
 mod large_upload;
 
-pub use large_upload::{ListUnfinishedOptions, UnfinishedFile};
+pub use large_upload::{ListPartsOptions, ListUnfinishedOptions, Part, UnfinishedFile};
 /// Single-request file uploads.
 pub mod upload;
 

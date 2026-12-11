@@ -259,6 +259,36 @@ impl ListUnfinishedOptions {
     }
 }
 
+/// Options for listing uploaded parts.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct ListPartsOptions { page_size: Option<u32> }
+impl ListPartsOptions {
+    /// Set the number of parts per page, from 1 to 1000.
+    pub fn page_size(mut self, size: u32) -> Self { self.page_size = Some(size); self }
+}
+
+/// Metadata for a part of an unfinished large file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Part {
+    /// The unfinished file identifier.
+    pub file_id: FileId,
+    /// The one-based part number.
+    pub part_number: u32,
+    /// The number of bytes in the part.
+    pub content_length: u64,
+    /// The part's SHA-1 digest.
+    pub content_sha1: String,
+}
+
+async fn parts_page(client: &crate::Client, request: serde_json::Value) -> Result<serde_json::Value, Error> {
+    let response = client.send_api("b2_list_parts", Bytes::from(request.to_string())).await?;
+    if !response.status().is_success() { return Err(Error::from_api_response(&response)); }
+    serde_json::from_slice(response.body()).map_err(|_| Error::serialization("invalid part listing"))
+}
+
 /// Metadata identifying an unfinished file.
 pub type UnfinishedFile = super::VersionMarker;
 
@@ -269,6 +299,25 @@ async fn unfinished_page(client: &crate::Client, request: serde_json::Value) -> 
 }
 
 impl FilesClient {
+    /// List uploaded parts of an unfinished large file.
+    pub fn list_parts(&self, id: &FileId, options: ListPartsOptions) -> Result<impl futures_util::Stream<Item = Result<Part, Error>> + Send + 'static, Error> {
+        let size = options.page_size.unwrap_or(100);
+        if !(1..=1000).contains(&size) { return Err(Error::invalid_config("part page size must be between 1 and 1000")); }
+        let state = (self.client.clone(), id.clone(), 1_u64, std::collections::HashSet::<u64>::new());
+        Ok(crate::listing::paginate(state, move |(client, id, cursor, mut seen)| async move {
+            let mut page = parts_page(&client, serde_json::json!({"fileId": id, "startPartNumber": cursor, "maxPartCount": size})).await?;
+            let parts = serde_json::from_value::<Vec<Part>>(page.get_mut("parts").map(std::mem::take).ok_or_else(|| Error::serialization("part listing missing parts"))?)
+                .map_err(|_| Error::serialization("invalid part listing"))?;
+            let next = match page.get("nextPartNumber") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(value) => match value.as_u64() { Some(0) => None, Some(n) if n > cursor && n <= 10_000 => Some(n), _ => return Err(Error::serialization("invalid part listing cursor")) },
+            };
+            crate::listing::check_cursor(&mut seen, next, "part listing cursor repeated")?;
+            let done = next.is_none();
+            Ok(((client, id, next.unwrap_or(cursor), seen), parts.into(), done))
+        }))
+    }
+
     /// List unfinished uploads, lazily fetching pages from B2.
     pub fn list_unfinished_large_files(
         &self, bucket: &BucketId, options: ListUnfinishedOptions,
@@ -748,15 +797,7 @@ impl FilesClient {
             }
             let request =
                 serde_json::json!({"fileId":file_id,"startPartNumber":cursor,"maxPartCount":1000});
-            let response = self
-                .client
-                .send_api("b2_list_parts", Bytes::from(request.to_string()))
-                .await?;
-            if !response.status().is_success() {
-                return Err(Error::from_api_response(&response));
-            }
-            let page: serde_json::Value = serde_json::from_slice(response.body())
-                .map_err(|_| Error::serialization("invalid part listing"))?;
+            let page = parts_page(&self.client, request).await?;
             let values = page
                 .get("parts")
                 .and_then(serde_json::Value::as_array)
