@@ -56,14 +56,22 @@ async fn raw_pool_janitor_releases_expired_connections() {
     // Let the spawned janitor register its sleep before advancing the paused clock.
     tokio::task::yield_now().await;
     tokio::time::pause();
-    tokio::time::advance(POOL_IDLE_TIMEOUT - std::time::Duration::from_secs(1)).await;
+    tokio::time::advance(POOL_IDLE_TIMEOUT / 2).await;
+    {
+        // Simulate a later return of this still-open sender while the janitor is active.
+        let mut pool = transport.raw_path_client.senders.lock().unwrap();
+        pool.entries.values_mut().next().unwrap()[0].idle_since = tokio::time::Instant::now();
+    }
+    // The first sweep must retain the recently returned sender.
+    tokio::time::advance(POOL_IDLE_TIMEOUT / 2 + std::time::Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
     {
         let pool = transport.raw_path_client.senders.lock().unwrap();
         assert_eq!(pool.entries.values().map(Vec::len).sum::<usize>(), 1);
         assert!(pool.janitor_running);
     }
-    // The janitor schedules its sleep just after the sender gets its idle timestamp.
-    tokio::time::advance(std::time::Duration::from_millis(1001)).await;
+    // The next sweep must remove it after its own full idle period.
+    tokio::time::advance(POOL_IDLE_TIMEOUT + std::time::Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
     {
         let pool = transport.raw_path_client.senders.lock().unwrap();
