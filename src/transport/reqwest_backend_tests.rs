@@ -77,6 +77,95 @@ async fn raw_pool_janitor_releases_expired_connections() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn raw_pool_replaces_a_closed_idle_sender() {
+    use crate::transport::{HostPolicy, HttpTransport};
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (close, closed) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut first, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(first.read(&mut request).await.unwrap() > 0);
+        first
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        closed.await.unwrap();
+        drop(first);
+        let (mut second, _) = listener.accept().await.unwrap();
+        assert!(second.read(&mut request).await.unwrap() > 0);
+        second
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .build()
+        .unwrap();
+    let request = || {
+        http::Request::get(format!("http://{address}/file/bucket/name"))
+            .body(Bytes::new())
+            .unwrap()
+    };
+    let mut body = transport
+        .execute_stream(request())
+        .await
+        .unwrap()
+        .into_body();
+    while let Some(chunk) = body.next().await {
+        chunk.unwrap();
+    }
+    assert_eq!(
+        transport
+            .raw_path_client
+            .senders
+            .lock()
+            .unwrap()
+            .entries
+            .values()
+            .map(Vec::len)
+            .sum::<usize>(),
+        1
+    );
+    close.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let closed = transport
+                .raw_path_client
+                .senders
+                .lock()
+                .unwrap()
+                .entries
+                .values()
+                .flat_map(|senders| senders.iter())
+                .any(|sender| sender.sender.is_closed());
+            if closed {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the idle sender must observe peer close");
+    let mut body = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        transport.execute_stream(request()),
+    )
+    .await
+    .expect("a fresh connection must be opened")
+    .unwrap()
+    .into_body();
+    while let Some(chunk) = body.next().await {
+        chunk.unwrap();
+    }
+    server.await.unwrap();
+}
+
 #[test]
 fn transport_builder_rejects_each_zero_timeout() {
     for build in [
