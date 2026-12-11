@@ -151,6 +151,67 @@ async fn raw_headers_with_byte_progress_outlast_transfer_idle_budget() {
 }
 
 #[tokio::test]
+async fn raw_pool_keeps_distinct_origins_on_distinct_connections() {
+    use crate::transport::{HostPolicy, HttpTransport};
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first_address = first.local_addr().unwrap();
+    let second_address = second.local_addr().unwrap();
+    let first_server = tokio::spawn(async move {
+        let (mut socket, _) = first.accept().await.unwrap();
+        let mut request = [0u8; 4096];
+        assert!(socket.read(&mut request).await.unwrap() > 0);
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na")
+            .await
+            .unwrap();
+        if let Ok(Ok(count)) = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            socket.read(&mut request),
+        )
+        .await
+            && count > 0
+        {
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+                .await
+                .unwrap();
+        }
+    });
+    let second_server = tokio::spawn(async move {
+        let Ok(Ok((mut socket, _))) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), second.accept()).await
+        else {
+            return;
+        };
+        let mut request = [0u8; 4096];
+        assert!(socket.read(&mut request).await.unwrap() > 0);
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nb")
+            .await
+            .unwrap();
+    });
+    let transport = super::ReqwestTransport::new(HostPolicy::Danger).unwrap();
+    for (address, expected) in [(first_address, b'a'), (second_address, b'b')] {
+        let request = http::Request::get(format!("http://{address}/file/bucket/name"))
+            .body(Bytes::new())
+            .unwrap();
+        let response = transport.execute_stream(request).await.unwrap();
+        let bytes: Vec<u8> = response
+            .into_body()
+            .map(|chunk| chunk.unwrap().to_vec())
+            .collect::<Vec<_>>()
+            .await
+            .concat();
+        assert_eq!(bytes, [expected]);
+    }
+    first_server.await.unwrap();
+    second_server.await.unwrap();
+}
+
+#[tokio::test]
 async fn api_response_header_stall_uses_configured_idle_timeout() {
     use crate::error::{Error, ErrorKind};
     use crate::transport::{HostPolicy, HttpTransport};
