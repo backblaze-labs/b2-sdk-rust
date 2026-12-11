@@ -1,6 +1,9 @@
 # b2-sdk 0.1.0 — release readiness and go-checklist
 
-**Status:** Prepared, **paused for a code-owner audit of the SDK**. Do not release yet.
+**Status:** Code-owner audit remediation **merged**; a required-status-check merge
+gate is now **live** on `main`. Still blocked on: (1) code-owner **sign-off**, and
+(2) the 0.1.0 **release notes must be re-batched** (~89 un-batched fragments). Do not
+publish yet.
 **Last updated:** 2026-12-11
 
 ## Purpose
@@ -33,14 +36,36 @@ publishes or is otherwise irreversible**. The permanent runbook is
   positives (protocol-mandated SSE-C key MD5, assert messages in unit tests, a
   tag-triggered workflow checking out a verified commit) and dismissed. 0 open.
   `make release-check` passes locally.
+- **Code-owner audit remediation (#250–#272):** the pre-0.1.0 audit's code, test,
+  and docs findings are fixed and merged — bounded transport/authorization timeouts
+  (#260), bounded multipart retry memory (#261), simulator credential/required-field
+  hardening (#266), real-B2 live tests for keys/retention/notifications (#265, #267),
+  configurable retry/timeouts, and the session-cache application-key check.
+- **Merge gate is now enforced live on `main` (#271, #272).** The repository ruleset
+  requires: `verify` (ubuntu/macos/windows), `msrv`, `mutation-diff`, `coverage`,
+  `changelog`, `release-tests`, `cargo-audit`, `zizmor`, `feature clippy`,
+  `standalone-simulator`, and both CodeQL analyze jobs. The checked-in
+  `.github/rulesets/main.json` matches the enforced list. (The audit's remaining
+  gate items — org-admin bypass removal, merge queue, `review-risk` hardening — are
+  tracked on #233 and are not release blockers.)
 
 ## Release preparation
 
 - **#118** merged the `0.1.0` manifest and release preparation. The crate is
   `b2-sdk` with `publish = true`; no release has been published.
-- The 0.1.0 notes include the subsequently merged fragments, including
-  maintainer-facing entries. Reviewers may decide whether to retain those entries.
-- Complete the audit and remaining human release prerequisites before tagging.
+- **Release notes are NOT yet complete — a re-batch is required before tagging.**
+  `.changes/unreleased/` currently holds ~89 un-batched fragments from the
+  audit-closeout wave (connection/API timeouts, the retry policy, new large-file
+  cancel/list operations, and the issue-239 public-API renames) that are **not** in
+  `.changes/v0.1.0.md`. Re-batch them (`changie batch v0.1.0` + `changie merge`, per
+  [`RELEASE.md`](../RELEASE.md)) before tagging. Tracked by #216 (the stale #217 batch
+  PR was closed).
+  - **Wording review needed:** the issue-239 fragments read "**0.2.0 renames `X` to
+    `with_X`**". Since 0.1.0 is the first published version, there is nothing to rename
+    *from* publicly, so that framing is wrong for the 0.1.0 notes and must be corrected
+    (or those fragments re-targeted) during the re-batch.
+- Complete the audit sign-off, the notes re-batch, and the remaining human release
+  prerequisites before tagging.
 
 ## Security findings and advisories
 
@@ -73,20 +98,22 @@ explicitly approved.
 
 ### A. GitHub — self-serve with repository admin
 
-1. Confirm the audit and release preparation are approved.
-2. Create the **`crates-io` GitHub Environment** (optionally with required
-   reviewers for a protected gate).
-3. Set the repository variable **`CARGO_PUBLISH_ENABLED = true`**.
-4. Re-apply the **live branch ruleset** to add `msrv` as a required status check.
-   The checked-in `.github/rulesets/main.json` already lists it; the live ruleset
-   must be updated to match, or the `msrv` job will not block merges.
-5. Make the repository **public**. (One-way door — the publish job is gated on
-   `repository.private == false`.)
+1. Confirm the audit sign-off and release preparation are approved. **(Pending.)**
+2. **Re-batch the 0.1.0 release notes** so `.changes/v0.1.0.md` and `CHANGELOG.md`
+   include every unreleased fragment, then correct the issue-239 rename wording (see
+   "Release preparation" above). **(Pending — #216.)**
+3. ~~Create the **`crates-io` GitHub Environment**.~~ **Done** — the `crates-io`
+   environment exists.
+4. Set the repository variable **`CARGO_PUBLISH_ENABLED = true`** (gates the automated
+   `release.yml` publish job; not needed for the one-time manual first publish in B7).
+5. ~~Re-apply the live branch ruleset to add `msrv`.~~ **Done** — the live ruleset
+   enforces `msrv` (and the rest of the gate); `.github/rulesets/main.json` matches it.
+6. ~~Make the repository **public**.~~ **Done** — the repository is already public.
 
 ### B. crates.io — NOT covered by GitHub admin (separate system; needs a crates.io account + token)
 
-6. Sign in to crates.io (GitHub OAuth is login only) and generate an **API token**.
-7. **One-time manual first publish — this *is* the 0.1.0 release and is
+7. Sign in to crates.io (GitHub OAuth is login only) and generate an **API token**.
+8. **One-time manual first publish — this *is* the 0.1.0 release and is
    irreversible** (crates.io versions can be yanked, never deleted). From a clean
    checkout of the tagged commit:
    ```
@@ -94,12 +121,12 @@ explicitly approved.
    ```
    crates.io cannot create a new crate via trusted publishing, so the first
    publish must be manual with a token. There is no name reservation.
-8. Add the org as a crate owner, if a `backblaze-labs` crates.io team exists:
+9. Add the org as a crate owner, if a `backblaze-labs` crates.io team exists:
    ```
    cargo owner --add github:backblaze-labs:<team>
    ```
-9. Configure **Trusted Publishing** on the crate's crates.io settings → repo
-   `backblaze-labs/b2-sdk-rust`, workflow `release.yml`, environment `crates-io`.
+10. Configure **Trusted Publishing** on the crate's crates.io settings → repo
+    `backblaze-labs/b2-sdk-rust`, workflow `release.yml`, environment `crates-io`.
 
 ### C. The button — every release AFTER 0.1.0
 
