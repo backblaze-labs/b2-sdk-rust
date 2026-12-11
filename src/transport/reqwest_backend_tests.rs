@@ -538,6 +538,47 @@ async fn upload_write_backpressure_uses_transfer_idle_timeout() {
     server.abort();
 }
 
+#[tokio::test]
+async fn upload_response_body_stall_uses_api_idle_timeout() {
+    use crate::error::{Error, ErrorKind};
+    use crate::transport::{HostPolicy, HttpTransport, RequestBody};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for endpoint in ["b2_upload_file", "b2_upload_part"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            assert!(peer.read(&mut bytes).await.unwrap() > 0);
+            peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\na")
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        });
+        let transport = super::ReqwestTransport::builder()
+            .host_policy(HostPolicy::Danger)
+            .timeout_api(std::time::Duration::from_millis(30))
+            .timeout_transfer(std::time::Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let body: RequestBody = Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(b"x"))]));
+        let request = http::Request::post(format!("http://{address}/b2api/v4/{endpoint}"))
+            .header(http::header::CONTENT_LENGTH, "1")
+            .body(body)
+            .unwrap();
+        let error = tokio::time::timeout(
+            std::time::Duration::from_millis(400),
+            transport.execute_upload(request),
+        )
+        .await
+        .expect("upload response body must have an idle deadline")
+        .unwrap_err();
+        assert_eq!(Error::from(error).kind(), ErrorKind::Timeout, "{endpoint}");
+        server.abort();
+    }
+}
+
 #[derive(Clone)]
 struct StalledConnector(bool);
 impl Service<http::Uri> for StalledConnector {
