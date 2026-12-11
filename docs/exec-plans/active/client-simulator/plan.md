@@ -41,7 +41,7 @@ Wave: 0. Depends on: core-types + transport-auth.
 ## Done — green condition (ALL must hold before the next feature)
 - `make verify` is green (fmt, clippy -D warnings, tests, docs, review-tooling tests), including `--all-features`; paste the output.
 - These tests pass and each FAILS when its requirement's code is reverted:
-  - R1: `client_authorizes_against_simulator`.
+  - R1: `configured_simulator_authorization_wire_response`, `simulator_rejects_swapped_basic_credentials`, `configured_simulator_client_checks_credential_order`.
   - R2: `upload_then_download_round_trips_bytes`, `sha1_mismatch_is_rejected`, `download_by_id_keeps_historical_version`.
   - R3: `multipart_and_range_download`, `multipart_limits_are_enforced`.
   - R4: `list_paginates_and_delete_removes`.
