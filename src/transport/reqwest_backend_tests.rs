@@ -113,6 +113,42 @@ async fn response_consumer_pause_then_steady_chunks_does_not_count_as_idle() {
 }
 
 #[tokio::test]
+async fn raw_headers_with_byte_progress_outlast_transfer_idle_budget() {
+    use crate::transport::{HostPolicy, HttpTransport};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        socket.read(&mut request).await.unwrap();
+        for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" {
+            if socket.write_all(&[*byte]).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .timeout_transfer(std::time::Duration::from_millis(50))
+        .build()
+        .unwrap();
+    let request = http::Request::get(format!("http://{address}/file/bucket/name"))
+        .body(Bytes::new())
+        .unwrap();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        transport.execute_stream(request),
+    )
+    .await
+    .expect("the request must complete after progressive headers")
+    .unwrap();
+    assert_eq!(response.status(), 200);
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn api_response_header_stall_uses_configured_idle_timeout() {
     use crate::error::{Error, ErrorKind};
     use crate::transport::{HostPolicy, HttpTransport};
