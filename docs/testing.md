@@ -194,9 +194,12 @@ dedicated throwaway account and an account-wide application key with all capabil
 account's isolation from production is the actual security boundary here, not a scoped key, so
 don't re-scope this key down per test group. Missing credentials fail the job.
 
-Ordinary tests leave the live functions ignored. The live job explicitly runs the SSE-C re-key
-round trip with a private disposable bucket and verifies the copied bytes and SHA-1. The pre-run
-and post-run sweeps remove only fixtures matching the reserved `rust-sdk-ci-` naming scheme and
+Ordinary tests leave the live functions ignored. The live job explicitly runs SSE-C re-key,
+two-part large-file upload and copy/finish, bucket-scoped key lifecycle, governance retention
+and legal hold, and notification-rule round trips in private disposable buckets. It verifies
+downloaded bytes and available whole-file SHA-1 checksums. The test key remains account-wide
+with all capabilities; each created key is scoped to its disposable bucket. The pre-run and post-run
+sweeps remove only fixtures matching the reserved `rust-sdk-ci-` naming scheme and
 re-list to check that none remain. Reserve this bucket namespace for the Rust test suite. The
 post-run sweep runs after a failed test, and the next run's pre-sweep can recover fixtures after a
 runner interruption. The workflow summary reports each outcome, and a single workflow issue on

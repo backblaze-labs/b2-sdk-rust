@@ -1,15 +1,18 @@
-//! Live B2 re-key coverage and offline checks of the fixture lifecycle.
+//! Live B2 re-key, multipart, key, retention and notification coverage.
 #![cfg(all(feature = "reqwest-backend", feature = "unstable-data-plane"))]
 
 use b2_sdk::buckets::notifications::{
     NotificationEvent, NotificationRule, NotificationTarget, WebhookTarget,
 };
 use b2_sdk::buckets::{Bucket, BucketCreate, BucketFilter};
+
 use b2_sdk::encryption::SseCustomerKey;
-use b2_sdk::files::copy::CopyOptions;
+use b2_sdk::files::compose::{ComposeOptions, ComposePart};
+use b2_sdk::files::copy::{CopyOptions, CopyRange};
 use b2_sdk::files::delete::{BypassGovernance, DeleteVersionOptions};
 use b2_sdk::files::download::{DownloadOptions, Verification};
 use b2_sdk::files::retention::{FileRetention, FileRetentionState, UpdateRetentionOptions};
+use b2_sdk::files::upload::UploadVerification;
 use b2_sdk::files::{FileEntry, ListOptions};
 use b2_sdk::keys::CreateKeyOptions;
 use b2_sdk::types::{BucketId, Capability, LegalHold, RetentionMode};
@@ -27,26 +30,51 @@ const FIXTURE_TIMEOUT: Duration = Duration::from_secs(90);
 const FIXTURE_PREFIX: &str = "rust-sdk-ci-";
 const FIXTURE_SUFFIX_LEN: usize = 16;
 const PAYLOAD: &[u8] = b"B2 Rust SDK live re-key fixture";
+const LARGE_PART_BYTES: usize = 5_000_001;
 
-#[derive(Clone, Copy)]
-enum FixtureCase {
-    Rekey,
-    Keys,
-    Retention,
-    Notifications,
+#[tokio::test]
+#[ignore = "requires a throwaway B2 account with bucket and file permissions"]
+async fn live_sse_c_rekey_roundtrip() -> FixtureResult {
+    let name = fixture_name()?;
+    println!("B2 fixture bucket: {name}");
+    let client = live_client().await?;
+    run_fixture(&client, &name)
+        .await
+        .map_err(|error| live_diagnostic(&*error))?;
+    println!("B2 verified SSE-C re-key and zero fixture buckets remaining");
+    Ok(())
 }
 
-fn fixture_name() -> FixtureResult<String> {
-    let path = tempfile::Builder::new()
-        .prefix(FIXTURE_PREFIX)
-        .rand_bytes(FIXTURE_SUFFIX_LEN)
-        .tempdir()?;
-    Ok(path
-        .path()
-        .file_name()
-        .ok_or("missing fixture name")?
-        .to_string_lossy()
-        .to_ascii_lowercase())
+// Exercises two uploaded parts and b2_finish_large_file on B2; does not cover
+// retries or resume. Expected two parts of 5,000,001 bytes and 10,000,002 output
+// bytes follow https://www.backblaze.com/docs/cloud-storage-create-large-files-with-the-native-api
+#[tokio::test]
+#[ignore = "requires a throwaway B2 account with bucket and file permissions"]
+async fn live_large_file_upload_finish() -> FixtureResult {
+    let name = fixture_name()?;
+    println!("B2 fixture bucket: {name}");
+    let client = live_client().await?;
+    run_fixture_case(&client, &name, FixtureCase::LargeUpload)
+        .await
+        .map_err(|error| live_diagnostic(&*error))?;
+    println!("B2 verified multipart upload/finish and zero fixture buckets remaining");
+    Ok(())
+}
+
+// Exercises b2_copy_part twice and b2_finish_large_file on B2; does not cover
+// encrypted copies or retries. Expected two copied parts of 5,000,001 bytes
+// follow https://www.backblaze.com/docs/cloud-storage-create-large-files-with-the-native-api
+#[tokio::test]
+#[ignore = "requires a throwaway B2 account with bucket and file permissions"]
+async fn live_large_file_copy_finish() -> FixtureResult {
+    let name = fixture_name()?;
+    println!("B2 fixture bucket: {name}");
+    let client = live_client().await?;
+    run_fixture_case(&client, &name, FixtureCase::LargeCopy)
+        .await
+        .map_err(|error| live_diagnostic(&*error))?;
+    println!("B2 verified multipart copy/finish and zero fixture buckets remaining");
+    Ok(())
 }
 
 // Exercises b2_create_key, b2_list_keys and b2_delete_key with a bucket-scoped,
@@ -88,22 +116,13 @@ async fn run_live_case(case: FixtureCase) -> FixtureResult {
         .map_err(|error| live_diagnostic(&*error).into())
 }
 
-#[tokio::test]
-#[ignore = "requires a throwaway B2 account with bucket and file permissions"]
-async fn live_sse_c_rekey_roundtrip() -> FixtureResult {
-    let name = tempfile::Builder::new()
+fn fixture_name() -> FixtureResult<String> {
+    let path = tempfile::Builder::new()
         .prefix(FIXTURE_PREFIX)
         .rand_bytes(FIXTURE_SUFFIX_LEN)
         .tempdir()?;
-    let name = name.path().file_name().ok_or("missing fixture name")?;
-    let name = &name.to_string_lossy().to_ascii_lowercase();
-    println!("B2 fixture bucket: {name}");
-    let client = live_client().await?;
-    run_fixture(&client, name)
-        .await
-        .map_err(|error| live_diagnostic(&*error))?;
-    println!("B2 verified SSE-C re-key and zero fixture buckets remaining");
-    Ok(())
+    let name = path.path().file_name().ok_or("missing fixture name")?;
+    Ok(name.to_string_lossy().to_ascii_lowercase())
 }
 
 #[tokio::test]
@@ -173,6 +192,16 @@ async fn find_bucket(client: &Client, name: &str) -> FixtureResult<Option<Bucket
         .find(|bucket| bucket.bucket_name == name))
 }
 
+#[derive(Clone, Copy)]
+enum FixtureCase {
+    Rekey,
+    LargeUpload,
+    LargeCopy,
+    Keys,
+    Retention,
+    Notifications,
+}
+
 async fn run_fixture(client: &Client, name: &str) -> FixtureResult {
     run_fixture_case(client, name, FixtureCase::Rekey).await
 }
@@ -201,6 +230,12 @@ async fn run_fixture_case(client: &Client, name: &str, case: FixtureCase) -> Fix
             timeout(FIXTURE_TIMEOUT, async {
                 match case {
                     FixtureCase::Rekey => rekey_roundtrip(client, &created.bucket.bucket_id).await,
+                    FixtureCase::LargeUpload => {
+                        large_upload_roundtrip(client, &created.bucket.bucket_id).await
+                    }
+                    FixtureCase::LargeCopy => {
+                        large_copy_roundtrip(client, &created.bucket.bucket_id).await
+                    }
                     FixtureCase::Keys => {
                         key_roundtrip(client, &created.bucket.bucket_id, name).await
                     }
@@ -216,7 +251,7 @@ async fn run_fixture_case(client: &Client, name: &str, case: FixtureCase) -> Fix
         })
         .catch_unwind()
         .await
-        .unwrap_or_else(|_| Err("re-key test panicked".into())),
+        .unwrap_or_else(|_| Err("live fixture panicked".into())),
         Ok(Ok(_)) => Err("create returned a different bucket name".into()),
         Ok(Err(error)) if error.status() == Some(409) => return Err(error.into()),
         Ok(Err(error)) => Err(error.into()),
@@ -272,7 +307,75 @@ async fn rekey_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
     Ok(())
 }
 
+async fn large_upload_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
+    let body = Bytes::from(vec![0x5a; LARGE_PART_BYTES * 2]);
+    let files = client.files();
+    let result = files
+        .upload(
+            bucket,
+            "large-upload",
+            body.clone(),
+            UploadOptions::default().with_part_size(LARGE_PART_BYTES as u64),
+        )
+        .await?;
+    if result.version().content_length != body.len() as u64
+        || result.whole_file_verification() != UploadVerification::Verified
+    {
+        return Err("multipart upload size or verification did not match".into());
+    }
+    let mut reader = files
+        .download_by_id(&result.version().file_id, DownloadOptions::default())
+        .await?;
+    let mut content = Vec::new();
+    reader.read_to_end(&mut content).await?;
+    if content.as_slice() != body.as_ref() || reader.verification() != Verification::Verified {
+        return Err("multipart upload download or checksum did not match".into());
+    }
+    Ok(())
+}
+
+async fn large_copy_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
+    let body = Bytes::from(vec![0x43; LARGE_PART_BYTES]);
+    let files = client.files();
+    let source = files
+        .upload(bucket, "copy-source", body, UploadOptions::default())
+        .await?;
+    let range = CopyRange::new(0, LARGE_PART_BYTES as u64 - 1)?;
+    let copied = files
+        .compose(
+            bucket,
+            "large-copy",
+            vec![
+                ComposePart::copy(source.version().file_id.clone(), Some(range)),
+                ComposePart::copy(source.version().file_id.clone(), None),
+            ],
+            ComposeOptions::default(),
+        )
+        .await?;
+    if copied.content_length != (LARGE_PART_BYTES * 2) as u64 {
+        return Err("multipart copy size did not match".into());
+    }
+    let mut reader = files
+        .download_by_id(&copied.file_id, DownloadOptions::default())
+        .await?;
+    let mut content = Vec::new();
+    reader.read_to_end(&mut content).await?;
+    if content != vec![0x43; LARGE_PART_BYTES * 2] {
+        return Err("multipart copied content did not match".into());
+    }
+    Ok(())
+}
+
 async fn key_roundtrip(client: &Client, bucket: &BucketId, name: &str) -> FixtureResult {
+    client
+        .files()
+        .upload(
+            bucket,
+            "key-fixture",
+            Bytes::from_static(PAYLOAD),
+            UploadOptions::default(),
+        )
+        .await?;
     let keys = client.keys();
     let options = CreateKeyOptions::builder(vec![Capability::ReadFiles])
         .with_bucket_id(bucket.clone())
@@ -281,7 +384,9 @@ async fn key_roundtrip(client: &Client, bucket: &BucketId, name: &str) -> Fixtur
     let created = keys.create(name, options).await?;
     let id = created.key.application_key_id.clone();
     let check: FixtureResult = async {
-        if created.key.bucket_id.as_ref() != Some(bucket) {
+        if created.key.bucket_id.as_ref() != Some(bucket)
+            || created.key.capabilities != [Capability::ReadFiles]
+        {
             return Err("created key was not bucket scoped".into());
         }
         let listed = keys.list(Some(100))?;
@@ -289,7 +394,9 @@ async fn key_roundtrip(client: &Client, bucket: &BucketId, name: &str) -> Fixtur
         let mut found = false;
         while let Some(key) = listed.try_next().await? {
             if key.application_key_id == id {
-                found = key.key_name == name && key.bucket_id.as_ref() == Some(bucket);
+                found = key.key_name == name
+                    && key.bucket_id.as_ref() == Some(bucket)
+                    && key.capabilities == [Capability::ReadFiles];
                 break;
             }
         }
@@ -351,6 +458,15 @@ async fn retention_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResul
 }
 
 async fn notification_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
+    client
+        .files()
+        .upload(
+            bucket,
+            "notification-fixture",
+            Bytes::from_static(PAYLOAD),
+            UploadOptions::default(),
+        )
+        .await?;
     let buckets = client.buckets();
     let mut rule = NotificationRule::new(
         "sdk-live-notification",
@@ -363,7 +479,13 @@ async fn notification_roundtrip(client: &Client, bucket: &BucketId) -> FixtureRe
     rule.object_name_prefix = "notification-only/".into();
     let set = buckets.set_notification_rules(bucket, vec![rule]).await?;
     let read = buckets.notification_rules(bucket).await?;
-    let check = if set.len() == 1 && read.len() == 1 && read[0].name == "sdk-live-notification" {
+    let check = if set.len() == 1
+        && read.len() == 1
+        && read[0].name == "sdk-live-notification"
+        && read[0].event_types == [NotificationEvent::ObjectCreatedUpload]
+        && read[0].object_name_prefix == "notification-only/"
+        && matches!(&read[0].target_configuration, NotificationTarget::Webhook(target) if target.url() == "https://example.com/b2-rust-ci")
+    {
         Ok(())
     } else {
         Err("notification rule was not returned".into())
@@ -377,53 +499,79 @@ async fn clean_up(client: &Client, name: &str) -> FixtureResult {
         return Ok(());
     };
     let files = client.files();
-    // A lost create-key response must not leave a credential in the test account.
-    let keys = client.keys().list(Some(100))?;
-    pin_mut!(keys);
-    let mut fixture_keys = Vec::new();
-    while let Some(key) = keys.try_next().await? {
-        if key.key_name == name && key.bucket_id.as_ref() == Some(&bucket.bucket_id) {
-            fixture_keys.push(key.application_key_id);
-        }
-    }
-    for id in fixture_keys {
-        client.keys().delete(&id).await?;
-    }
     let versions = files.list_versions(&bucket.bucket_id, ListOptions::default())?;
     pin_mut!(versions);
     let mut uploaded = Vec::new();
+    let mut started = Vec::new();
     while let Some(entry) = versions.try_next().await? {
         match entry {
             FileEntry::File(file) => uploaded.push((file.file_id, file.file_name)),
+            FileEntry::HideMarker(marker) => uploaded.push((marker.file_id, marker.file_name)),
+            FileEntry::Started(marker) => started.push(marker.file_id),
             _ => return Err("unexpected version in live fixture".into()),
+        }
+    }
+    // A marker uploaded before creating a key lets a later sweep find a key whose
+    // creation response was lost. Other fixtures need no key-management calls.
+    if uploaded
+        .iter()
+        .any(|(_, file_name)| file_name == "key-fixture")
+    {
+        let keys = client.keys().list(Some(100))?;
+        pin_mut!(keys);
+        let mut fixture_keys = Vec::new();
+        while let Some(key) = keys.try_next().await? {
+            if key.key_name == name && key.bucket_id.as_ref() == Some(&bucket.bucket_id) {
+                fixture_keys.push(key.application_key_id);
+            }
+        }
+        for id in fixture_keys {
+            client.keys().delete(&id).await?;
+        }
+    }
+    if uploaded
+        .iter()
+        .any(|(_, file_name)| file_name == "notification-fixture")
+        && !client
+            .buckets()
+            .notification_rules(&bucket.bucket_id)
+            .await?
+            .is_empty()
+    {
+        client
+            .buckets()
+            .set_notification_rules(&bucket.bucket_id, vec![])
+            .await?;
+    }
+    // The simulator stores starts separately; B2 may also report them in version listings.
+    let unfinished = files.list_unfinished_large_files(&bucket.bucket_id, None)?;
+    pin_mut!(unfinished);
+    while let Some(marker) = unfinished.try_next().await? {
+        if !started.contains(&marker.file_id) {
+            started.push(marker.file_id);
+        }
+    }
+    for id in started {
+        if let Err(error) = files.cancel_large_file(&id).await
+            && !error.is_not_found()
+        {
+            return Err(error.into());
         }
     }
     for (id, name) in uploaded {
         if name == "retention-fixture" {
             files.update_legal_hold(&id, &name, LegalHold::Off).await?;
         }
-        if let Err(error) = files
-            .delete_version(
-                &id,
-                &name,
-                DeleteVersionOptions::default().with_bypass_governance(BypassGovernance),
-            )
-            .await
+        let options = if name == "retention-fixture" {
+            DeleteVersionOptions::default().with_bypass_governance(BypassGovernance)
+        } else {
+            DeleteVersionOptions::default()
+        };
+        if let Err(error) = files.delete_version(&id, &name, options).await
             && !error.is_not_found()
         {
             return Err(error.into());
         }
-    }
-    if !client
-        .buckets()
-        .notification_rules(&bucket.bucket_id)
-        .await?
-        .is_empty()
-    {
-        client
-            .buckets()
-            .set_notification_rules(&bucket.bucket_id, vec![])
-            .await?;
     }
     client.buckets().delete(&bucket.bucket_id).await?;
     if find_bucket(client, name).await?.is_some() {
@@ -445,7 +593,7 @@ fn live_diagnostic(error: &(dyn std::error::Error + 'static)) -> String {
 #[cfg(feature = "simulator")]
 mod simulator_checks {
     use super::*;
-    use b2_sdk::transport::{ScriptedFailure, Simulator};
+    use b2_sdk::transport::{HttpTransport, ScriptedFailure, Simulator};
     use std::sync::Arc;
 
     async fn simulate(simulator: &Simulator) -> Client {
@@ -480,6 +628,40 @@ mod simulator_checks {
     }
 
     #[tokio::test]
+    async fn fixture_uploads_and_finishes_two_large_parts() {
+        let simulator = Simulator::new();
+        run_fixture_case(
+            &simulate(&simulator).await,
+            "rust-sdk-ci-large-upload",
+            FixtureCase::LargeUpload,
+        )
+        .await
+        .unwrap();
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_upload_part"), Some(&2));
+        assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fixture_copies_and_finishes_two_large_parts() {
+        let simulator = Simulator::new();
+        run_fixture_case(
+            &simulate(&simulator).await,
+            "rust-sdk-ci-large-copy",
+            FixtureCase::LargeCopy,
+        )
+        .await
+        .unwrap();
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_copy_part"), Some(&2));
+        assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&2));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[tokio::test]
     async fn fixture_creates_lists_and_deletes_scoped_key() {
         let simulator = Simulator::new();
         run_fixture_case(
@@ -493,6 +675,7 @@ mod simulator_checks {
         assert_eq!(calls.get("b2_create_key"), Some(&1));
         assert!(calls.get("b2_list_keys").copied().unwrap_or(0) >= 1);
         assert_eq!(calls.get("b2_delete_key"), Some(&1));
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
         assert!(simulator.buckets().is_empty());
     }
 
@@ -525,6 +708,7 @@ mod simulator_checks {
         .unwrap();
         let calls = simulator.calls();
         assert_eq!(calls.get("b2_set_bucket_notification_rules"), Some(&2));
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
         assert!(
             calls
                 .get("b2_get_bucket_notification_rules")
@@ -615,6 +799,104 @@ mod simulator_checks {
         );
         assert_eq!(simulator.calls().get("b2_delete_bucket"), Some(&1));
         assert_eq!(simulator.buckets(), [name]);
+    }
+
+    #[tokio::test]
+    async fn cleanup_cancels_started_upload_and_removes_unrelated_versions() {
+        let simulator = Simulator::new();
+        let name = "rust-sdk-ci-abcdefghijklmnop";
+        let bucket = simulator.seed(name);
+        let client = simulate(&simulator).await;
+        client
+            .files()
+            .upload(
+                &bucket,
+                "other-fixture",
+                Bytes::from_static(PAYLOAD),
+                UploadOptions::default(),
+            )
+            .await
+            .unwrap();
+        client.files().hide(&bucket, "other-fixture").await.unwrap();
+        let start = http::Request::post("/b2api/v4/b2_start_large_file")
+            .header("authorization", "simulator-token")
+            .body(Bytes::from(
+                serde_json::json!({"bucketId": bucket, "fileName": "rekey-unfinished"}).to_string(),
+            ))
+            .unwrap();
+        assert!(
+            simulator
+                .execute(start)
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+
+        clean_up(&client, name).await.unwrap();
+
+        let calls = simulator.calls();
+        assert_eq!(calls.get("b2_cancel_large_file"), Some(&1));
+        assert_eq!(calls.get("b2_delete_file_version"), Some(&2));
+        assert!(simulator.buckets().is_empty());
+    }
+
+    #[derive(Debug)]
+    struct StartedInVersionListing(Simulator, serde_json::Value);
+
+    impl HttpTransport for StartedInVersionListing {
+        fn execute(
+            &self,
+            req: http::Request<Bytes>,
+        ) -> b2_sdk::transport::BoxFuture<
+            '_,
+            Result<http::Response<Bytes>, b2_sdk::transport::TransportError>,
+        > {
+            let versions = req.uri().path().ends_with("/b2_list_file_versions");
+            Box::pin(async move {
+                let response = self.0.execute(req).await?;
+                if !versions || !response.status().is_success() {
+                    return Ok(response);
+                }
+                let mut page: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+                page["files"].as_array_mut().unwrap().push(self.1.clone());
+                Ok(http::Response::builder()
+                    .status(200)
+                    .body(Bytes::from(page.to_string()))
+                    .unwrap())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_cancels_started_entry_from_version_listing_once() {
+        let simulator = Simulator::new();
+        let name = "rust-sdk-ci-abcdefghijklmnop";
+        let bucket = simulator.seed(name);
+        let start = http::Request::post("/b2api/v4/b2_start_large_file")
+            .header("authorization", "simulator-token")
+            .body(Bytes::from(
+                serde_json::json!({"bucketId": bucket, "fileName": "rekey-unfinished"}).to_string(),
+            ))
+            .unwrap();
+        let response = simulator.execute(start).await.unwrap();
+        assert!(response.status().is_success());
+        let marker = serde_json::from_slice(response.body()).unwrap();
+        let client = Client::new(
+            "id",
+            "simulator-key",
+            ClientOptions::new()
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_transport(Arc::new(StartedInVersionListing(simulator.clone(), marker))),
+        )
+        .await
+        .unwrap();
+
+        clean_up(&client, name).await.unwrap();
+
+        assert_eq!(simulator.calls().get("b2_cancel_large_file"), Some(&1));
+        assert!(simulator.buckets().is_empty());
     }
 
     #[derive(Debug)]
