@@ -344,7 +344,10 @@ async fn raw_name_download_proxy_header_stall_uses_transfer_timeout() {
         )
         .await
         .expect("the transport must time out before the outer test deadline");
-        let error = result.expect_err("a stalled proxy response must fail");
+        let error = match result {
+            Ok(_) => panic!("a stalled proxy response must fail"),
+            Err(error) => error,
+        };
         assert_eq!(
             b2_sdk::Error::from(error).kind(),
             b2_sdk::ErrorKind::Timeout

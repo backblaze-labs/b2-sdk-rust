@@ -36,6 +36,7 @@ struct TimedBody<S> {
     inner: S,
     last_progress_ms: Arc<AtomicU64>,
     epoch: tokio::time::Instant,
+    completed: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl<S> TimedBody<S> {
@@ -44,7 +45,13 @@ impl<S> TimedBody<S> {
             inner,
             last_progress_ms,
             epoch,
+            completed: None,
         }
+    }
+
+    fn with_completion(mut self, completed: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.completed = Some(completed);
+        self
     }
 }
 
@@ -55,6 +62,15 @@ where
     type Item = Result<Bytes, E>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let item = Pin::new(&mut self.inner).poll_next(cx);
+        if matches!(item, Poll::Ready(None)) {
+            self.last_progress_ms.store(
+                self.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+                Ordering::Release,
+            );
+            if let Some(completed) = &self.completed {
+                completed.store(true, Ordering::Release);
+            }
+        }
         if let Poll::Ready(Some(Ok(bytes))) = &item
             && !bytes.is_empty()
         {
@@ -72,17 +88,31 @@ async fn watch_idle<F: Future>(
     last_progress_ms: Arc<AtomicU64>,
     epoch: tokio::time::Instant,
     idle: Duration,
+    response_phase: Option<(Arc<std::sync::atomic::AtomicBool>, Duration)>,
 ) -> Result<F::Output, TransportError> {
     tokio::pin!(future);
     loop {
         let observed = last_progress_ms.load(Ordering::Acquire);
-        let deadline = epoch + Duration::from_millis(observed).saturating_add(idle);
+        let active_idle = response_phase
+            .as_ref()
+            .map_or(idle, |(done, response_idle)| {
+                if done.load(Ordering::Acquire) {
+                    *response_idle
+                } else {
+                    idle
+                }
+            });
+        let deadline = epoch + Duration::from_millis(observed).saturating_add(active_idle);
         tokio::select! {
+            biased;
             output = &mut future => return Ok(output),
             _ = tokio::time::sleep_until(deadline) => {
                 let latest = last_progress_ms.load(Ordering::Acquire);
+                let active_idle = response_phase.as_ref().map_or(idle, |(done, response_idle)| {
+                    if done.load(Ordering::Acquire) { *response_idle } else { idle }
+                });
                 if tokio::time::Instant::now()
-                    >= epoch + Duration::from_millis(latest).saturating_add(idle)
+                    >= epoch + Duration::from_millis(latest).saturating_add(active_idle)
                 {
                     return Err(TransportError::outcome_unknown("transfer idle timeout"));
                 }
@@ -99,7 +129,12 @@ fn timed_response_body(stream: ResponseBody, idle: Duration) -> ResponseBody {
         (Some(timed), progress, epoch),
         move |(stream, progress, epoch)| async move {
             let mut stream = stream?;
-            match watch_idle(stream.next(), progress.clone(), epoch, idle).await {
+            // Time spent with the response body unpolled belongs to the consumer, not the peer.
+            progress.store(
+                epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+                Ordering::Release,
+            );
+            match watch_idle(stream.next(), progress.clone(), epoch, idle, None).await {
                 Ok(Some(item)) => Some((item, (Some(stream), progress, epoch))),
                 Ok(None) => None,
                 Err(error) => Some((Err(error), (None, progress, epoch))),
@@ -228,6 +263,7 @@ impl Service<http::Uri> for ForwardProxyConnector {
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    upload_client: reqwest::Client,
     raw_path_client: RawPathClient,
     raw_connector: RawConnector,
     raw_tls: rustls::ClientConfig,
@@ -237,6 +273,7 @@ pub struct ReqwestTransport {
     policy: HostPolicy,
     connect_timeout: Duration,
     timeout_transfer: Duration,
+    timeout_api: Duration,
 }
 
 /// Configures the built-in HTTP backend before constructing it.
@@ -298,19 +335,28 @@ impl ReqwestTransport {
     }
 
     fn build(options: ReqwestTransportBuilder) -> Result<Self, TransportError> {
-        // Reqwest 0.13 defaults to no overall request deadline; only connect is bounded here.
-        // `streaming_upload_has_no_whole_request_deadline` protects this setting.
-        let client = reqwest::Client::builder()
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(options.connect_timeout)
-            .read_timeout(options.timeout_api)
-            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-            .build()
-            .map_err(|e| TransportError::new(format!("building reqwest client: {e}")))?;
+        // The API client has a response read ceiling. Uploads use a separate client because
+        // reqwest's read timeout also runs while a progressing request body is still being sent.
+        let build_client = |read_timeout: Option<Duration>| {
+            let builder = reqwest::Client::builder()
+                .no_gzip()
+                .no_brotli()
+                .no_deflate()
+                .no_zstd()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(options.connect_timeout)
+                .pool_idle_timeout(POOL_IDLE_TIMEOUT);
+            let builder = if let Some(timeout) = read_timeout {
+                builder.read_timeout(timeout)
+            } else {
+                builder
+            };
+            builder
+                .build()
+                .map_err(|e| TransportError::new(format!("building reqwest client: {e}")))
+        };
+        let client = build_client(Some(options.timeout_api))?;
+        let upload_client = build_client(None)?;
         let mut connector = HttpConnector::new();
         connector.enforce_http(false);
         connector.set_connect_timeout(Some(options.connect_timeout));
@@ -335,6 +381,7 @@ impl ReqwestTransport {
             ));
         Ok(Self {
             client,
+            upload_client,
             raw_path_client,
             raw_connector,
             raw_tls,
@@ -344,6 +391,7 @@ impl ReqwestTransport {
             policy: options.policy,
             connect_timeout: options.connect_timeout,
             timeout_transfer: options.timeout_transfer,
+            timeout_api: options.timeout_api,
         })
     }
 
@@ -476,25 +524,30 @@ impl ReqwestTransport {
         let (parts, body) = request.into_parts();
         let epoch = tokio::time::Instant::now();
         let progress = Arc::new(AtomicU64::new(0));
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let send = self
-            .client
+            .upload_client
             .request(parts.method, url)
             .headers(parts.headers)
-            .body(reqwest::Body::wrap_stream(TimedBody::new(
-                body,
-                progress.clone(),
-                epoch,
-            )))
+            .body(reqwest::Body::wrap_stream(
+                TimedBody::new(body, progress.clone(), epoch).with_completion(completed.clone()),
+            ))
             .send();
-        let response = watch_idle(send, progress, epoch, self.timeout_transfer)
-            .await?
-            .map_err(|error| {
-                if error.is_connect() {
-                    TransportError::new("connecting upload failed")
-                } else {
-                    TransportError::outcome_unknown("sending upload failed")
-                }
-            })?;
+        let response = watch_idle(
+            send,
+            progress,
+            epoch,
+            self.timeout_transfer,
+            Some((completed, self.timeout_api)),
+        )
+        .await?
+        .map_err(|error| {
+            if error.is_connect() {
+                TransportError::new("connecting upload failed")
+            } else {
+                TransportError::outcome_unknown("sending upload failed")
+            }
+        })?;
         buffer_api_response(response, |_| {
             TransportError::outcome_unknown("reading upload response failed")
         })
