@@ -438,6 +438,28 @@ async fn assert_upload_renews_url(status: u16, retry_after: Option<String>) {
 }
 
 #[tokio::test]
+async fn upload_without_explicit_security_rejects_oversized_info() {
+    let mock = Arc::new(UploadMock::default());
+    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
+        .await
+        .unwrap();
+    let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
+    let error = client
+        .files()
+        .upload(
+            &bucket,
+            "file",
+            Bytes::new(),
+            UploadOptions::default().file_info("a", "x".repeat(3000)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), b2_sdk::ErrorKind::InvalidConfig);
+    assert!(mock.api.lock().unwrap().is_empty());
+    assert_eq!(*mock.upload_attempts.lock().unwrap(), 0);
+}
+
+#[tokio::test]
 async fn upload_validates_encoded_info_limits_before_network() {
     use b2_sdk::encryption::SseCustomerKey;
     let mock = Arc::new(UploadMock::default());
