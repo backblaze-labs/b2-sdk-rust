@@ -30,7 +30,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use md5::Md5;
-use secrecy::{ExposeSecret, SecretBox};
+use secrecy::{ExposeSecret, SecretBox, SecretString};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -173,6 +173,7 @@ struct DownloadGrant {
 #[derive(Debug, Default)]
 struct State {
     next: u64,
+    expected_basic: Option<SecretString>,
     buckets: Vec<Bucket>,
     keys: BTreeMap<String, Value>,
     revoked_keys: BTreeMap<String, Value>,
@@ -262,6 +263,16 @@ impl Simulator {
     /// Creates an empty simulator.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a simulator that accepts only the configured application key ID and key.
+    /// Unlike [`Self::new`], authorization requires an exact HTTP Basic credential match.
+    pub fn with_credentials(key_id: &str, key: &str) -> Self {
+        let simulator = Self::new();
+        let pair = Zeroizing::new(format!("{key_id}:{key}"));
+        simulator.lock().expected_basic =
+            Some(SecretString::from(STANDARD.encode(pair.as_bytes())));
+        simulator
     }
 
     /// Installs scripted failures (see [`ScriptedFailure`]).
@@ -445,7 +456,12 @@ fn dispatch(st: &mut State, op: &str, req: &Request<Bytes>) -> Handled {
     if op == "b2_authorize_account" {
         let basic = header_str(req, "authorization")
             .and_then(|v| v.strip_prefix("Basic "))
-            .is_some_and(|c| !c.trim().is_empty());
+            .is_some_and(|c| {
+                st.expected_basic.as_ref().map_or_else(
+                    || !c.trim().is_empty(),
+                    |expected| c == expected.expose_secret(),
+                )
+            });
         if !basic {
             return Err(err(401, "unauthorized", "HTTP Basic credentials required"));
         }
