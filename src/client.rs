@@ -268,6 +268,11 @@ struct SessionState {
     generation: Arc<RefreshAttempt>,
 }
 
+struct PersistenceJob {
+    snapshot: StoredSession,
+    completed: tokio::sync::oneshot::Sender<()>,
+}
+
 /// The shared client state behind the `Arc`.
 struct ClientInner {
     transport: Arc<dyn HttpTransport>,
@@ -277,6 +282,7 @@ struct ClientInner {
     host_policy: HostPolicy,
     store: Arc<dyn SessionStore>,
     persistence_warnings: Arc<Mutex<PersistenceWarnings>>,
+    persistence_tx: tokio::sync::mpsc::UnboundedSender<PersistenceJob>,
     session: RwLock<SessionState>,
     /// Serializes refreshes so concurrent 401s coalesce onto one `b2_authorize_account` (R4).
     refresh_lock: tokio::sync::Mutex<()>,
@@ -410,6 +416,53 @@ impl Client {
             }
         };
 
+        // The worker owns each queued clear/save through completion. Dropping a timed-out
+        // refresh waiter cannot cancel an in-flight store call or reorder a newer save.
+        let (persistence_tx, mut persistence_rx) =
+            tokio::sync::mpsc::unbounded_channel::<PersistenceJob>();
+        let persistence_warnings = Arc::new(Mutex::new(PersistenceWarnings::default()));
+        let worker_warnings = persistence_warnings.clone();
+        let worker_store = store.clone();
+        tokio::spawn(async move {
+            while let Some(job) = persistence_rx.recv().await {
+                let store = worker_store.clone();
+                let warnings = worker_warnings.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    let clear = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        store.clear(&job.snapshot.application_key_id)
+                    }));
+                    if let Err(error) = clear
+                        .map_err(|_| {
+                            Error::new(crate::ErrorKind::SessionStore, "session store task failed")
+                        })
+                        .and_then(|result| result.map_err(store_error))
+                    {
+                        record_persistence_warning(&warnings, PersistenceOperation::Clear, error);
+                    }
+                    let save = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        store.save(&job.snapshot)
+                    }));
+                    if let Err(error) = save
+                        .map_err(|_| {
+                            Error::new(crate::ErrorKind::SessionStore, "session store task failed")
+                        })
+                        .and_then(|result| result.map_err(store_error))
+                    {
+                        record_persistence_warning(&warnings, PersistenceOperation::Save, error);
+                    }
+                    let _ = job.completed.send(());
+                })
+                .await;
+                if result.is_err() {
+                    record_persistence_warning(
+                        &worker_warnings,
+                        PersistenceOperation::Save,
+                        Error::new(crate::ErrorKind::SessionStore, "session store task failed"),
+                    );
+                }
+            }
+        });
+
         Ok(Self {
             inner: Arc::new(ClientInner {
                 transport,
@@ -418,7 +471,8 @@ impl Client {
                 user_agent,
                 host_policy,
                 store,
-                persistence_warnings: Arc::new(Mutex::new(PersistenceWarnings::default())),
+                persistence_warnings,
+                persistence_tx,
                 session: RwLock::new(SessionState {
                     session: Arc::new(session),
                     generation: Arc::default(),
@@ -1021,31 +1075,6 @@ impl ClientInner {
         request_session: &Arc<AuthSession>,
         attempt: &Arc<RefreshAttempt>,
     ) -> Result<(), Error> {
-        let store = self.store.clone();
-        let key_id = self.credentials.key_id.as_str().to_owned();
-        let warnings = self.persistence_warnings.clone();
-        let queue_for_join = warnings.clone();
-        if tokio::task::spawn_blocking(move || {
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.clear(&key_id)));
-            if let Err(error) = result
-                .map_err(|_| {
-                    Error::new(crate::ErrorKind::SessionStore, "session store task failed")
-                })
-                .and_then(|result| result.map_err(store_error))
-            {
-                record_persistence_warning(&warnings, PersistenceOperation::Clear, error);
-            }
-        })
-        .await
-        .is_err()
-        {
-            record_persistence_warning(
-                &queue_for_join,
-                PersistenceOperation::Clear,
-                Error::new(crate::ErrorKind::SessionStore, "session store task failed"),
-            );
-        }
         // Availability wins: install the fresh session before attempting persistence.
         let session = do_authorize(
             &self.transport,
@@ -1057,6 +1086,7 @@ impl ClientInner {
         )
         .await?;
         let snapshot = to_stored(&self.credentials, &session);
+        let (completed, finished) = tokio::sync::oneshot::channel();
         {
             let mut state = self.session.write().unwrap_or_else(|e| e.into_inner());
             if !Arc::ptr_eq(&state.session, request_session)
@@ -1067,31 +1097,19 @@ impl ClientInner {
             }
             state.session = Arc::new(session);
             state.generation = Arc::default();
-        }
-        let store = self.store.clone();
-        let warnings = self.persistence_warnings.clone();
-        let queue_for_join = warnings.clone();
-        if tokio::task::spawn_blocking(move || {
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.save(&snapshot)));
-            if let Err(error) = result
-                .map_err(|_| {
-                    Error::new(crate::ErrorKind::SessionStore, "session store task failed")
+            self.persistence_tx
+                .send(PersistenceJob {
+                    snapshot,
+                    completed,
                 })
-                .and_then(|result| result.map_err(store_error))
-            {
-                record_persistence_warning(&warnings, PersistenceOperation::Save, error);
-            }
-        })
-        .await
-        .is_err()
-        {
-            record_persistence_warning(
-                &queue_for_join,
-                PersistenceOperation::Save,
-                Error::new(crate::ErrorKind::SessionStore, "session store task failed"),
-            );
+                .map_err(|_| {
+                    Error::new(
+                        crate::ErrorKind::SessionStore,
+                        "session store worker unavailable",
+                    )
+                })?;
         }
+        let _ = finished.await;
         Ok(())
     }
 
