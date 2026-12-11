@@ -279,6 +279,63 @@ enum PersistenceJob {
     },
 }
 
+fn spawn_persistence_worker(
+    store: Arc<dyn SessionStore>,
+    warnings: Arc<Mutex<PersistenceWarnings>>,
+) -> tokio::sync::mpsc::UnboundedSender<PersistenceJob> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PersistenceJob>();
+    tokio::runtime::Handle::current().spawn(async move {
+        while let Some(job) = rx.recv().await {
+            let store = store.clone();
+            let warnings = warnings.clone();
+            let operation = match &job {
+                PersistenceJob::Clear { .. } => PersistenceOperation::Clear,
+                PersistenceJob::Save { .. } => PersistenceOperation::Save,
+            };
+            let job_warnings = warnings.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let (operation, result, completed) = match job {
+                    PersistenceJob::Clear { key_id, completed } => (
+                        PersistenceOperation::Clear,
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            store.clear(&key_id)
+                        })),
+                        completed,
+                    ),
+                    PersistenceJob::Save {
+                        snapshot,
+                        completed,
+                    } => (
+                        PersistenceOperation::Save,
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            store.save(&snapshot)
+                        })),
+                        completed,
+                    ),
+                };
+                if let Err(error) = result
+                    .map_err(|_| {
+                        Error::new(crate::ErrorKind::SessionStore, "session store task failed")
+                    })
+                    .and_then(|result| result.map_err(store_error))
+                {
+                    record_persistence_warning(&job_warnings, operation, error);
+                }
+                let _ = completed.send(());
+            })
+            .await;
+            if result.is_err() {
+                record_persistence_warning(
+                    &warnings,
+                    operation,
+                    Error::new(crate::ErrorKind::SessionStore, "session store task failed"),
+                );
+            }
+        }
+    });
+    tx
+}
+
 /// The shared client state behind the `Arc`.
 struct ClientInner {
     transport: Arc<dyn HttpTransport>,
@@ -288,7 +345,7 @@ struct ClientInner {
     host_policy: HostPolicy,
     store: Arc<dyn SessionStore>,
     persistence_warnings: Arc<Mutex<PersistenceWarnings>>,
-    persistence_tx: tokio::sync::mpsc::UnboundedSender<PersistenceJob>,
+    persistence_tx: Mutex<tokio::sync::mpsc::UnboundedSender<PersistenceJob>>,
     session: RwLock<SessionState>,
     /// Serializes refreshes so concurrent 401s coalesce onto one `b2_authorize_account` (R4).
     refresh_lock: tokio::sync::Mutex<()>,
@@ -424,59 +481,8 @@ impl Client {
 
         // The worker owns each queued clear/save through completion. Dropping a timed-out
         // refresh waiter cannot cancel an in-flight store call or reorder a newer save.
-        let (persistence_tx, mut persistence_rx) =
-            tokio::sync::mpsc::unbounded_channel::<PersistenceJob>();
         let persistence_warnings = Arc::new(Mutex::new(PersistenceWarnings::default()));
-        let worker_warnings = persistence_warnings.clone();
-        let worker_store = store.clone();
-        tokio::spawn(async move {
-            while let Some(job) = persistence_rx.recv().await {
-                let store = worker_store.clone();
-                let warnings = worker_warnings.clone();
-                let operation = match &job {
-                    PersistenceJob::Clear { .. } => PersistenceOperation::Clear,
-                    PersistenceJob::Save { .. } => PersistenceOperation::Save,
-                };
-                let result = tokio::task::spawn_blocking(move || {
-                    let (operation, result, completed) = match job {
-                        PersistenceJob::Clear { key_id, completed } => (
-                            PersistenceOperation::Clear,
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                store.clear(&key_id)
-                            })),
-                            completed,
-                        ),
-                        PersistenceJob::Save {
-                            snapshot,
-                            completed,
-                        } => (
-                            PersistenceOperation::Save,
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                store.save(&snapshot)
-                            })),
-                            completed,
-                        ),
-                    };
-                    if let Err(error) = result
-                        .map_err(|_| {
-                            Error::new(crate::ErrorKind::SessionStore, "session store task failed")
-                        })
-                        .and_then(|result| result.map_err(store_error))
-                    {
-                        record_persistence_warning(&warnings, operation, error);
-                    }
-                    let _ = completed.send(());
-                })
-                .await;
-                if result.is_err() {
-                    record_persistence_warning(
-                        &worker_warnings,
-                        operation,
-                        Error::new(crate::ErrorKind::SessionStore, "session store task failed"),
-                    );
-                }
-            }
-        });
+        let persistence_tx = spawn_persistence_worker(store.clone(), persistence_warnings.clone());
 
         Ok(Self {
             inner: Arc::new(ClientInner {
@@ -487,7 +493,7 @@ impl Client {
                 host_policy,
                 store,
                 persistence_warnings,
-                persistence_tx,
+                persistence_tx: Mutex::new(persistence_tx),
                 session: RwLock::new(SessionState {
                     session: Arc::new(session),
                     generation: Arc::default(),
@@ -1093,16 +1099,9 @@ impl ClientInner {
         // Clear stale credentials before reauthorizing. The worker keeps an in-flight
         // clear ahead of every later save even if this waiter times out.
         let (cleared, finished) = tokio::sync::oneshot::channel();
-        self.persistence_tx
-            .send(PersistenceJob::Clear {
+        self.queue_persistence(PersistenceJob::Clear {
                 key_id: self.credentials.key_id.as_str().to_owned(),
                 completed: cleared,
-            })
-            .map_err(|_| {
-                Error::new(
-                    crate::ErrorKind::SessionStore,
-                    "session store worker unavailable",
-                )
             })?;
         let _ = finished.await;
         let session = do_authorize(
@@ -1126,19 +1125,25 @@ impl ClientInner {
             }
             state.session = Arc::new(session);
             state.generation = Arc::default();
-            self.persistence_tx
-                .send(PersistenceJob::Save {
+            self.queue_persistence(PersistenceJob::Save {
                     snapshot: Box::new(snapshot),
                     completed,
-                })
-                .map_err(|_| {
-                    Error::new(
-                        crate::ErrorKind::SessionStore,
-                        "session store worker unavailable",
-                    )
                 })?;
         }
         let _ = finished.await;
+        Ok(())
+    }
+
+    fn queue_persistence(&self, job: PersistenceJob) -> Result<(), Error> {
+        let mut tx = self.persistence_tx.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(error) = tx.send(job) {
+            // The runtime that constructed this client may have shut down. Install a
+            // worker on the current runtime, then retry the unsent job.
+            *tx = spawn_persistence_worker(self.store.clone(), self.persistence_warnings.clone());
+            tx.send(error.0).map_err(|_| {
+                Error::new(crate::ErrorKind::SessionStore, "session store worker unavailable")
+            })?;
+        }
         Ok(())
     }
 
