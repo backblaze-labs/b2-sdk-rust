@@ -1136,7 +1136,12 @@ mod simulator_checks {
         let start = http::Request::post("/b2api/v4/b2_start_large_file")
             .header("authorization", "simulator-token")
             .body(Bytes::from(
-                serde_json::json!({"bucketId": bucket, "fileName": "rekey-unfinished"}).to_string(),
+                serde_json::json!({
+                    "bucketId": bucket,
+                    "fileName": "rekey-unfinished",
+                    "contentType": "b2/x-auto",
+                })
+                .to_string(),
             ))
             .unwrap();
         assert!(
@@ -1191,7 +1196,12 @@ mod simulator_checks {
         let start = http::Request::post("/b2api/v4/b2_start_large_file")
             .header("authorization", "simulator-token")
             .body(Bytes::from(
-                serde_json::json!({"bucketId": bucket, "fileName": "rekey-unfinished"}).to_string(),
+                serde_json::json!({
+                    "bucketId": bucket,
+                    "fileName": "rekey-unfinished",
+                    "contentType": "b2/x-auto",
+                })
+                .to_string(),
             ))
             .unwrap();
         let response = simulator.execute(start).await.unwrap();
