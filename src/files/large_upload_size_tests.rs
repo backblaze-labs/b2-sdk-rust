@@ -397,7 +397,7 @@ async fn multipart_slabs_split_crossing_source_chunks_at_the_limit() {
     }
 
     let mut stream = source();
-    let mut remainder = Bytes::new();
+    let mut remainder = super::PartChunkReader::default();
     let (first, eof) = super::read_slab(&mut stream, &mut remainder, 3)
         .await
         .unwrap();
@@ -408,7 +408,7 @@ async fn multipart_slabs_split_crossing_source_chunks_at_the_limit() {
     assert_eq!((&second[..], eof), (&b"def"[..], true));
 
     let mut stream = source();
-    let mut remainder = Bytes::new();
+    let mut remainder = super::PartChunkReader::default();
     let mut tasks = tokio::task::JoinSet::new();
     let (first, eof) = super::read_slab_active(&mut stream, &mut remainder, 3, &mut tasks)
         .await

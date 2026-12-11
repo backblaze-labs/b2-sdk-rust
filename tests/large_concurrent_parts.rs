@@ -182,16 +182,177 @@ impl b2_sdk::UploadBody for Unknown {
     }
 }
 
+#[derive(Debug)]
+struct SinglePassProbe {
+    sim: Simulator,
+    active: AtomicUsize,
+    peak: AtomicUsize,
+    source_dropped: Option<Arc<AtomicUsize>>,
+    finish: Mutex<Vec<serde_json::Value>>,
+}
+impl HttpTransport for SinglePassProbe {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        let auth = request.uri().path().ends_with("b2_authorize_account");
+        if request.uri().path().ends_with("b2_finish_large_file") {
+            self.finish
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(request.body()).unwrap());
+        }
+        Box::pin(async move {
+            let response = self.sim.execute(request).await?;
+            if !auth {
+                return Ok(response);
+            }
+            let (parts, bytes) = response.into_parts();
+            let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            value["apiInfo"]["storageApi"]["recommendedPartSize"] = serde_json::json!(5_000_000);
+            Ok(Response::from_parts(parts, Bytes::from(value.to_string())))
+        })
+    }
+    fn execute_upload(
+        &self,
+        request: Request<RequestBody>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        Box::pin(async move {
+            if let Some(dropped) = &self.source_dropped {
+                assert_eq!(
+                    dropped.load(Ordering::SeqCst),
+                    1,
+                    "oversized source chunk must be released before uploading a part"
+                );
+            }
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(active, Ordering::SeqCst);
+            let _guard = Active(&self.active);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            self.sim.execute_upload(request).await
+        })
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn unknown_length_stream_uploads_parts_concurrently() {
+async fn single_pass_keeps_only_one_part_in_flight() {
     let sim = Simulator::new();
-    let bucket = sim.seed("unknown-concurrent-overlap");
-    let transport = Arc::new(Overlap {
+    let bucket = sim.seed("single-pass-memory-bound");
+    let transport = Arc::new(SinglePassProbe {
         sim,
         active: AtomicUsize::new(0),
         peak: AtomicUsize::new(0),
-        second_done: tokio::sync::Notify::new(),
-        completions: Mutex::new(Vec::new()),
+        source_dropped: None,
+        finish: Mutex::new(Vec::new()),
+    });
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .transport(transport.clone())
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let mut bytes = vec![3; 10_000_000];
+    bytes.push(4);
+    client
+        .files()
+        .upload(
+            &bucket,
+            "single-pass",
+            Unknown(Bytes::from(bytes)),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .concurrency(4)
+                .resume(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(transport.peak.load(Ordering::SeqCst), 1);
+}
+
+struct DropOwner {
+    bytes: Vec<u8>,
+    dropped: Arc<AtomicUsize>,
+}
+impl AsRef<[u8]> for DropOwner {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+impl Drop for DropOwner {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+    }
+}
+struct OversizedSinglePass(std::sync::Mutex<Option<Bytes>>);
+impl b2_sdk::UploadBody for OversizedSinglePass {
+    fn len(&self) -> Option<u64> {
+        Some(10_000_001)
+    }
+    fn replayable(&self) -> bool {
+        false
+    }
+    fn open(&self) -> BoxFuture<'_, Result<RequestBody, std::io::Error>> {
+        let bytes = self.0.lock().unwrap().take().unwrap();
+        Box::pin(async move {
+            Ok(Box::pin(futures_util::stream::once(async move { Ok(bytes) })) as RequestBody)
+        })
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn oversized_single_pass_chunk_spills_before_first_part() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("single-pass-overflow");
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let transport = Arc::new(SinglePassProbe {
+        sim,
+        active: AtomicUsize::new(0),
+        peak: AtomicUsize::new(0),
+        source_dropped: Some(dropped.clone()),
+        finish: Mutex::new(Vec::new()),
+    });
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .transport(transport)
+            .api_base("http://b2sim.invalid")
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let bytes = Bytes::from_owner(DropOwner {
+        bytes: vec![7; 10_000_001],
+        dropped: dropped.clone(),
+    });
+    client
+        .files()
+        .upload(
+            &bucket,
+            "oversized",
+            OversizedSinglePass(std::sync::Mutex::new(Some(bytes))),
+            UploadOptions::default()
+                .part_size(5_000_000)
+                .concurrency(4)
+                .resume(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unknown_length_stream_uploads_parts_sequentially() {
+    let sim = Simulator::new();
+    let bucket = sim.seed("unknown-concurrent-overlap");
+    let transport = Arc::new(SinglePassProbe {
+        sim,
+        active: AtomicUsize::new(0),
+        peak: AtomicUsize::new(0),
+        source_dropped: None,
         finish: Mutex::new(Vec::new()),
     });
     let client = Client::new(
@@ -217,19 +378,14 @@ async fn unknown_length_stream_uploads_parts_concurrently() {
         ),
     )
     .await
-    .expect("unknown stream parts did not overlap")
+    .expect("unknown stream upload stalled")
     .unwrap();
     assert_eq!(result.content_length, 10_000_001);
     assert_eq!(
         result.whole_file_verification(),
         b2_sdk::UploadVerification::Unavailable
     );
-    assert_eq!(transport.peak.load(Ordering::SeqCst), 2);
-    let completions = transport.completions.lock().unwrap();
-    assert!(
-        completions.iter().position(|n| *n == 2).unwrap()
-            < completions.iter().position(|n| *n == 1).unwrap()
-    );
+    assert_eq!(transport.peak.load(Ordering::SeqCst), 1);
     assert_eq!(
         transport.finish.lock().unwrap()[0]["partSha1Array"],
         serde_json::json!([
@@ -456,6 +612,7 @@ struct DropGate {
     active: AtomicUsize,
     started: tokio::sync::Notify,
     active_at_cancel: Mutex<Vec<usize>>,
+    start_after: usize,
 }
 impl HttpTransport for DropGate {
     fn execute(
@@ -494,7 +651,7 @@ impl HttpTransport for DropGate {
                 }
             }
             let _guard = SlowCleanup(&self.active);
-            if active == 2 {
+            if active == self.start_after {
                 self.started.notify_one();
             }
             std::future::pending().await
@@ -511,6 +668,7 @@ async fn dropping_concurrent_upload_aborts_siblings_before_cancel() {
         active: AtomicUsize::new(0),
         started: tokio::sync::Notify::new(),
         active_at_cancel: Mutex::new(Vec::new()),
+        start_after: 2,
     });
     let client = Client::new(
         "id",
@@ -602,6 +760,7 @@ async fn blocked_parts_apply_backpressure_to_known_and_unknown_sources() {
             active: AtomicUsize::new(0),
             started: tokio::sync::Notify::new(),
             active_at_cancel: Mutex::new(Vec::new()),
+            start_after: 1,
         });
         let client = Client::new(
             "id",
@@ -636,14 +795,18 @@ async fn blocked_parts_apply_backpressure_to_known_and_unknown_sources() {
             transport.started.notified(),
         )
         .await
-        .expect("two parts did not start");
+        .expect("first part did not start");
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(100), third.notified())
                 .await
                 .is_err(),
             "source read beyond the configured in-flight parts (known={known})"
         );
-        assert_eq!(reads.load(Ordering::SeqCst), 2, "known={known}");
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            if known { 1 } else { 2 },
+            "known={known}"
+        );
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -740,7 +903,7 @@ async fn part_retry_stays_within_concurrency_bound_and_keeps_checksum() {
     .await
     .unwrap();
     let file = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(15),
         client.files().upload(
             &bucket,
             "retry",
