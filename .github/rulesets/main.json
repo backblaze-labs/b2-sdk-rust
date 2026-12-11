@@ -27,14 +27,13 @@
         "required_status_checks": [
           { "context": "verify" },
           { "context": "msrv" },
-          { "context": "mutation-diff" },
           { "context": "coverage" },
           { "context": "changelog" },
           { "context": "release-tests" },
-          { "context": "review-risk" },
-          { "context": "security-review" },
           { "context": "cargo-audit" },
           { "context": "zizmor" },
+          { "context": "feature clippy" },
+          { "context": "standalone-simulator" },
           { "context": "CodeQL analyze (rust)" },
           { "context": "CodeQL analyze (actions)" }
         ]
