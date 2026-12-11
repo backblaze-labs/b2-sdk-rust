@@ -28,12 +28,14 @@ use sha2::Digest;
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 #[cfg(feature = "reqwest-backend")]
 use crate::transport::ReqwestTransport;
 
 /// The default authorize endpoint base.
 const DEFAULT_API_BASE: &str = "https://api.backblazeb2.com";
+const DEFAULT_TIMEOUT_API: Duration = Duration::from_secs(1200);
 
 /// The persistence step that failed during a successful refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +89,10 @@ pub struct ClientOptions {
     user_agent_suffix: Option<String>,
     store: Option<Arc<dyn SessionStore>>,
     danger_accept_any_host: bool,
+    connect_timeout: Option<Duration>,
+    timeout_api: Option<Duration>,
+    timeout_transfer: Option<Duration>,
+    retry_policy: Option<RetryPolicy>,
 }
 
 impl std::fmt::Debug for ClientOptions {
@@ -100,6 +106,10 @@ impl std::fmt::Debug for ClientOptions {
             .field("user_agent_suffix", &self.user_agent_suffix)
             .field("store", &self.store.as_ref().map(|_| "<custom>"))
             .field("danger_accept_any_host", &self.danger_accept_any_host)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("timeout_api", &self.timeout_api)
+            .field("timeout_transfer", &self.timeout_transfer)
+            .field("retry_policy", &self.retry_policy)
             .finish()
     }
 }
@@ -109,6 +119,53 @@ impl ClientOptions {
     /// and strict host validation.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the connection deadline (default: 46 seconds, matching b2-sdk-python).
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets the API response idle deadline (default: 1200 seconds for long-running copy calls).
+    pub fn timeout_api(mut self, timeout: Duration) -> Self {
+        self.timeout_api = Some(timeout);
+        self
+    }
+
+    /// Sets the transfer idle deadline (default: 128 seconds, matching b2-sdk-python).
+    pub fn timeout_transfer(mut self, timeout: Duration) -> Self {
+        self.timeout_transfer = Some(timeout);
+        self
+    }
+
+    /// Selects the retry policy for API, transfer, and authorization calls (default: [`RetryPolicy::default`]).
+    pub fn retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry_policy = Some(policy);
+        self
+    }
+
+    /// Validates options before a client sends any request.
+    pub fn build(self) -> Result<Self, Error> {
+        for (name, timeout) in [
+            ("connect_timeout", self.connect_timeout),
+            ("timeout_api", self.timeout_api),
+            ("timeout_transfer", self.timeout_transfer),
+        ] {
+            if timeout.is_some_and(|value| value.is_zero()) {
+                return Err(Error::invalid_config(format!("{name} must be nonzero")));
+            }
+        }
+        if self.transport.is_some()
+            && (self.connect_timeout.is_some()
+                || self.timeout_api.is_some()
+                || self.timeout_transfer.is_some())
+        {
+            return Err(Error::invalid_config(
+                "timeout_api/timeout_transfer/connect_timeout cannot be set when a custom transport is injected; configure timeouts on the transport directly",
+            ));
+        }
+        Ok(self)
     }
 
     /// Injects a custom [`HttpTransport`] (the test seam uses this to supply the simulator).
@@ -197,7 +254,11 @@ struct Credentials {
     key: Secret<String>,
 }
 
-type RefreshAttempt = tokio::sync::OnceCell<Result<(), Error>>;
+#[derive(Debug, Default)]
+struct RefreshAttempt {
+    cell: tokio::sync::OnceCell<Result<(), Error>>,
+    stalled: AtomicBool,
+}
 
 /// The session plus the generation that produced it; both move together under one lock so a reader
 /// never pairs a session with the wrong generation.
@@ -221,6 +282,7 @@ struct ClientInner {
     refresh_lock: tokio::sync::Mutex<()>,
     /// Retry/backoff defaults (Core SDKs §9) for the operation-level executor (errors-retries R5).
     policy: RetryPolicy,
+    timeout_api: Duration,
     /// Where the executor's backoff waits go; the real client uses real (or paused) time.
     sleeper: Arc<dyn Sleeper>,
     /// Seeds each operation's own jitter stream, so concurrent retries never share state (R10).
@@ -245,6 +307,7 @@ impl std::fmt::Debug for ClientInner {
             .field("session", &self.session)
             .field("refresh_lock", &self.refresh_lock)
             .field("policy", &self.policy)
+            .field("timeout_api", &self.timeout_api)
             .field("sleeper", &self.sleeper)
             .field("seed", &self.seed);
         #[cfg(feature = "unstable-data-plane")]
@@ -281,6 +344,8 @@ impl Client {
         key: impl Into<String>,
         options: ClientOptions,
     ) -> Result<Self, Error> {
+        let options = options.build()?;
+        let policy = options.retry_policy.unwrap_or_default();
         let credentials = Credentials {
             key_id: ApplicationKeyId::new(key_id.into())?,
             key: Secret::new(key.into()),
@@ -299,7 +364,13 @@ impl Client {
             .api_base
             .unwrap_or_else(|| DEFAULT_API_BASE.to_string());
         host::validate(&api_base, host_policy)?;
-        let transport = resolve_transport(options.transport, host_policy)?;
+        let transport = resolve_transport(
+            options.transport,
+            host_policy,
+            options.connect_timeout,
+            options.timeout_api,
+            options.timeout_transfer,
+        )?;
         let store = options
             .store
             .unwrap_or_else(|| Arc::new(InMemoryStore::new()) as Arc<dyn SessionStore>);
@@ -331,6 +402,7 @@ impl Client {
                     &api_base,
                     &user_agent,
                     host_policy,
+                    &policy,
                 )
                 .await?;
                 save_store(store.clone(), to_stored(&credentials, &session)).await?;
@@ -352,7 +424,8 @@ impl Client {
                     generation: Arc::default(),
                 }),
                 refresh_lock: tokio::sync::Mutex::new(()),
-                policy: RetryPolicy::default(),
+                policy,
+                timeout_api: options.timeout_api.unwrap_or(DEFAULT_TIMEOUT_API),
                 sleeper: Arc::new(TokioSleeper),
                 seed: AtomicU64::new(std::collections::hash_map::RandomState::new().hash_one(())),
                 #[cfg(feature = "unstable-data-plane")]
@@ -879,36 +952,75 @@ impl ClientInner {
                 "request remained unauthorized after re-authorizing",
             ));
         }
-        attempt
-            .get_or_init(|| async {
+        let tries = self.policy.api_tries.max(1);
+        let wait_budget = self
+            .timeout_api
+            .saturating_mul(tries)
+            .saturating_add(self.policy.cap.saturating_mul(tries.saturating_sub(1)));
+        let result = tokio::time::timeout(
+            wait_budget,
+            attempt.cell.get_or_init(|| async {
+                if attempt.stalled.load(Ordering::Acquire) {
+                    return Err(Error::new(
+                        crate::ErrorKind::RefreshStalled,
+                        "authorization wait timed out",
+                    ));
+                }
                 let _guard = self.refresh_lock.lock().await;
                 if !Arc::ptr_eq(&self.current().1, &attempt) {
                     return Ok(());
                 }
-                let result = self.refresh_session().await;
+                let result = self.refresh_session(request_session, &attempt).await;
                 if result.is_err() {
                     // Existing request snapshots retain this failed attempt. New requests
                     // may try again even though the session itself has not changed.
-                    self.session
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .generation = Arc::default();
+                    let mut state = self.session.write().unwrap_or_else(|e| e.into_inner());
+                    if Arc::ptr_eq(&state.session, request_session)
+                        && Arc::ptr_eq(&state.generation, &attempt)
+                    {
+                        state.generation = Arc::default();
+                    }
                 }
                 result
-            })
-            .await
-            .as_ref()
-            .copied()
-            .or_else(|error| {
-                if Arc::ptr_eq(request_session, &self.current().0) {
-                    Err(error.shared_refresh_failure())
-                } else {
-                    Ok(())
+            }),
+        )
+        .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(_) => {
+                attempt.stalled.store(true, Ordering::Release);
+                let mut state = self.session.write().unwrap_or_else(|e| e.into_inner());
+                if Arc::ptr_eq(&state.session, request_session)
+                    && Arc::ptr_eq(&state.generation, &attempt)
+                {
+                    state.generation = Arc::default();
                 }
-            })
+                return Err(Error::new(
+                    crate::ErrorKind::RefreshStalled,
+                    "authorization wait timed out",
+                ));
+            }
+        };
+        if attempt.stalled.load(Ordering::Acquire) {
+            return Err(Error::new(
+                crate::ErrorKind::RefreshStalled,
+                "authorization wait timed out",
+            ));
+        }
+        result.as_ref().copied().or_else(|error| {
+            if Arc::ptr_eq(request_session, &self.current().0) {
+                Err(error.shared_refresh_failure())
+            } else {
+                Ok(())
+            }
+        })
     }
 
-    async fn refresh_session(&self) -> Result<(), Error> {
+    async fn refresh_session(
+        &self,
+        request_session: &Arc<AuthSession>,
+        attempt: &Arc<RefreshAttempt>,
+    ) -> Result<(), Error> {
         let store = self.store.clone();
         let key_id = self.credentials.key_id.as_str().to_owned();
         let warnings = self.persistence_warnings.clone();
@@ -941,11 +1053,18 @@ impl ClientInner {
             &self.api_base,
             &self.user_agent,
             self.host_policy,
+            &self.policy,
         )
         .await?;
         let snapshot = to_stored(&self.credentials, &session);
         {
             let mut state = self.session.write().unwrap_or_else(|e| e.into_inner());
+            if !Arc::ptr_eq(&state.session, request_session)
+                || !Arc::ptr_eq(&state.generation, attempt)
+                || attempt.stalled.load(Ordering::Acquire)
+            {
+                return Ok(());
+            }
             state.session = Arc::new(session);
             state.generation = Arc::default();
         }
@@ -1012,6 +1131,7 @@ async fn do_authorize(
     api_base: &str,
     user_agent: &str,
     host_policy: HostPolicy,
+    policy: &RetryPolicy,
 ) -> Result<AuthSession, Error> {
     let url = format!(
         "{}/b2api/v4/b2_authorize_account",
@@ -1041,7 +1161,7 @@ async fn do_authorize(
 
     static AUTHORIZE_SEED: AtomicU64 = AtomicU64::new(0);
     let response = retry::run(
-        &RetryPolicy::default(),
+        policy,
         &TokioSleeper,
         CallClass::Api,
         retry::Idempotency::Idempotent,
@@ -1170,17 +1290,30 @@ fn b2_code(body: &[u8]) -> Option<String> {
 fn resolve_transport(
     injected: Option<Arc<dyn HttpTransport>>,
     host_policy: HostPolicy,
+    connect_timeout: Option<Duration>,
+    timeout_api: Option<Duration>,
+    timeout_transfer: Option<Duration>,
 ) -> Result<Arc<dyn HttpTransport>, Error> {
     if let Some(transport) = injected {
         return Ok(transport);
     }
     #[cfg(feature = "reqwest-backend")]
     {
-        Ok(Arc::new(ReqwestTransport::new(host_policy)?) as Arc<dyn HttpTransport>)
+        let mut builder = ReqwestTransport::builder().host_policy(host_policy);
+        if let Some(timeout) = connect_timeout {
+            builder = builder.connect_timeout(timeout);
+        }
+        if let Some(timeout) = timeout_api {
+            builder = builder.timeout_api(timeout);
+        }
+        if let Some(timeout) = timeout_transfer {
+            builder = builder.timeout_transfer(timeout);
+        }
+        Ok(Arc::new(builder.build()?) as Arc<dyn HttpTransport>)
     }
     #[cfg(not(feature = "reqwest-backend"))]
     {
-        let _ = host_policy;
+        let _ = (host_policy, connect_timeout, timeout_api, timeout_transfer);
         Err(Error::invalid_config(
             "no transport available: enable the `reqwest-backend` feature or inject one",
         ))

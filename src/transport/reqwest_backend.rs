@@ -10,7 +10,7 @@
 use super::host::{self, HostPolicy};
 use super::{BoxFuture, HttpTransport, RequestBody, ResponseBody, TransportError};
 use bytes::Bytes;
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use http::{Request, Response};
 use http_body_util::{BodyExt, Full};
 use hyper::rt::{Read as HyperRead, ReadBufCursor, Write as HyperWrite};
@@ -24,13 +24,94 @@ use hyper_util::rt::{TokioExecutor, TokioTimer};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tower::Service;
 
+// A stream records progress, while the caller's select! watchdog remains runnable even when
+// the HTTP stack stops polling that stream because its socket is backpressured.
+struct TimedBody<S> {
+    inner: S,
+    last_progress_ms: Arc<AtomicU64>,
+    epoch: tokio::time::Instant,
+}
+
+impl<S> TimedBody<S> {
+    fn new(inner: S, last_progress_ms: Arc<AtomicU64>, epoch: tokio::time::Instant) -> Self {
+        Self {
+            inner,
+            last_progress_ms,
+            epoch,
+        }
+    }
+}
+
+impl<S, E> Stream for TimedBody<S>
+where
+    S: Stream<Item = Result<Bytes, E>> + Unpin,
+{
+    type Item = Result<Bytes, E>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let item = Pin::new(&mut self.inner).poll_next(cx);
+        if let Poll::Ready(Some(Ok(bytes))) = &item
+            && !bytes.is_empty()
+        {
+            self.last_progress_ms.store(
+                self.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+                Ordering::Release,
+            );
+        }
+        item
+    }
+}
+
+async fn watch_idle<F: Future>(
+    future: F,
+    last_progress_ms: Arc<AtomicU64>,
+    epoch: tokio::time::Instant,
+    idle: Duration,
+) -> Result<F::Output, TransportError> {
+    tokio::pin!(future);
+    loop {
+        let observed = last_progress_ms.load(Ordering::Acquire);
+        let deadline = epoch + Duration::from_millis(observed).saturating_add(idle);
+        tokio::select! {
+            output = &mut future => return Ok(output),
+            _ = tokio::time::sleep_until(deadline) => {
+                let latest = last_progress_ms.load(Ordering::Acquire);
+                if tokio::time::Instant::now()
+                    >= epoch + Duration::from_millis(latest).saturating_add(idle)
+                {
+                    return Err(TransportError::outcome_unknown("transfer idle timeout"));
+                }
+            }
+        }
+    }
+}
+
+fn timed_response_body(stream: ResponseBody, idle: Duration) -> ResponseBody {
+    let epoch = tokio::time::Instant::now();
+    let progress = Arc::new(AtomicU64::new(0));
+    let timed = TimedBody::new(stream, progress.clone(), epoch);
+    Box::pin(futures_util::stream::unfold(
+        (Some(timed), progress, epoch),
+        move |(stream, progress, epoch)| async move {
+            let mut stream = stream?;
+            match watch_idle(stream.next(), progress.clone(), epoch, idle).await {
+                Ok(Some(item)) => Some((item, (Some(stream), progress, epoch))),
+                Ok(None) => None,
+                Err(error) => Some((Err(error), (None, progress, epoch))),
+            }
+        },
+    ))
+}
+
 /// Default connect timeout (Core SDKs §9).
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(46);
+const API_TIMEOUT: Duration = Duration::from_secs(1200);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(128);
 /// Default idle-pool timeout (Core SDKs §9).
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 // B2 documents up to 10,000 entries per page (maxFileCount) and a 7,000-byte
@@ -55,7 +136,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 // Apply the connect timeout to TCP, proxy CONNECT and TLS, without timing out a slow response.
 #[derive(Clone, Debug)]
-struct ConnectTimeout<C>(C);
+struct ConnectTimeout<C>(C, Duration);
 impl<C> Service<http::Uri> for ConnectTimeout<C>
 where
     C: Service<http::Uri>,
@@ -70,12 +151,14 @@ where
     }
     fn call(&mut self, uri: http::Uri) -> Self::Future {
         let connection = self.0.call(uri);
+        let timeout = self.1;
         Box::pin(async move {
-            let result = tokio::time::timeout(CONNECT_TIMEOUT, connection)
-                .await
-                .map_err(|_| -> BoxError {
-                    std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout").into()
-                })?;
+            let result =
+                tokio::time::timeout(timeout, connection)
+                    .await
+                    .map_err(|_| -> BoxError {
+                        std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout").into()
+                    })?;
             result.map_err(Into::into)
         })
     }
@@ -152,11 +235,69 @@ pub struct ReqwestTransport {
     forward_clients: Arc<Mutex<HashMap<http::Uri, ForwardProxyClient>>>,
     tunnel_clients: Arc<Mutex<HashMap<http::Uri, TunnelProxyClient>>>,
     policy: HostPolicy,
+    connect_timeout: Duration,
+    timeout_transfer: Duration,
+}
+
+/// Configures the built-in HTTP backend before constructing it.
+#[derive(Debug, Clone, Copy)]
+pub struct ReqwestTransportBuilder {
+    policy: HostPolicy,
+    connect_timeout: Duration,
+    timeout_api: Duration,
+    timeout_transfer: Duration,
+}
+
+impl ReqwestTransportBuilder {
+    /// Selects the host policy used for every outgoing request.
+    pub fn host_policy(mut self, policy: HostPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+    /// Sets the connection deadline.
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
+    }
+    /// Sets the API response idle deadline.
+    pub fn timeout_api(mut self, timeout: Duration) -> Self {
+        self.timeout_api = timeout;
+        self
+    }
+    /// Sets the transfer idle deadline.
+    pub fn timeout_transfer(mut self, timeout: Duration) -> Self {
+        self.timeout_transfer = timeout;
+        self
+    }
+    /// Builds the transport with validated, nonzero durations.
+    pub fn build(self) -> Result<ReqwestTransport, TransportError> {
+        if self.connect_timeout.is_zero()
+            || self.timeout_api.is_zero()
+            || self.timeout_transfer.is_zero()
+        {
+            return Err(TransportError::new("timeouts must be nonzero"));
+        }
+        ReqwestTransport::build(self)
+    }
 }
 
 impl ReqwestTransport {
+    /// Starts a configurable backend builder with production defaults and strict host validation.
+    pub fn builder() -> ReqwestTransportBuilder {
+        ReqwestTransportBuilder {
+            policy: HostPolicy::Strict,
+            connect_timeout: CONNECT_TIMEOUT,
+            timeout_api: API_TIMEOUT,
+            timeout_transfer: TRANSFER_TIMEOUT,
+        }
+    }
+
     /// Builds a backend that enforces `policy` on every request host.
     pub fn new(policy: HostPolicy) -> Result<Self, TransportError> {
+        Self::builder().host_policy(policy).build()
+    }
+
+    fn build(options: ReqwestTransportBuilder) -> Result<Self, TransportError> {
         // Reqwest 0.13 defaults to no overall request deadline; only connect is bounded here.
         // `streaming_upload_has_no_whole_request_deadline` protects this setting.
         let client = reqwest::Client::builder()
@@ -165,13 +306,14 @@ impl ReqwestTransport {
             .no_deflate()
             .no_zstd()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(CONNECT_TIMEOUT)
+            .connect_timeout(options.connect_timeout)
+            .read_timeout(options.timeout_api)
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .build()
             .map_err(|e| TransportError::new(format!("building reqwest client: {e}")))?;
         let mut connector = HttpConnector::new();
         connector.enforce_http(false);
-        connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
+        connector.set_connect_timeout(Some(options.connect_timeout));
         let raw_tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))
@@ -187,7 +329,10 @@ impl ReqwestTransport {
         let raw_path_client = HyperClient::builder(TokioExecutor::new())
             .pool_timer(TokioTimer::new())
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-            .build(ConnectTimeout(raw_connector.clone()));
+            .build(ConnectTimeout(
+                raw_connector.clone(),
+                options.connect_timeout,
+            ));
         Ok(Self {
             client,
             raw_path_client,
@@ -196,7 +341,9 @@ impl ReqwestTransport {
             proxy_matcher: Arc::new(Matcher::from_system()),
             forward_clients: Arc::new(Mutex::new(HashMap::new())),
             tunnel_clients: Arc::new(Mutex::new(HashMap::new())),
-            policy,
+            policy: options.policy,
+            connect_timeout: options.connect_timeout,
+            timeout_transfer: options.timeout_transfer,
         })
     }
 
@@ -232,11 +379,13 @@ impl ReqwestTransport {
                                 HyperClient::builder(TokioExecutor::new())
                                     .pool_timer(TokioTimer::new())
                                     .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-                                    .build(ConnectTimeout(connector))
+                                    .build(ConnectTimeout(connector, self.connect_timeout))
                             })
                             .clone()
                     };
-                    client.request(request).await
+                    tokio::time::timeout(self.timeout_transfer, client.request(request))
+                        .await
+                        .map_err(|_| TransportError::outcome_unknown("transfer idle timeout"))?
                 } else {
                     if let Some(auth) = proxy.basic_auth() {
                         request
@@ -257,14 +406,18 @@ impl ReqwestTransport {
                                 HyperClient::builder(TokioExecutor::new())
                                     .pool_timer(TokioTimer::new())
                                     .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-                                    .build(ConnectTimeout(connector))
+                                    .build(ConnectTimeout(connector, self.connect_timeout))
                             })
                             .clone()
                     };
-                    client.request(request).await
+                    tokio::time::timeout(self.timeout_transfer, client.request(request))
+                        .await
+                        .map_err(|_| TransportError::outcome_unknown("transfer idle timeout"))?
                 }
             } else {
-                self.raw_path_client.request(request).await
+                tokio::time::timeout(self.timeout_transfer, self.raw_path_client.request(request))
+                    .await
+                    .map_err(|_| TransportError::outcome_unknown("transfer idle timeout"))?
             }
             .map_err(|error| {
                 if error.is_connect() {
@@ -277,7 +430,10 @@ impl ReqwestTransport {
         let stream: ResponseBody = Box::pin(body.into_data_stream().map(|chunk| {
             chunk.map_err(|_| TransportError::new("reading streaming response failed"))
         }));
-        Ok(Response::from_parts(parts, stream))
+        Ok(Response::from_parts(
+            parts,
+            timed_response_body(stream, self.timeout_transfer),
+        ))
     }
 
     async fn send_stream(
@@ -304,7 +460,7 @@ impl ReqwestTransport {
         let stream: ResponseBody = Box::pin(response.bytes_stream().map(|chunk| {
             chunk.map_err(|_| TransportError::new("reading streaming response failed"))
         }));
-        let mut out = Response::new(stream);
+        let mut out = Response::new(timed_response_body(stream, self.timeout_transfer));
         *out.status_mut() = status;
         *out.headers_mut() = headers;
         Ok(out)
@@ -318,13 +474,20 @@ impl ReqwestTransport {
         host::validate(&url, self.policy)
             .map_err(|_| TransportError::new("invalid upload host"))?;
         let (parts, body) = request.into_parts();
-        let response = self
+        let epoch = tokio::time::Instant::now();
+        let progress = Arc::new(AtomicU64::new(0));
+        let send = self
             .client
             .request(parts.method, url)
             .headers(parts.headers)
-            .body(reqwest::Body::wrap_stream(body))
-            .send()
-            .await
+            .body(reqwest::Body::wrap_stream(TimedBody::new(
+                body,
+                progress.clone(),
+                epoch,
+            )))
+            .send();
+        let response = watch_idle(send, progress, epoch, self.timeout_transfer)
+            .await?
             .map_err(|error| {
                 if error.is_connect() {
                     TransportError::new("connecting upload failed")

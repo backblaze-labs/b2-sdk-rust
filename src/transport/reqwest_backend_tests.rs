@@ -4,6 +4,163 @@ use std::future::{Pending, pending};
 use std::task::{Context, Poll};
 use tower::Service;
 
+#[tokio::test]
+async fn api_response_header_stall_uses_configured_idle_timeout() {
+    use crate::error::{Error, ErrorKind};
+    use crate::transport::{HostPolicy, HttpTransport};
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 4096];
+        let _ = peer.read(&mut bytes).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .timeout_api(std::time::Duration::from_millis(30))
+        .build()
+        .unwrap();
+    let request = http::Request::post(format!("http://{address}/b2api/v4/b2_list_buckets"))
+        .body(Bytes::from_static(b"{}"))
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        transport.execute(request),
+    )
+    .await
+    .expect("the transport must finish before the outer test bound")
+    .unwrap_err();
+    assert_eq!(Error::from(result).kind(), ErrorKind::Timeout);
+    server.abort();
+}
+
+#[tokio::test]
+async fn raw_file_body_stall_uses_transfer_idle_timeout() {
+    use crate::error::{Error, ErrorKind};
+    use crate::transport::{HostPolicy, HttpTransport};
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 4096];
+        let _ = peer.read(&mut bytes).await.unwrap();
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\na")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .timeout_transfer(std::time::Duration::from_millis(30))
+        .build()
+        .unwrap();
+    let request = http::Request::get(format!("http://{address}/file/bucket/name"))
+        .body(Bytes::new())
+        .unwrap();
+    let mut body = transport.execute_stream(request).await.unwrap().into_body();
+    assert_eq!(
+        body.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"a")
+    );
+    let item = tokio::time::timeout(std::time::Duration::from_secs(1), body.next())
+        .await
+        .expect("the transfer deadline must fire before the test bound")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(Error::from(item).kind(), ErrorKind::Timeout);
+    server.abort();
+}
+
+#[tokio::test]
+async fn by_id_download_body_stall_uses_transfer_idle_timeout() {
+    use crate::error::{Error, ErrorKind};
+    use crate::transport::{HostPolicy, HttpTransport};
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 4096];
+        let _ = peer.read(&mut bytes).await.unwrap();
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\na")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .timeout_api(std::time::Duration::from_secs(2))
+        .timeout_transfer(std::time::Duration::from_millis(30))
+        .build()
+        .unwrap();
+    let request = http::Request::get(format!("http://{address}/b2api/v4/b2_download_file_by_id"))
+        .body(Bytes::new())
+        .unwrap();
+    let mut body = transport.execute_stream(request).await.unwrap().into_body();
+    assert_eq!(
+        body.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"a")
+    );
+    let item = tokio::time::timeout(std::time::Duration::from_secs(1), body.next())
+        .await
+        .expect("the transfer deadline must fire before the test bound")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(Error::from(item).kind(), ErrorKind::Timeout);
+    server.abort();
+}
+
+#[tokio::test]
+async fn upload_write_backpressure_uses_transfer_idle_timeout() {
+    use crate::error::{Error, ErrorKind};
+    use crate::transport::{HostPolicy, HttpTransport, RequestBody};
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut headers = [0; 4096];
+        let _ = peer.read(&mut headers).await.unwrap();
+        // Keep the receive window closed while the SDK attempts a large b2_upload_part body.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .timeout_api(std::time::Duration::from_secs(2))
+        .timeout_transfer(std::time::Duration::from_millis(30))
+        .build()
+        .unwrap();
+    let chunks = futures_util::stream::unfold(0u32, |n| async move {
+        (n < 4096).then(|| (Ok(Bytes::from(vec![0u8; 64 * 1024])), n + 1))
+    });
+    let body: RequestBody = Box::pin(chunks);
+    let request = http::Request::post(format!("http://{address}/b2api/v4/b2_upload_part"))
+        .header(
+            http::header::CONTENT_LENGTH,
+            (4096u64 * 64 * 1024).to_string(),
+        )
+        .body(body)
+        .unwrap();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        transport.execute_upload(request),
+    )
+    .await
+    .expect("the watchdog must cancel a backpressured send")
+    .unwrap_err();
+    assert_eq!(Error::from(error).kind(), ErrorKind::Timeout);
+    server.abort();
+}
+
 #[derive(Clone)]
 struct StalledConnector(bool);
 impl Service<http::Uri> for StalledConnector {
@@ -25,7 +182,7 @@ impl Service<http::Uri> for StalledConnector {
 #[tokio::test(start_paused = true)]
 async fn raw_connector_timeout_bounds_a_stalled_handshake() {
     let start = tokio::time::Instant::now();
-    let mut connector = ConnectTimeout(StalledConnector(true));
+    let mut connector = ConnectTimeout(StalledConnector(true), CONNECT_TIMEOUT);
     let error = connector
         .call("https://example.com".parse().unwrap())
         .await
@@ -40,7 +197,7 @@ async fn raw_connector_timeout_bounds_a_stalled_handshake() {
 #[test]
 fn connect_timeout_preserves_pending_readiness() {
     let mut context = Context::from_waker(std::task::Waker::noop());
-    let mut connector = ConnectTimeout(StalledConnector(false));
+    let mut connector = ConnectTimeout(StalledConnector(false), CONNECT_TIMEOUT);
     assert!(connector.poll_ready(&mut context).is_pending());
 }
 

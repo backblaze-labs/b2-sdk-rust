@@ -11,6 +11,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const MASTER: &str = include_str!("transport/fixtures/authorize_account_master.json");
+
+#[test]
+fn configurable_timeouts_reject_zero_and_custom_transport_conflicts() {
+    use std::time::Duration;
+    for options in [
+        ClientOptions::new().connect_timeout(Duration::ZERO),
+        ClientOptions::new().timeout_api(Duration::ZERO),
+        ClientOptions::new().timeout_transfer(Duration::ZERO),
+    ] {
+        assert_eq!(
+            options.build().unwrap_err().kind(),
+            ErrorKind::InvalidConfig
+        );
+    }
+    let transport = Arc::new(Canned::new((200, MASTER), (200, "{}")));
+    let error = ClientOptions::new()
+        .transport(transport)
+        .timeout_transfer(Duration::from_secs(1))
+        .build()
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    assert!(error.to_string().contains("custom transport"));
+}
 const SINGLE: &str = include_str!("../tests/fixtures/v4/authorize_account_single_bucket.json");
 const MULTI: &str = include_str!("../tests/fixtures/v4/authorize_account_multi_bucket.json");
 const DELETED: &str = include_str!("../tests/fixtures/v4/authorize_account_deleted_bucket.json");
@@ -1378,6 +1401,104 @@ async fn authorize_retries_throttling_and_unavailable() {
     ]);
     let _client = sim_client(&sim, "app-key").await;
     assert_eq!(sim.calls()["b2_authorize_account"], 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn configured_api_try_budget_bounds_initial_authorize() {
+    let sim = Simulator::new().with_failures(vec![ScriptedFailure::new(
+        "b2_authorize_account",
+        1,
+        503,
+        "service_unavailable",
+        "busy",
+    )]);
+    let policy = crate::retry::RetryPolicy {
+        api_tries: 1,
+        ..Default::default()
+    };
+    let error = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .transport(Arc::new(sim.clone()))
+            .retry_policy(policy)
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.status(), Some(503));
+    assert_eq!(sim.calls()["b2_authorize_account"], 1);
+}
+
+#[derive(Debug)]
+struct StalledRefreshTransport {
+    authorizes: AtomicUsize,
+    api_calls: AtomicUsize,
+    barrier: tokio::sync::Barrier,
+}
+
+impl HttpTransport for StalledRefreshTransport {
+    fn execute(
+        &self,
+        request: Request<Bytes>,
+    ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+        Box::pin(async move {
+            if request.uri().path().ends_with("b2_authorize_account") {
+                let n = self.authorizes.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 2 {
+                    std::future::pending::<()>().await;
+                }
+                return Ok(reply(200, Bytes::from_static(MASTER.as_bytes())));
+            }
+            let n = self.api_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n <= 16 {
+                self.barrier.wait().await;
+            }
+            if n <= 17 {
+                Ok(reply(401, expired_401_body()))
+            } else {
+                Ok(reply(200, Bytes::from_static(b"{}")))
+            }
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_refresh_bounds_sixteen_waiters_and_allows_new_generation() {
+    let transport = Arc::new(StalledRefreshTransport {
+        authorizes: AtomicUsize::new(0),
+        api_calls: AtomicUsize::new(0),
+        barrier: tokio::sync::Barrier::new(16),
+    });
+    let policy = RetryPolicy {
+        api_tries: 1,
+        ..Default::default()
+    };
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .transport(transport.clone())
+            .retry_policy(policy)
+            .danger_accept_any_host(),
+    )
+    .await
+    .unwrap();
+    let results = futures_util::future::join_all((0..16).map(|_| {
+        let client = client.clone();
+        async move { client.send_api("b2_list_buckets", empty_body()).await }
+    }))
+    .await;
+    for result in results {
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::RefreshStalled);
+    }
+    assert_eq!(transport.authorizes.load(Ordering::SeqCst), 2);
+    client
+        .clone()
+        .send_api("b2_list_buckets", empty_body())
+        .await
+        .unwrap();
+    assert_eq!(transport.authorizes.load(Ordering::SeqCst), 3);
 }
 
 #[cfg(feature = "unstable-data-plane")]
