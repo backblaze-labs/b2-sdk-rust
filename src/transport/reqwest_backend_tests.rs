@@ -284,6 +284,47 @@ async fn response_consumer_pause_then_steady_chunks_does_not_count_as_idle() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn download_body_with_steady_progress_outlasts_idle_timeout() {
+    use crate::transport::{HostPolicy, HttpTransport};
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(peer.read(&mut request).await.unwrap() > 0);
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        for _ in 0..12 {
+            peer.write_all(b"x").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .timeout_transfer(Duration::from_millis(30))
+        .build()
+        .unwrap();
+    let request = http::Request::get(format!("http://{address}/file/bucket/name"))
+        .body(Bytes::new())
+        .unwrap();
+    let mut body = transport.execute_stream(request).await.unwrap().into_body();
+    let mut received = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(1), body.next())
+        .await
+        .expect("steady download progress must keep resetting the idle deadline")
+    {
+        received.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(received, b"xxxxxxxxxxxx");
+    server.await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn timed_body_progress_resets_idle_deadline_past_total_duration() {
     use super::{TimedBody, watch_idle};
