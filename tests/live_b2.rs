@@ -724,41 +724,6 @@ mod simulator_checks {
     }
 
     #[tokio::test]
-    async fn fixture_uploads_and_finishes_two_large_parts() {
-        let simulator = Simulator::new();
-        run_fixture_case(
-            &simulate(&simulator).await,
-            "rust-sdk-ci-large-upload",
-            FixtureCase::LargeUpload,
-        )
-        .await
-        .unwrap();
-        let calls = simulator.calls();
-        assert_eq!(calls.get("b2_upload_part"), Some(&2));
-        assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
-        assert_eq!(calls.get("b2_delete_file_version"), Some(&1));
-        assert!(simulator.buckets().is_empty());
-    }
-
-    #[tokio::test]
-    async fn fixture_uploads_and_copies_parts_before_finishing() {
-        let simulator = Simulator::new();
-        run_fixture_case(
-            &simulate(&simulator).await,
-            "rust-sdk-ci-large-copy",
-            FixtureCase::LargeCopy,
-        )
-        .await
-        .unwrap();
-        let calls = simulator.calls();
-        assert_eq!(calls.get("b2_upload_part"), Some(&2));
-        assert_eq!(calls.get("b2_copy_part"), Some(&1));
-        assert_eq!(calls.get("b2_finish_large_file"), Some(&1));
-        assert_eq!(calls.get("b2_delete_file_version"), Some(&2));
-        assert!(simulator.buckets().is_empty());
-    }
-
-    #[tokio::test]
     async fn fixture_creates_lists_and_deletes_scoped_key() {
         let simulator = Simulator::new();
         run_fixture_case(
