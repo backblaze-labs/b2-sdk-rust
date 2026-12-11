@@ -42,7 +42,16 @@ impl HttpTransport for StopTrackingAtTransport {
         request: Request<RequestBody>,
     ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
         TRACK.store(false, Ordering::SeqCst);
-        self.0.execute_upload(request)
+        Box::pin(async move {
+            let result = self.0.execute_upload(request).await;
+            TRACK.store(
+                result
+                    .as_ref()
+                    .is_ok_and(|response| !response.status().is_success()),
+                Ordering::SeqCst,
+            );
+            result
+        })
     }
 }
 
