@@ -1513,6 +1513,60 @@ struct StalledRefreshTransport {
     barrier: tokio::sync::Barrier,
 }
 
+#[test]
+fn refresh_restarts_persistence_worker_after_original_runtime_drops() {
+    #[derive(Debug)]
+    struct ExpireOnce {
+        authorizes: AtomicUsize,
+        api_calls: AtomicUsize,
+    }
+    impl HttpTransport for ExpireOnce {
+        fn execute(
+            &self,
+            request: Request<Bytes>,
+        ) -> BoxFuture<'_, Result<Response<Bytes>, TransportError>> {
+            Box::pin(async move {
+                if request.uri().path().ends_with("b2_authorize_account") {
+                    self.authorizes.fetch_add(1, Ordering::SeqCst);
+                    return Ok(reply(200, Bytes::from_static(MASTER.as_bytes())));
+                }
+                let call = self.api_calls.fetch_add(1, Ordering::SeqCst);
+                if call == 0 {
+                    Ok(reply(401, expired_401_body()))
+                } else {
+                    Ok(reply(200, Bytes::from_static(b"{}")))
+                }
+            })
+        }
+    }
+    let transport = Arc::new(ExpireOnce {
+        authorizes: AtomicUsize::new(0),
+        api_calls: AtomicUsize::new(0),
+    });
+    let first = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = first.block_on(Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .with_transport(transport.clone())
+            .with_danger_accept_any_host(),
+    ))
+    .unwrap();
+    drop(first);
+    let second = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    second
+        .block_on(client.send_api("b2_list_buckets", empty_body()))
+        .unwrap();
+    assert_eq!(transport.authorizes.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.api_calls.load(Ordering::SeqCst), 2);
+}
+
 impl HttpTransport for StalledRefreshTransport {
     fn execute(
         &self,
