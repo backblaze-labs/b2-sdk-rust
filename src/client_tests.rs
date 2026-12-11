@@ -34,6 +34,74 @@ fn configurable_timeouts_reject_zero_and_custom_transport_conflicts() {
     assert_eq!(error.kind(), ErrorKind::InvalidConfig);
     assert!(error.to_string().contains("custom transport"));
 }
+
+#[cfg(all(feature = "reqwest-backend", feature = "unstable-data-plane"))]
+#[tokio::test]
+async fn client_options_transfer_timeout_reaches_builtin_transport() {
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut auth, _) = listener.accept().await.unwrap();
+        let mut bytes = [0u8; 4096];
+        auth.read(&mut bytes).await.unwrap();
+        let base = format!("http://{address}");
+        let authorization = MASTER
+            .replace("https://api000.backblazeb2.com", &base)
+            .replace("https://f000.backblazeb2.com", &base)
+            .replace("https://s3.us-west-000.backblazeb2.com", &base);
+        auth.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                authorization.len(),
+                authorization
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let (mut download, _) = listener.accept().await.unwrap();
+        download.read(&mut bytes).await.unwrap();
+        download
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\na")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    });
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new()
+            .with_api_base(format!("http://{address}"))
+            .with_danger_accept_any_host()
+            .timeout_transfer(Duration::from_millis(30)),
+    )
+    .await
+    .unwrap();
+    let mut body = client
+        .download_response(
+            Method::GET,
+            "/file/bucket/name",
+            None,
+            None,
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap()
+        .into_body();
+    assert_eq!(
+        body.next().await.unwrap().unwrap(),
+        Bytes::from_static(b"a")
+    );
+    let error = tokio::time::timeout(Duration::from_millis(300), body.next())
+        .await
+        .expect("configured timeout must fire before the outer bound")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(Error::from(error).kind(), ErrorKind::Timeout);
+    server.abort();
+}
 const SINGLE: &str = include_str!("../tests/fixtures/v4/authorize_account_single_bucket.json");
 const MULTI: &str = include_str!("../tests/fixtures/v4/authorize_account_multi_bucket.json");
 const DELETED: &str = include_str!("../tests/fixtures/v4/authorize_account_deleted_bucket.json");
