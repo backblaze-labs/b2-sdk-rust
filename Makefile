@@ -41,7 +41,7 @@ review-metrics:
 # A PR that changes library code (src/ outside tests, or Cargo.toml) must add a changelog fragment.
 changelog-check:
 	@git rev-parse --verify --quiet $(BASE_REF) > /dev/null || { echo "BASE_REF $(BASE_REF) not found; run 'git fetch origin' or pass BASE_REF=<ref>."; exit 1; }
-	@if git diff --name-only $(BASE_REF)...HEAD -- src Cargo.toml ':!src/**/tests/**' ':!src/**/tests.rs' | grep -q .; then \
+	@if git diff --name-only $(BASE_REF)...HEAD -- src Cargo.toml ':!src/**/tests/**' ':!src/**/tests.rs' ':!src/*_tests.rs' ':!src/**/*_tests.rs' |  grep -q .; then \
 		git diff --name-only --diff-filter=A $(BASE_REF)...HEAD -- '.changes/unreleased/*.yaml' '.changes/v*.md' | grep -q . \
 		|| { echo "No changelog entry: run 'make changelog-new' (or label the PR skip-changelog)."; exit 1; }; \
 	fi

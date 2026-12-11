@@ -26,6 +26,8 @@ class Tiers(unittest.TestCase):
     def test_change_sets_tier(self):
         self.assertEqual(tier(["docs/a.md", ".changes/unreleased/x.yaml"])[0], "low")
         self.assertEqual(tier(["src/auth/tests.rs"])[0], "low")
+        self.assertEqual(tier(["src/secret_tests.rs"])[0], "low")
+        self.assertEqual(tier(["src/auth/token_tests.rs"])[0], "low")
         self.assertEqual(tier(["src/lib.rs", "README.md"])[0], "medium")
         self.assertEqual(tier(["src/http/client.rs"])[0], "high")
         self.assertEqual(tier(["README.md", ".github/workflows/ci.yml"])[0], "high")

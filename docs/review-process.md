@@ -16,7 +16,7 @@ author, with no rise in reverts. Instead of asking "did a human read the code?",
 ask "what could go wrong, and which check, automated or human, should catch it?".
 
 [`REVIEW.md`](../REVIEW.md) is the reviewer-facing contract. This file is the
-system around it. Items marked **admin** need a repo admin and are listed in the
+system around it. The active rulesets require one approval, pull requests, linear history, and prohibit deletion and force pushes; checks and conversation resolution are not enforced. Items marked **admin** need a repo admin and are listed in the
 [setup checklist](#repo-admin-setup).
 
 ## The layers
@@ -25,10 +25,10 @@ system around it. Items marked **admin** need a repo admin and are listed in the
 |---|---|---|
 | 1 | Verification before the PR | `make verify` (the CI mirror); the rustfmt hook and the `cargo publish` gate in [`.claude/settings.json`](../.claude/settings.json); `/code-review`, `/security-review`, `/simplify` or the [`reviewer`](../.claude/agents/reviewer.md) and [`verifier`](../.claude/agents/verifier.md) subagents in a fresh context; [`AGENTS.md`](../AGENTS.md) kept short. |
 | 2 | AI review on every PR | `claude-review` in [`ai-review.yml`](../.github/workflows/ai-review.yml), following the REVIEW.md contract. Or managed Code Review for Claude Code at **Deep** depth (**admin**): this SDK holds credentials, so one missed bug is expensive. |
-| 3 | Security review on every PR | `security-review` in `ai-review.yml`, guided by [`security-review-instructions.txt`](../.github/security-review-instructions.txt); CodeQL, `cargo-audit` and zizmor. Open findings block merge through required conversation resolution. |
-| 4 | Blocking automated checks | `verify`, `changelog`, `review-risk`, `security-review`, `cargo-audit`, `zizmor`, CodeQL, all required by [`.github/rulesets/main.json`](../.github/rulesets/main.json) (**admin**). The PR template asks for Testing, Risk and How to revert; the person who directed the change signs off. |
-| 5 | Risk-tiered human approval | The `review-risk` check with [`.github/review-policy.json`](../.github/review-policy.json) (see [Risk tiers](#risk-tiers)); [`CODEOWNERS`](../.github/CODEOWNERS) for paths that always need a person. |
-| 6 | Merge queue and staged release | The ruleset's merge queue re-runs checks on `main` plus the change (**admin**); every required workflow has a `merge_group` trigger. New behavior ships behind an `unstable-*` Cargo feature, releases go out as `-rc` first, and `cargo yank` plus a patch is the rollback ([RELEASE.md](../RELEASE.md)). |
+| 3 | Security review on every PR | `security-review` in `ai-review.yml`, guided by [`security-review-instructions.txt`](../.github/security-review-instructions.txt); CodeQL, `cargo-audit` and zizmor. Review findings require human resolution; the active rulesets do not enforce conversation resolution. |
+| 4 | Blocking automated checks | `verify`, `changelog`, `review-risk`, `security-review`, `cargo-audit`, `zizmor`, CodeQL, listed as required in the proposed [`.github/rulesets/main.json`](../.github/rulesets/main.json), but not currently required by the active GitHub rulesets. The PR template asks for Testing, Risk and How to revert; the person who directed the change signs off. |
+| 5 | Risk-tiered human approval | The `review-risk` check (not currently a required check) with [`.github/review-policy.json`](../.github/review-policy.json) (see [Risk tiers](#risk-tiers)); [`CODEOWNERS`](../.github/CODEOWNERS) for paths that always need a person. |
+| 6 | Merge queue and staged release | The proposed ruleset enables a merge queue and workflows support `merge_group`; the active rulesets currently have no merge queue or required status checks. New behavior ships behind an `unstable-*` Cargo feature, releases go out as `-rc` first, and `cargo yank` plus a patch is the rollback ([RELEASE.md](../RELEASE.md)). |
 | 7 | Detection and improvement | Weekly [`review-metrics`](../.github/workflows/review-metrics.yml) with the revert guardrail and a circuit breaker; [`nightly-review`](../.github/workflows/nightly-review.yml) over existing code; [`reviewer-evals`](../.github/workflows/reviewer-evals.yml) built from past bugs. Every revert or incident asks which layer should have caught it. |
 
 ## Risk tiers
@@ -40,7 +40,7 @@ takes the PR's riskiest file:
 
 | Tier | Paths (summary) | Human approvals |
 |---|---|---|
-| low | docs, `intent/`, examples, changelog fragments, tests | 0 once automated review and checks are green |
+| low | docs, examples, changelog fragments, tests | 0 once automated review and checks are green |
 | medium | other `src/`, `REVIEW.md`, `AGENTS.md`, agent configuration | 1 |
 | high | CI workflows, review policy, rulesets, agent hooks, `scripts/`, `evals/`, `Cargo.toml`, `.changie.yaml`, `src/auth`, `src/http`, `src/raw`, `src/s3`, `src/partner` | 2 |
 
