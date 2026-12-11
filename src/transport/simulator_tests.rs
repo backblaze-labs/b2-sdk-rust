@@ -89,7 +89,7 @@ async fn download(
 }
 
 #[tokio::test]
-async fn client_authorizes_against_simulator() {
+async fn configured_simulator_authorization_wire_response() {
     let sim = Simulator::with_credentials("key-id", "secret");
     let r = raw(
         &sim,
@@ -120,7 +120,26 @@ async fn client_authorizes_against_simulator() {
 }
 
 #[tokio::test]
-async fn configured_simulator_rejects_swapped_basic_credentials() {
+async fn configured_simulator_client_checks_credential_order() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let options = || {
+        crate::ClientOptions::new()
+            .with_transport(std::sync::Arc::new(sim.clone()))
+            .with_danger_accept_any_host()
+    };
+    assert!(
+        crate::Client::new("key-id", "secret", options())
+            .await
+            .is_ok()
+    );
+    let error = crate::Client::new("secret", "key-id", options())
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(401));
+}
+
+#[tokio::test]
+async fn simulator_rejects_swapped_basic_credentials() {
     let sim = Simulator::with_credentials("key-id", "secret");
     let response = raw(
         &sim,
@@ -302,8 +321,8 @@ async fn configured_simulator_rejects_account_token_for_file_upload() {
 }
 
 #[tokio::test]
-async fn configured_simulator_rejects_upload_without_content_type() {
-    let sim = Simulator::with_credentials("key-id", "secret");
+async fn simulator_rejects_upload_without_content_type() {
+    let sim = Simulator::new();
     let bucket = sim.seed("missing-content-type");
     let sha = hex_sha1(b"abc");
     let response = raw(
@@ -332,8 +351,8 @@ async fn configured_simulator_rejects_upload_without_content_type() {
 }
 
 #[tokio::test]
-async fn configured_simulator_rejects_missing_and_wrong_upload_lengths() {
-    let sim = Simulator::with_credentials("key-id", "secret");
+async fn simulator_rejects_missing_and_wrong_upload_lengths() {
+    let sim = Simulator::new();
     let bucket = sim.seed("wrong-length");
     let sha = hex_sha1(b"abc");
     for length in [None, Some("2"), Some("invalid")] {
@@ -368,8 +387,8 @@ async fn configured_simulator_rejects_missing_and_wrong_upload_lengths() {
 }
 
 #[tokio::test]
-async fn configured_simulator_rejects_wrong_part_length() {
-    let sim = Simulator::with_credentials("key-id", "secret");
+async fn simulator_rejects_wrong_part_length() {
+    let sim = Simulator::new();
     let bucket = sim.seed("wrong-part-length");
     let file_id = start_large(&sim, &bucket, "f").await;
     let sha = hex_sha1(b"abc");
@@ -395,8 +414,8 @@ async fn configured_simulator_rejects_wrong_part_length() {
 }
 
 #[tokio::test]
-async fn configured_simulator_rejects_wrong_methods() {
-    let sim = Simulator::with_credentials("key-id", "secret");
+async fn simulator_rejects_wrong_methods() {
+    let sim = Simulator::new();
     let bucket = sim.seed("wrong-method");
     let response = raw(
         &sim,
@@ -425,8 +444,8 @@ async fn configured_simulator_rejects_wrong_methods() {
 }
 
 #[tokio::test]
-async fn configured_simulator_rejects_large_file_start_without_content_type() {
-    let sim = Simulator::with_credentials("key-id", "secret");
+async fn simulator_rejects_large_file_start_without_content_type() {
+    let sim = Simulator::new();
     let bucket = sim.seed("missing-large-type");
     let response = api(
         &sim,
