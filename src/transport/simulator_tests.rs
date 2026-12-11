@@ -1,5 +1,7 @@
 use super::*;
 use crate::types::auth::AuthorizeAccountResponse;
+use crate::types::bucket::ListBucketsResponse;
+use crate::types::error_body::ErrorBody;
 use crate::types::file_wire::ListFileNamesResponse;
 #[cfg(feature = "unstable-data-plane")]
 use crate::types::upload::UploadUrlResponse;

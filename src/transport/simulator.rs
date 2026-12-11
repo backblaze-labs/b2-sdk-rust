@@ -2,14 +2,16 @@
 //!
 //! Answers a subset of `/b2api/v4/` and v3 key creation from in-memory state. Not for production use.
 //!
-//! **Non-enforcement:** any non-empty HTTP Basic credentials authorize, and application-key
-//! capabilities, cryptographic encryption, replication, CORS and lifecycle are stored or ignored,
+//! [`Simulator::new`] accepts any non-empty HTTP Basic credentials; [`Simulator::with_credentials`]
+//! checks the exact base64 `keyId:key` pair. Application-key capabilities, cryptographic encryption,
+//! replication, CORS and lifecycle are stored or ignored,
 //! never enforced. Upload-time retention, legal holds, updates and protected deletion are modeled
 //! per version. Retention updates enforce transition rules. SSE-B2 mode and algorithm metadata and customer-key
 //! checksums are validated and bucket defaults are inherited, but data is not encrypted.
 //! Synthetic download grants enforce bucket, prefix and expiry without real cryptographic signatures.
 //! Notification rules are stored and validated; webhooks are never delivered.
-//! The simulator's account token is required for other calls. Passing tests do not prove real B2 behavior.
+//! Account, whole-file upload and part-upload endpoints require distinct simulator token kinds.
+//! Passing tests do not prove real B2 behavior.
 //!
 //! URLs it issues point at `http://b2sim.invalid`, so a real client needs the `danger_` host
 //! allowlist override from `foundation/transport-auth`.
@@ -19,8 +21,7 @@
 
 use super::{BoxFuture, HttpTransport, ResponseBody, TransportError};
 use crate::codec;
-use crate::types::bucket::{Bucket, ListBucketsResponse};
-use crate::types::error_body::ErrorBody;
+use crate::types::bucket::{Bucket, ReadAuthorized};
 use crate::types::file_wire::FileVersion;
 use crate::types::{
     AccountId, B2TimestampMillis, BucketId, BucketType, ContentSha1, Encryption,
@@ -426,16 +427,76 @@ fn ok_json(value: &impl serde::Serialize) -> Handled {
 }
 
 fn err(status: u16, code: &str, message: impl Into<String>) -> Reply {
-    let body = ErrorBody {
-        status: Some(status.into()),
-        code: Some(code.into()),
-        message: Some(message.into()),
-    };
     respond(
         status,
         "application/json",
-        serde_json::to_vec(&body).unwrap().into(),
+        json!({"status":status,"code":code,"message":message.into()})
+            .to_string()
+            .into(),
     )
+}
+
+fn encryption_wire(encryption: &Encryption) -> Value {
+    match encryption {
+        Encryption::None => json!({"mode":"none","algorithm":null}),
+        Encryption::SseB2(_) => json!({"mode":"SSE-B2","algorithm":"AES256"}),
+        Encryption::SseC(_) => json!({"mode":"SSE-C","algorithm":"AES256"}),
+        Encryption::Unknown(mode) => json!({"mode":mode,"algorithm":null}),
+    }
+}
+
+fn readable_wire(setting: &ReadAuthorized) -> Value {
+    json!({"isClientAuthorizedToRead":setting.is_client_authorized_to_read,"value":setting.value})
+}
+
+fn bucket_wire(bucket: &Bucket) -> Value {
+    let mut wire = json!({
+        "accountId":bucket.account_id.as_str(),
+        "bucketId":bucket.bucket_id.as_str(),
+        "bucketName":bucket.bucket_name,
+        "bucketType":bucket.bucket_type.as_str(),
+        "bucketInfo":bucket.bucket_info,
+        "corsRules":bucket.cors_rules,
+        "lifecycleRules":bucket.lifecycle_rules,
+        "revision":bucket.revision,
+    });
+    if let Some(value) = &bucket.default_server_side_encryption {
+        wire["defaultServerSideEncryption"] =
+            json!({"isClientAuthorizedToRead":true,"value":encryption_wire(value)});
+    }
+    if let Some(value) = &bucket.file_lock_configuration {
+        wire["fileLockConfiguration"] = readable_wire(value);
+    }
+    if let Some(value) = &bucket.replication_configuration {
+        wire["replicationConfiguration"] = readable_wire(value);
+    }
+    wire
+}
+
+fn file_wire(version: &FileVersion) -> Value {
+    let mut wire = json!({
+        "accountId":version.account_id.as_str(),
+        "action":version.action.as_str(),
+        "bucketId":version.bucket_id.as_str(),
+        "contentLength":version.content_length,
+        "contentMd5":version.content_md5,
+        "contentSha1":version.content_sha1.to_string(),
+        "contentType":version.content_type,
+        "fileId":version.file_id.as_str(),
+        "fileInfo":version.file_info,
+        "fileName":version.file_name,
+        "uploadTimestamp":version.upload_timestamp.0,
+    });
+    if let Some(value) = &version.server_side_encryption {
+        wire["serverSideEncryption"] = encryption_wire(value);
+    }
+    if let Some(value) = &version.file_retention {
+        wire["fileRetention"] = readable_wire(value);
+    }
+    if let Some(value) = &version.legal_hold {
+        wire["legalHold"] = readable_wire(value);
+    }
+    wire
 }
 
 fn bad_request(message: impl Into<String>) -> Reply {
@@ -724,7 +785,7 @@ fn create_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
     let mut b = st.new_bucket(name, ty);
     apply_bucket_settings(&mut b, &v)?;
     st.register_bucket(b.clone());
-    ok_json(&b)
+    ok_json(&bucket_wire(&b))
 }
 
 /// Stores the settable bucket fields; they are echoed, never enforced.
@@ -793,7 +854,7 @@ fn list_buckets(st: &mut State, req: &Request<Bytes>) -> Handled {
         .cloned()
         .collect();
     buckets.sort_by(|a, b| a.bucket_name.cmp(&b.bucket_name));
-    ok_json(&ListBucketsResponse { buckets })
+    ok_json(&json!({"buckets":buckets.iter().map(bucket_wire).collect::<Vec<_>>()}))
 }
 
 fn update_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
@@ -815,7 +876,7 @@ fn update_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
     apply_bucket_settings(&mut b, &v)?;
     b.revision += 1;
     st.buckets[i] = b.clone();
-    ok_json(&b)
+    ok_json(&bucket_wire(&b))
 }
 
 fn delete_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
@@ -832,7 +893,7 @@ fn delete_bucket(st: &mut State, req: &Request<Bytes>) -> Handled {
         ));
     }
     st.notification_rules.remove(&id);
-    ok_json(&st.buckets.remove(i))
+    ok_json(&bucket_wire(&st.buckets.remove(i)))
 }
 
 fn notification_error(code: &str) -> Reply {
@@ -1399,7 +1460,7 @@ fn upload_file(st: &mut State, req: &Request<Bytes>) -> Handled {
             data,
             seq,
         });
-    ok_json(&version)
+    ok_json(&file_wire(&version))
 }
 
 fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
@@ -1499,7 +1560,7 @@ fn start_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
             parts: BTreeMap::new(),
         },
     );
-    ok_json(&version)
+    ok_json(&file_wire(&version))
 }
 
 fn unfinished_value(id: &str, large: &LargeFile) -> Value {
@@ -1507,8 +1568,10 @@ fn unfinished_value(id: &str, large: &LargeFile) -> Value {
     json!({"accountId":ACCOUNT_ID,"action":"start","bucketId":large.bucket_id,
         "contentLength":0,"contentMd5":null,"contentSha1":"none","contentType":large.content_type,
         "fileId":id,"fileInfo":large.file_info,"fileName":large.file_name,
-        "serverSideEncryption":encryption,"fileRetention":large.file_retention,
-        "legalHold":large.legal_hold,"uploadTimestamp":large.upload_timestamp})
+        "serverSideEncryption":encryption_wire(encryption),
+        "fileRetention":large.file_retention.as_deref().map(readable_wire),
+        "legalHold":large.legal_hold.as_deref().map(readable_wire),
+        "uploadTimestamp":large.upload_timestamp.0})
 }
 
 fn resume_request(req: &Request<Bytes>, numeric: &[&str]) -> Result<Value, Reply> {
@@ -1619,7 +1682,7 @@ fn list_parts(st: &State, req: &Request<Bytes>) -> Handled {
     let mut entries = large.parts.range(start..);
     let mut parts = Vec::new();
     for (number, (data, sha, uploaded)) in entries.by_ref().take(limit) {
-        parts.push(json!({"fileId":id,"partNumber":number,"contentLength":data.len(),"contentSha1":sha,"contentMd5":null,"serverSideEncryption":large.encryption,"uploadTimestamp":uploaded}));
+        parts.push(json!({"fileId":id,"partNumber":number,"contentLength":data.len(),"contentSha1":sha,"contentMd5":null,"serverSideEncryption":large.encryption.as_ref().map(encryption_wire),"uploadTimestamp":uploaded.0}));
     }
     let next = entries.next().map(|(number, _)| *number);
     ok_json(&json!({"parts":parts,"nextPartNumber":next}))
@@ -1662,7 +1725,7 @@ fn upload_part(st: &mut State, req: &Request<Bytes>) -> Handled {
         "partNumber": n,
         "contentLength": len,
         "contentSha1": sha,
-        "uploadTimestamp": uploaded,
+        "uploadTimestamp": uploaded.0,
     }))
 }
 
@@ -1729,7 +1792,7 @@ fn finish_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
             data: data.into(),
             seq,
         });
-    ok_json(&version)
+    ok_json(&file_wire(&version))
 }
 
 fn cancel_large_file(st: &mut State, req: &Request<Bytes>) -> Handled {
@@ -1968,7 +2031,7 @@ fn copy_file(st: &mut State, req: &Request<Bytes>) -> Handled {
         data,
         seq,
     });
-    ok_json(&version)
+    ok_json(&file_wire(&version))
 }
 
 fn copy_part(st: &mut State, req: &Request<Bytes>) -> Handled {
@@ -2019,12 +2082,12 @@ fn copy_part(st: &mut State, req: &Request<Bytes>) -> Handled {
         .parts
         .insert(part, (data, sha.clone(), uploaded));
     ok_json(
-        &json!({"fileId": large_id, "partNumber": part, "contentLength": length, "contentSha1": sha, "uploadTimestamp": uploaded}),
+        &json!({"fileId": large_id, "partNumber": part, "contentLength": length, "contentSha1": sha, "uploadTimestamp": uploaded.0}),
     )
 }
 
 fn hide_marker_value(version: &FileVersion) -> Value {
-    let mut marker = serde_json::to_value(version).unwrap();
+    let mut marker = file_wire(version);
     marker["contentSha1"] = Value::Null;
     marker
 }
@@ -2285,7 +2348,7 @@ fn list_files(st: &mut State, req: &Request<Bytes>, versions: bool) -> Handled {
         .iter()
         .map(|r| match r {
             Row::File(f) if f.version.action == FileAction::Hide => hide_marker_value(&f.version),
-            Row::File(f) => serde_json::to_value(&f.version).unwrap(),
+            Row::File(f) => file_wire(&f.version),
             Row::Folder(n) => json!({
                 "accountId": ACCOUNT_ID, "action": "folder", "bucketId": bucket_id,
                 "contentLength": 0, "contentMd5": null, "contentSha1": null,
@@ -2298,7 +2361,10 @@ fn list_files(st: &mut State, req: &Request<Bytes>, versions: bool) -> Handled {
     let (next_name, next_id) = match rest.first() {
         None => (Value::Null, Value::Null),
         Some(Row::Folder(n)) => (json!(n), Value::Null),
-        Some(Row::File(f)) => (json!(f.version.file_name), json!(f.version.file_id)),
+        Some(Row::File(f)) => (
+            json!(f.version.file_name),
+            json!(f.version.file_id.as_str()),
+        ),
     };
     let mut out = json!({"files": entries, "nextFileName": next_name});
     if versions {
@@ -2316,7 +2382,7 @@ fn get_file_info(st: &mut State, req: &Request<Bytes>) -> Handled {
     if f.version.action == FileAction::Hide {
         return ok_json(&hide_marker_value(&f.version));
     }
-    ok_json(&f.version)
+    ok_json(&file_wire(&f.version))
 }
 
 fn bucket_lock_enabled(bucket: &Bucket) -> bool {
