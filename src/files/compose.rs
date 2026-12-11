@@ -168,6 +168,13 @@ impl FilesClient {
     /// Explicit failures and cooperative cancellation await bounded cleanup while the upload can
     /// still be known to be unfinished. If cleanup fails or times out, the error exposes its ID
     /// via [`Error::orphaned_file_id`]; pass it to [`FilesClient::cancel_large_file`].
+    /// ```no_run
+    /// # async fn cleanup(files: &b2_sdk::files::FilesClient, error: &b2_sdk::Error) -> Result<(), b2_sdk::Error> {
+    /// if let Some(id) = error.orphaned_file_id() {
+    ///     files.cancel_large_file(id).await?;
+    /// }
+    /// # Ok(()) }
+    /// ```
     /// Before finish begins, drop or panic triggers best-effort cleanup on the captured runtime.
     /// A lost start or finish response can leave the remote outcome unknown. If finish may have
     /// committed, including after an HTTP 500, 502, or 504, the SDK skips cleanup and returns the
