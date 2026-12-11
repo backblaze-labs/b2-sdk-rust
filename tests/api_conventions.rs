@@ -7,13 +7,9 @@ use std::error::Error as _;
 
 #[test]
 fn foundation_errors_use_root_classification() {
-    let errors: [(Error, ErrorKind); 4] = [
+    let errors: [(Error, ErrorKind); 3] = [
         (BucketId::new("").unwrap_err(), ErrorKind::InvalidConfig),
         (BucketName::new("").unwrap_err(), ErrorKind::InvalidConfig),
-        (
-            b2_sdk::codec::encode_file_name("").unwrap_err(),
-            ErrorKind::InvalidConfig,
-        ),
         (
             Sha1Digest::from_hex("bad").unwrap_err(),
             ErrorKind::Serialization,

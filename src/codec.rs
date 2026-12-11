@@ -122,20 +122,18 @@ mod tests {
             ("%c", "malformed percent escape"),
             ("%FF", "decoded value is not UTF-8"),
         ] {
-            assert!(matches!(
-                decode_info(encoded),
-                Err(CoreError::InvalidConfig(message)) if message == expected
-            ));
+            let error = decode_info(encoded).unwrap_err();
+            assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+            assert_eq!(error.message(), expected);
         }
     }
 
     #[test]
     fn decoded_file_name_cannot_be_empty_but_file_info_can() {
         assert_eq!(decode_info("").unwrap(), "");
-        assert!(matches!(
-            decode_file_name(""),
-            Err(CoreError::InvalidConfig(message)) if message == "file name must not be empty"
-        ));
+        let error = decode_file_name("").unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::InvalidConfig);
+        assert_eq!(error.message(), "file name must not be empty");
     }
 
     #[cfg(feature = "unstable-data-plane")]
@@ -195,16 +193,16 @@ mod tests {
     #[test]
     fn r6_length_boundary() {
         assert!(encode_file_name(&"a".repeat(1024)).is_ok());
-        assert!(matches!(
-            encode_file_name(&"a".repeat(1025)),
-            Err(CoreError::InvalidConfig(_))
-        ));
+        assert_eq!(
+            encode_file_name(&"a".repeat(1025)).unwrap_err().kind(),
+            crate::ErrorKind::InvalidConfig
+        );
         // Decoded length counts, not encoded length: 1,024 'a' as %61 is fine, 1,025 is not.
         assert!(decode_file_name(&"%61".repeat(1024)).is_ok());
-        assert!(matches!(
-            decode_file_name(&"%61".repeat(1025)),
-            Err(CoreError::InvalidConfig(_))
-        ));
+        assert_eq!(
+            decode_file_name(&"%61".repeat(1025)).unwrap_err().kind(),
+            crate::ErrorKind::InvalidConfig
+        );
         // Multibyte: 512 two-byte chars is exactly 1,024 bytes.
         assert!(encode_file_name(&"ü".repeat(512)).is_ok());
         assert!(encode_file_name(&"ü".repeat(513)).is_err());
@@ -212,17 +210,18 @@ mod tests {
 
     #[test]
     fn r6_empty_and_malformed() {
-        assert!(matches!(
-            encode_file_name(""),
-            Err(CoreError::InvalidConfig(_))
-        ));
-        assert!(matches!(
-            decode_file_name(""),
-            Err(CoreError::InvalidConfig(_))
-        ));
+        assert_eq!(
+            encode_file_name("").unwrap_err().kind(),
+            crate::ErrorKind::InvalidConfig
+        );
+        assert_eq!(
+            decode_file_name("").unwrap_err().kind(),
+            crate::ErrorKind::InvalidConfig
+        );
         for bad in ["%zz", "%", "%4", "a%4", "%G1", "%FF"] {
-            assert!(
-                matches!(decode_file_name(bad), Err(CoreError::InvalidConfig(_))),
+            assert_eq!(
+                decode_file_name(bad).unwrap_err().kind(),
+                crate::ErrorKind::InvalidConfig,
                 "{bad}"
             );
             assert!(decode_info(bad).is_err(), "{bad}");
