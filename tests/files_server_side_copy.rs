@@ -1,7 +1,9 @@
 #![cfg(feature = "unstable-data-plane")]
 #[cfg(feature = "reqwest-backend")]
 use b2_sdk::ErrorKind;
-use b2_sdk::files::copy::{CopyMetadata, CopyOptions};
+use b2_sdk::files::copy::CopyMetadata;
+#[cfg(feature = "reqwest-backend")]
+use b2_sdk::files::copy::CopyOptions;
 #[cfg(feature = "reqwest-backend")]
 use b2_sdk::types::{BucketId, FileId};
 #[cfg(feature = "reqwest-backend")]
