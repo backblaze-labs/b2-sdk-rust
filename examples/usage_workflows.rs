@@ -24,9 +24,9 @@ mod workflows {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let source = UploadFile::open(path).await?;
         let options = UploadOptions::default()
-            .part_size(10_000_000)
-            .concurrency(2)
-            .resume(true);
+            .with_part_size(10_000_000)
+            .with_concurrency(2)
+            .with_resume(true);
         let result = client.files().upload(bucket, name, source, options).await?;
         println!(
             "Whole-file verification: {:?}",
@@ -41,7 +41,7 @@ mod workflows {
         use b2_sdk::files::download::DownloadOptions;
         use tokio::io::AsyncReadExt;
         let options =
-            DownloadOptions::default().progress(|done, total| println!("{done} / {total}"));
+            DownloadOptions::default().with_progress(|done, total| println!("{done} / {total:?}"));
         let mut reader = client.files().download_by_id(id, options).await?;
         let mut body = Vec::new();
         reader.read_to_end(&mut body).await?;
@@ -60,7 +60,9 @@ mod workflows {
         use futures_util::StreamExt;
         let stream = client.files().list_names(
             bucket,
-            ListOptions::default().prefix("docs/").page_size(100),
+            ListOptions::default()
+                .with_prefix("docs/")
+                .with_page_size(100),
         )?;
         futures_util::pin_mut!(stream);
         while let Some(entry) = stream.next().await {
@@ -121,8 +123,8 @@ mod workflows {
     ) -> Result<(), b2_sdk::sync::SyncError> {
         use b2_sdk::sync::{Comparator, SyncOptions, sync};
         let options = SyncOptions::default()
-            .compare(Comparator::Sha1)
-            .dry_run(true);
+            .with_compare(Comparator::Sha1)
+            .with_dry_run(true);
         let result = sync(client, bucket, "backup/", root, options).await?;
         println!(
             "Would upload {} files; skip {}",
@@ -154,7 +156,7 @@ mod workflows {
     ) -> Result<(), Error> {
         use b2_sdk::encryption::SseCustomerKey;
         use bytes::Bytes;
-        let options = UploadOptions::default().customer_key(SseCustomerKey::new(key));
+        let options = UploadOptions::default().with_customer_key(SseCustomerKey::new(key));
         client
             .files()
             .upload(
@@ -197,7 +199,8 @@ mod workflows {
     async fn session(id: String, key: String, path: &Path) -> Result<Client, Error> {
         use b2_sdk::{ClientOptions, FileSessionStore};
         use std::sync::Arc;
-        let options = ClientOptions::new().session_store(Arc::new(FileSessionStore::new(path)));
+        let options =
+            ClientOptions::new().with_session_store(Arc::new(FileSessionStore::new(path)));
         Client::new(id, key, options).await
     }
     // END session

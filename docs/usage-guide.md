@@ -131,7 +131,7 @@ use std::path::Path;
 
 async fn upload(client: &Client, bucket: &BucketId, path: &Path, name: &str) -> Result<(), Box<dyn std::error::Error>> {
     let source = UploadFile::open(path).await?;
-    let options = UploadOptions::default().part_size(10_000_000).concurrency(2).resume(true);
+    let options = UploadOptions::default().with_part_size(10_000_000).with_concurrency(2).with_resume(true);
     let result = client.files().upload(bucket, name, source, options).await?;
     println!("Whole-file verification: {:?}", result.whole_file_verification());
     Ok(())
@@ -140,7 +140,7 @@ async fn upload(client: &Client, bucket: &BucketId, path: &Path, name: &str) -> 
 
 ### Resume a failed multipart upload
 
-Use `UploadOptions::resume(true)` with a replayable source and the original part layout and metadata. Resume verifies compatibility before reusing parts. SSE-C resume also needs a stable matching customer key ID. Keep the original source unchanged. An error can expose an unfinished ID through `Error::orphaned_file_id()`. [Resume implementation](../src/files/large_upload.rs)
+Use `UploadOptions::with_resume(true)` with a replayable source and the original part layout and metadata. Resume verifies compatibility before reusing parts. SSE-C resume also needs a stable matching customer key ID. Keep the original source unchanged. An error can expose an unfinished ID through `Error::orphaned_file_id()`. [Resume implementation](../src/files/large_upload.rs)
 
 Keep the original file and options stable between attempts. Resume applies to multipart uploads, and a mismatch can cause an error rather than reuse. A lost response can leave an uncertain remote outcome; inspect errors before retrying or cleaning up.
 
@@ -168,7 +168,7 @@ use std::path::Path;
 async fn download(client: &Client, id: &FileId) -> Result<(), Box<dyn std::error::Error>> {
     use b2_sdk::files::download::DownloadOptions;
     use tokio::io::AsyncReadExt;
-    let options = DownloadOptions::default().progress(|done, total| println!("{done} / {total}"));
+    let options = DownloadOptions::default().with_progress(|done, total| println!("{done} / {total:?}"));
     let mut reader = client.files().download_by_id(id, options).await?;
     let mut body = Vec::new();
     reader.read_to_end(&mut body).await?;
@@ -177,11 +177,11 @@ async fn download(client: &Client, id: &FileId) -> Result<(), Box<dyn std::error
 }
 ```
 
-The example collects the full body in memory for clarity. For large files, copy or read incrementally into an appropriate destination. `DownloadOptions::range` requests a range; range reads can leave whole-file verification unavailable. The SDK also exposes `head_by_id` and `head_by_name` for metadata without downloading the body.
+The example collects the full body in memory for clarity. For large files, copy or read incrementally into an appropriate destination. `DownloadOptions::with_range` requests a range; range reads can leave whole-file verification unavailable. The SDK also exposes `head_by_id` and `head_by_name` for metadata without downloading the body.
 
 ### Report upload and download progress
 
-`UploadOptions::progress`, `DownloadOptions::progress`, and parallel download options accept callbacks receiving bytes completed and a total. A total of `-1` means unknown. Treat callbacks as observations, not proof of completion: inspect the operation result and verification state. Avoid blocking a callback or placing credentials in progress logs.
+`UploadOptions::with_progress`, `DownloadOptions::with_progress`, and parallel download options accept callbacks receiving bytes completed and a total. The total is `Option<u64>`: `None` means unknown, and `Some(len)` is the known length (including `Some(0)` for an empty body). Treat callbacks as observations, not proof of completion: inspect the operation result and verification state. Avoid blocking a callback or placing credentials in progress logs.
 
 ## Manage files
 
@@ -197,7 +197,7 @@ use std::path::Path;
 async fn list(client: &Client, bucket: &BucketId) -> Result<(), Error> {
     use b2_sdk::files::{FileEntry, ListOptions};
     use futures_util::StreamExt;
-    let stream = client.files().list_names(bucket, ListOptions::default().prefix("docs/").page_size(100))?;
+    let stream = client.files().list_names(bucket, ListOptions::default().with_prefix("docs/").with_page_size(100))?;
     futures_util::pin_mut!(stream);
     while let Some(entry) = stream.next().await {
         match entry? {
@@ -273,7 +273,7 @@ use std::path::Path;
 
 async fn plan_sync(client: &Client, bucket: &BucketId, root: &Path) -> Result<(), b2_sdk::sync::SyncError> {
     use b2_sdk::sync::{sync, Comparator, SyncOptions};
-    let options = SyncOptions::default().compare(Comparator::Sha1).dry_run(true);
+    let options = SyncOptions::default().with_compare(Comparator::Sha1).with_dry_run(true);
     let result = sync(client, bucket, "backup/", root, options).await?;
     println!("Would upload {} files; skip {}", result.uploaded().len(), result.skipped().len());
     Ok(())
@@ -317,13 +317,13 @@ Replication configuration identifies source and destination rules and may requir
 
 ## Encrypt files server-side
 
-`UploadOptions::sse_b2()` selects SSE-B2. Omitting an upload encryption setting inherits the bucket default. Configure a bucket default with `DefaultServerSideEncryption::sse_b2()`.
+`UploadOptions::with_sse_b2()` selects SSE-B2. Omitting an upload encryption setting inherits the bucket default. Configure a bucket default with `DefaultServerSideEncryption::sse_b2()`.
 
 For SSE-C, create a `SseCustomerKey` from 32 bytes and provide it to each upload, download or keyed HEAD operation that needs it. Preserve the original secret. Copy can use separate source and destination keys. Key IDs are caller-supplied labels, not derived from the key. [Encryption API](../src/encryption.rs) · [Encryption contract](b2-contracts.md)
 
 ### SSE-B2
 
-SSE-B2 asks B2 to manage encryption keys. Use `UploadOptions::sse_b2()` for an individual upload, or configure the bucket default when appropriate. Omitting an override lets the bucket default apply.
+SSE-B2 asks B2 to manage encryption keys. Use `UploadOptions::with_sse_b2()` for an individual upload, or configure the bucket default when appropriate. Omitting an override lets the bucket default apply.
 
 ### SSE-C
 
@@ -337,7 +337,7 @@ use std::path::Path;
 async fn encrypted_upload(client: &Client, bucket: &BucketId, key: [u8; 32]) -> Result<(), Error> {
     use b2_sdk::encryption::SseCustomerKey;
     use bytes::Bytes;
-    let options = UploadOptions::default().customer_key(SseCustomerKey::new(key));
+    let options = UploadOptions::default().with_customer_key(SseCustomerKey::new(key));
     client.files().upload(bucket, "private.txt", Bytes::from_static(b"private"), options).await?;
     Ok(())
 }
@@ -347,7 +347,7 @@ Provide the same stable key ID for multipart resume when using a key ID. Losing 
 
 ## Apply Object Lock and legal hold
 
-For an Object Lock-enabled bucket, `UploadOptions::retention` and `legal_hold` set file protection. `update_retention` and `update_legal_hold` modify an existing version when the caller has permission. Governance bypass requires the explicit `BypassGovernance` marker; compliance retention and legal holds have their own service rules. Review server policy before creating protected versions. [Retention](../src/files/retention.rs) · [Legal hold](../src/files/legal_hold.rs)
+For an Object Lock-enabled bucket, `UploadOptions::with_retention` and `legal_hold` set file protection. `update_retention` and `update_legal_hold` modify an existing version when the caller has permission. Governance bypass requires the explicit `BypassGovernance` marker; compliance retention and legal holds have their own service rules. Review server policy before creating protected versions. [Retention](../src/files/retention.rs) · [Legal hold](../src/files/legal_hold.rs)
 
 Object Lock requires an appropriately configured bucket and suitable application-key capabilities. Set a retention deadline and mode deliberately, and understand whether governance bypass is permitted. Legal hold and retention are separate protections; clearing one does not necessarily remove the other. Protected versions may not be deletable during example cleanup.
 
@@ -395,7 +395,7 @@ async fn token(client: &Client, bucket: &BucketId) -> Result<(), Error> {
 
 ## Persist authorization across restarts
 
-Pass an `Arc<FileSessionStore>` to `ClientOptions::session_store` to persist authorization data. The client validates cached sessions and can reauthorize when appropriate. Treat the store as sensitive credential material and protect its path. Check `Client::take_persistence_warnings` for persistence failures after initialization. [Session stores](../src/auth/store.rs)
+Pass an `Arc<FileSessionStore>` to `ClientOptions::with_session_store` to persist authorization data. The client validates cached sessions and can reauthorize when appropriate. Treat the store as sensitive credential material and protect its path. Check `Client::take_persistence_warnings` for persistence failures after initialization. [Session stores](../src/auth/store.rs)
 
 ```rust
 use b2_sdk::{Client, Error, UploadFile, UploadOptions};
@@ -405,7 +405,7 @@ use std::path::Path;
 async fn session(id: String, key: String, path: &Path) -> Result<Client, Error> {
     use b2_sdk::{ClientOptions, FileSessionStore};
     use std::sync::Arc;
-    let options = ClientOptions::new().session_store(Arc::new(FileSessionStore::new(path)));
+    let options = ClientOptions::new().with_session_store(Arc::new(FileSessionStore::new(path)));
     Client::new(id, key, options).await
 }
 ```
@@ -426,7 +426,7 @@ Use the B2 S3 endpoint and credentials with an AWS-compatible SDK or tool for S3
 
 ## Configure reliability and security
 
-The client applies retry and authorization-refresh behavior. Upload and multipart-finish retries have operation-specific rules; check the final result. `ClientOptions::transport` injects an `HttpTransport`, and `user_agent_suffix` appends an application identifier. `danger_accept_any_host` is intended for the simulator and must not be used for production endpoints. The crate does not expose a Blazer-style verbose logging switch. Avoid logging tokens, authorized URLs, keys or untrusted response bodies. [Transport](../src/transport/mod.rs) · [Retry](../src/retry/mod.rs)
+The client applies retry and authorization-refresh behavior. Upload and multipart-finish retries have operation-specific rules; check the final result. `ClientOptions::with_transport` injects an `HttpTransport`, and `with_user_agent_suffix` appends an application identifier. `with_danger_accept_any_host` is intended for the simulator and must not be used for production endpoints. The crate does not expose a Blazer-style verbose logging switch. Avoid logging tokens, authorized URLs, keys or untrusted response bodies. [Transport](../src/transport/mod.rs) · [Retry](../src/retry/mod.rs)
 
 ### Retry behavior
 
@@ -434,7 +434,7 @@ Retries are operation-specific. A retryable error does not prove that an earlier
 
 ### Identify your traffic and supply a custom transport
 
-`ClientOptions::user_agent_suffix` identifies your application; `ClientOptions::transport` accepts an `Arc<dyn HttpTransport>`. Custom transports are responsible for honoring the trait’s streaming and error contracts. Host validation is a security boundary; do not opt into `danger_accept_any_host` for production.
+`ClientOptions::with_user_agent_suffix` identifies your application; `ClientOptions::with_transport` accepts an `Arc<dyn HttpTransport>`. Custom transports are responsible for honoring the trait’s streaming and error contracts. Host validation is a security boundary; do not opt into `with_danger_accept_any_host` for production.
 
 ### Troubleshoot with verbose logging
 
@@ -448,7 +448,7 @@ Use structured methods rather than matching human-readable text. `is_not_found` 
 
 ## Test without a network
 
-Enable `simulator` and inject `transport::Simulator` using `ClientOptions::transport`. The simulator can seed buckets, record calls and script failures. It models a subset of B2 and does not prove live permissions or service behavior. The SDK's [tests](../tests) illustrate the supported seam. Use `danger_accept_any_host` only for this controlled test setup.
+Enable `simulator` and inject `transport::Simulator` using `ClientOptions::with_transport`. The simulator can seed buckets, record calls and script failures. It models a subset of B2 and does not prove live permissions or service behavior. The SDK's [tests](../tests) illustrate the supported seam. Use `with_danger_accept_any_host` only for this controlled test setup.
 
 Enable both `simulator` and `unstable-data-plane` to exercise preview operations against the in-crate backend. The simulator is an `HttpTransport`, so inject it through `ClientOptions`. It models a subset of service behavior and returns unsupported errors for unmodeled operations. Offline success is useful for application logic, but does not demonstrate live permissions, billing, delivery or exact service fidelity.
 
@@ -476,7 +476,7 @@ The table is a task-oriented crosswalk of the exposed surface, not a claim that 
 | Copy and compose | `copy`, `ComposePart`, `ComposeOptions`, `compose` | Preview; part constraints and uncertain outcomes apply. | Copy and compose. |
 | Replication | `ReplicationConfiguration`, `setup_replication`, `replication_status` | Preview; setup does not prove delivery. | Reference only. |
 | Sync | `sync`, `SyncOptions`, `SyncResult` | Preview; supported desktop/server platforms; partial result on error. | Dry run. |
-| Encryption | `SseCustomerKey`, `UploadOptions::sse_b2`, `customer_key` | Preview; retain customer keys. | SSE-C upload. |
+| Encryption | `SseCustomerKey`, `UploadOptions::with_sse_b2`, `customer_key` | Preview; retain customer keys. | SSE-C upload. |
 | Object Lock | `FileRetention`, `update_retention`, `update_legal_hold` | Preview; bucket configuration and service permissions apply. | Reference only. |
 | Notifications | `notification_rules`, `set_notification_rules`, `verify_and_parse` | Preview; verify raw payload before parsing. | Signature and event parsing. |
 | Progress | upload, download and parallel-download option callbacks | Preview; progress is not a success result. | Download progress. |

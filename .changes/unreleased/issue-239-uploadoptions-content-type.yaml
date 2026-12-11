@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `UploadOptions::content_type` to `UploadOptions::with_content_type` (consuming `self`)."

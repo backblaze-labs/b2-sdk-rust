@@ -25,7 +25,7 @@ fn production_build_cannot_enable_any_host_override() {
     .unwrap();
     std::fs::write(
         project.path().join("src/main.rs"),
-        "fn main() { let _ = b2_sdk::ClientOptions::new().danger_accept_any_host(); let _ = b2_sdk::transport::host::HostPolicy::Danger; }",
+        "fn main() { let _ = b2_sdk::ClientOptions::new().with_danger_accept_any_host(); let _ = b2_sdk::transport::host::HostPolicy::Danger; }",
     )
     .unwrap();
     let output = Command::new("cargo")
@@ -40,7 +40,7 @@ fn production_build_cannot_enable_any_host_override() {
         "release build unexpectedly exposes override"
     );
     assert!(
-        errors.contains("no method named `danger_accept_any_host`"),
+        errors.contains("no method named `with_danger_accept_any_host`"),
         "{errors}"
     );
     assert!(

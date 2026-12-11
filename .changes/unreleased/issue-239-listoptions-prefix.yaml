@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ListOptions::prefix` to `ListOptions::with_prefix` (consuming `self`)."

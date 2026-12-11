@@ -16,9 +16,9 @@ async fn simulator_sse_c_requires_matching_key_on_reads() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -28,13 +28,13 @@ async fn simulator_sse_c_requires_matching_key_on_reads() {
             &bucket,
             "protected",
             Bytes::from_static(b"hello"),
-            UploadOptions::default().customer_key(SseCustomerKey::new([7; 32])),
+            UploadOptions::default().with_customer_key(SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();
     for opts in [
         DownloadOptions::default(),
-        DownloadOptions::default().sse_customer_key(SseCustomerKey::new([8; 32])),
+        DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([8; 32])),
     ] {
         let error = match client.files().download_by_id(&uploaded.file_id, opts).await {
             Ok(_) => panic!("SSE-C read accepted a missing or wrong key"),
@@ -48,7 +48,7 @@ async fn simulator_sse_c_requires_matching_key_on_reads() {
         .files()
         .download_by_id(
             &uploaded.file_id,
-            DownloadOptions::default().sse_customer_key(SseCustomerKey::new([7; 32])),
+            DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();
@@ -67,9 +67,9 @@ async fn simulator_sse_c_rejects_wrong_key_on_named_read() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -79,12 +79,12 @@ async fn simulator_sse_c_rejects_wrong_key_on_named_read() {
             &bucket,
             "protected",
             Bytes::from_static(b"hello"),
-            UploadOptions::default().customer_key(SseCustomerKey::new([7; 32])),
+            UploadOptions::default().with_customer_key(SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();
     let name = b2_sdk::types::BucketName::new("ssec-named-read").unwrap();
-    let opts = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([8; 32]));
+    let opts = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([8; 32]));
     let error = match client
         .files()
         .download_content(&name, "protected", opts)
@@ -95,7 +95,7 @@ async fn simulator_sse_c_rejects_wrong_key_on_named_read() {
     };
     assert_eq!(error.status(), Some(403));
     assert!(!error.is_retryable());
-    let opts = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([7; 32]));
+    let opts = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([7; 32]));
     let mut reader = client
         .files()
         .download_content(&name, "protected", opts)
@@ -218,9 +218,9 @@ async fn reused_client_does_not_retain_sse_c_headers() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -230,7 +230,7 @@ async fn reused_client_does_not_retain_sse_c_headers() {
             &bucket,
             "keyed",
             Bytes::from_static(b"x"),
-            UploadOptions::default().customer_key(SseCustomerKey::new([7; 32])),
+            UploadOptions::default().with_customer_key(SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();
@@ -255,9 +255,9 @@ async fn simulator_customer_key_and_fingerprints_are_not_debugged() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -267,7 +267,7 @@ async fn simulator_customer_key_and_fingerprints_are_not_debugged() {
             &bucket,
             "protected",
             Bytes::from_static(b"x"),
-            UploadOptions::default().customer_key(SseCustomerKey::new([7; 32])),
+            UploadOptions::default().with_customer_key(SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();
@@ -297,9 +297,9 @@ async fn keyed_head_by_id_and_name_requires_the_customer_key() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -309,7 +309,7 @@ async fn keyed_head_by_id_and_name_requires_the_customer_key() {
             &bucket,
             "protected",
             Bytes::from_static(b"hello"),
-            UploadOptions::default().customer_key(SseCustomerKey::new([7; 32])),
+            UploadOptions::default().with_customer_key(SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();
@@ -411,9 +411,9 @@ async fn sse_c_wire_on_single_start_and_parts() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -423,7 +423,7 @@ async fn sse_c_wire_on_single_start_and_parts() {
             &bucket,
             "single",
             Bytes::from_static(b"a"),
-            UploadOptions::default().customer_key(SseCustomerKey::new([7; 32])),
+            UploadOptions::default().with_customer_key(SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();
@@ -434,8 +434,8 @@ async fn sse_c_wire_on_single_start_and_parts() {
             "large",
             Bytes::from(vec![5; 5_000_001]),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .customer_key(SseCustomerKey::new([7; 32])),
+                .with_part_size(5_000_000)
+                .with_customer_key(SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();
@@ -535,9 +535,9 @@ async fn get_file_info_sends_no_ssec_but_keyed_head_does() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -547,7 +547,7 @@ async fn get_file_info_sends_no_ssec_but_keyed_head_does() {
             &bucket,
             "protected",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().customer_key(SseCustomerKey::new([7; 32])),
+            UploadOptions::default().with_customer_key(SseCustomerKey::new([7; 32])),
         )
         .await
         .unwrap();

@@ -52,9 +52,9 @@ async fn setup() -> (Client, Arc<Capture>) {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(mock.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(mock.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -67,8 +67,8 @@ fn rule() -> CorsRule {
         vec![CorsOperation::DownloadByName],
         60,
     )
-    .allowed_headers(vec!["range".into()])
-    .expose_headers(vec!["x-bz-content-sha1".into()])
+    .with_allowed_headers(vec!["range".into()])
+    .with_expose_headers(vec!["x-bz-content-sha1".into()])
 }
 #[test]
 fn bucket_cors_r1_serde_roundtrip_v4_fixture() {

@@ -45,13 +45,13 @@ fn basic_auth_encoder_matches_rfc4648_vectors_and_preserves_high_bits() {
 
 #[test]
 fn client_options_debug_redacts_api_base_userinfo() {
-    let options = ClientOptions::new().api_base(API_BASE_WITH_USERINFO);
+    let options = ClientOptions::new().with_api_base(API_BASE_WITH_USERINFO);
     assert_api_base_debug_redacted(&format!("{options:?}"));
 }
 
 #[test]
 fn client_options_debug_redacts_api_base_query_credentials() {
-    let options = ClientOptions::new().api_base(
+    let options = ClientOptions::new().with_api_base(
         "https://api.backblazeb2.com?applicationKey=APPKEY_CANARY&%73igningSecret=SIGNING_CANARY&fileId=public-id",
     );
     let debug = format!("{options:?}");
@@ -70,7 +70,8 @@ fn client_options_debug_redacts_api_base_query_credentials() {
 
 #[tokio::test]
 async fn client_inner_debug_redacts_api_base_userinfo() {
-    let options = ClientOptions::new().transport(Arc::new(Canned::new((200, MASTER), (200, "{}"))));
+    let options =
+        ClientOptions::new().with_transport(Arc::new(Canned::new((200, MASTER), (200, "{}"))));
     let mut client = Client::new("test-id", "test-secret", options)
         .await
         .unwrap();
@@ -88,7 +89,7 @@ async fn fresh_clients_have_distinct_retry_delays() {
         let client = Client::new(
             "test-id",
             "test-secret",
-            ClientOptions::new().transport(Arc::new(Canned::new((200, MASTER), (200, "{}")))),
+            ClientOptions::new().with_transport(Arc::new(Canned::new((200, MASTER), (200, "{}")))),
         )
         .await
         .unwrap();
@@ -109,7 +110,7 @@ async fn cloned_clients_assign_distinct_retry_seeds() {
     let client = Client::new(
         "test-id",
         "test-secret",
-        ClientOptions::new().transport(Arc::new(transport)),
+        ClientOptions::new().with_transport(Arc::new(transport)),
     )
     .await
     .unwrap();
@@ -126,7 +127,7 @@ async fn full_upload_url_cache_accepts_replacements_but_no_new_buckets() {
     let client = Client::new(
         "test-id",
         "test-secret",
-        ClientOptions::new().transport(Arc::new(transport)),
+        ClientOptions::new().with_transport(Arc::new(transport)),
     )
     .await
     .unwrap();
@@ -307,8 +308,8 @@ async fn sim_client(sim: &Simulator, key: &str) -> Client {
         "000000000000000000000000",
         key,
         ClientOptions::new()
-            .transport(transport)
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_danger_accept_any_host(),
     )
     .await
     .expect("construct client")
@@ -326,7 +327,7 @@ async fn session_from_fixture(fixture: &str) -> Arc<AuthSession> {
     let client = Client::new(
         "000000000000000000000000",
         "app-key",
-        ClientOptions::new().transport(transport),
+        ClientOptions::new().with_transport(transport),
     )
     .await
     .expect("authorize should parse the fixture");
@@ -395,8 +396,8 @@ async fn r2_public_methods_are_send() {
             "000000000000000000000000",
             "app-key",
             ClientOptions::new()
-                .transport(transport)
-                .danger_accept_any_host(),
+                .with_transport(transport)
+                .with_danger_accept_any_host(),
         )
         .await;
     })
@@ -449,8 +450,8 @@ async fn r4_barrier_16_concurrent_401s_coalesce_to_one_refresh() {
         "000000000000000000000000",
         "app-key",
         ClientOptions::new()
-            .transport(transport)
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -600,7 +601,7 @@ async fn r5_secret_canary_no_leak_in_errors_or_debug() {
     let client = Client::new(
         "000000000000000000000000",
         KEY,
-        ClientOptions::new().transport(canned),
+        ClientOptions::new().with_transport(canned),
     )
     .await
     .unwrap();
@@ -640,7 +641,7 @@ async fn r5_secret_canary_no_leak_in_errors_or_debug() {
     let e = Client::new(
         "000000000000000000000000",
         KEY,
-        ClientOptions::new().transport(fail),
+        ClientOptions::new().with_transport(fail),
     )
     .await
     .unwrap_err();
@@ -661,7 +662,7 @@ async fn r5_secret_canary_no_leak_in_errors_or_debug() {
     let e = Client::new(
         "000000000000000000000000",
         KEY,
-        ClientOptions::new().transport(bad),
+        ClientOptions::new().with_transport(bad),
     )
     .await
     .unwrap_err();
@@ -672,8 +673,8 @@ async fn r5_secret_canary_no_leak_in_errors_or_debug() {
         "000000000000000000000000",
         KEY,
         ClientOptions::new()
-            .user_agent_suffix("app/1.0\r\nX-Evil: 1")
-            .danger_accept_any_host(),
+            .with_user_agent_suffix("app/1.0\r\nX-Evil: 1")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap_err();
@@ -682,7 +683,7 @@ async fn r5_secret_canary_no_leak_in_errors_or_debug() {
     let e = Client::new(
         "000000000000000000000000",
         KEY,
-        ClientOptions::new().transport(garbage),
+        ClientOptions::new().with_transport(garbage),
     )
     .await
     .unwrap_err();
@@ -719,7 +720,7 @@ async fn r6_rejects_bad_hosts_and_redirects_without_token_leak() {
         let err = Client::new(
             "000000000000000000000000",
             "app-key",
-            ClientOptions::new().transport(t),
+            ClientOptions::new().with_transport(t),
         )
         .await
         .unwrap_err();
@@ -745,7 +746,7 @@ async fn r6_rejects_bad_hosts_and_redirects_without_token_leak() {
     let err = Client::new(
         "000000000000000000000000",
         "app-key",
-        ClientOptions::new().transport(t),
+        ClientOptions::new().with_transport(t),
     )
     .await
     .unwrap_err();
@@ -767,9 +768,9 @@ async fn r7_crlf_user_agent_suffix_is_rejected() {
         "000000000000000000000000",
         "app-key",
         ClientOptions::new()
-            .transport(transport)
-            .danger_accept_any_host()
-            .user_agent_suffix("app/1.0\r\nX-Evil: 1"),
+            .with_transport(transport)
+            .with_danger_accept_any_host()
+            .with_user_agent_suffix("app/1.0\r\nX-Evil: 1"),
     )
     .await
     .unwrap_err();
@@ -793,9 +794,9 @@ async fn r8_file_store_round_trip_skips_authorize() {
         "000000000000000000000000",
         "app-key",
         ClientOptions::new()
-            .transport(t1)
-            .danger_accept_any_host()
-            .session_store(store.clone()),
+            .with_transport(t1)
+            .with_danger_accept_any_host()
+            .with_session_store(store.clone()),
     )
     .await
     .unwrap();
@@ -833,9 +834,9 @@ async fn r8_file_store_round_trip_skips_authorize() {
         "000000000000000000000000",
         "app-key",
         ClientOptions::new()
-            .transport(t2)
-            .danger_accept_any_host()
-            .session_store(store),
+            .with_transport(t2)
+            .with_danger_accept_any_host()
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -875,9 +876,9 @@ async fn r8_corrupt_file_reauthorizes_cleanly() {
         "000000000000000000000000",
         "app-key",
         ClientOptions::new()
-            .transport(t)
-            .danger_accept_any_host()
-            .session_store(store),
+            .with_transport(t)
+            .with_danger_accept_any_host()
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -930,8 +931,8 @@ async fn r9_no_client_timeout_lets_a_slow_transfer_finish() {
         "000000000000000000000000",
         "app-key",
         ClientOptions::new()
-            .transport(transport)
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -955,8 +956,8 @@ async fn r9_caller_deadline_cancels() {
         "000000000000000000000000",
         "app-key",
         ClientOptions::new()
-            .transport(transport)
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1080,7 +1081,7 @@ async fn keys_create_uses_v3_and_preserves_v4_for_other_calls() {
     let client = Client::new(
         "000000000000000000000000",
         "app-key",
-        ClientOptions::new().transport(paths.clone()),
+        ClientOptions::new().with_transport(paths.clone()),
     )
     .await
     .unwrap();
@@ -1151,10 +1152,10 @@ async fn concurrent_refresh_store_failures_coalesce_and_stale_cache_recovers() {
         "synthetic-id",
         "app-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store.clone()),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store.clone()),
     )
     .await
     .unwrap();
@@ -1194,10 +1195,10 @@ async fn concurrent_refresh_store_failures_coalesce_and_stale_cache_recovers() {
         "synthetic-id",
         "app-key",
         ClientOptions::new()
-            .transport(Arc::new(restarted_sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store),
+            .with_transport(Arc::new(restarted_sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -1256,10 +1257,10 @@ async fn coalesced_refresh_failures_produce_one_warning_per_step() {
         "synthetic-id",
         "app-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(Arc::new(FailingRefreshStore::default())),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(Arc::new(FailingRefreshStore::default())),
     )
     .await
     .unwrap();
@@ -1296,7 +1297,7 @@ async fn authorize_refuses_an_invalid_s3_url_before_adopting_a_session() {
     let error = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(transport)),
+        ClientOptions::new().with_transport(Arc::new(transport)),
     )
     .await
     .unwrap_err();
@@ -1319,7 +1320,7 @@ async fn authorization_part_size_uses_fallback_and_clamps_service_values() {
         let client = Client::new(
             "id",
             "secret",
-            ClientOptions::new().transport(Arc::new(transport)),
+            ClientOptions::new().with_transport(Arc::new(transport)),
         )
         .await
         .unwrap();
@@ -1352,8 +1353,8 @@ async fn session_store_panics_during_construction_surface_as_session_errors() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(canned))
-                .session_store(Arc::new(PanicStore { load })),
+                .with_transport(Arc::new(canned))
+                .with_session_store(Arc::new(PanicStore { load })),
         )
         .await
         .unwrap_err();
@@ -1391,9 +1392,13 @@ async fn refusal_and_empty_head_preserve_original_401() {
         ),
     ] {
         let mock = Arc::new(Canned::new((200, MASTER), (401, body)));
-        let client = Client::new("id", "key", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
+        let client = Client::new(
+            "id",
+            "key",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
         let (response, _) = client
             .download_with_method(method, "/file/bucket/name", None, 1, None)
             .await;
@@ -1435,8 +1440,8 @@ async fn concurrent_expirations_share_exhausted_authorize_error() {
         "id",
         "key",
         ClientOptions::new()
-            .transport(transport)
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();

@@ -74,7 +74,7 @@ async fn documented_compose_wire_fixtures_decode_and_send_ordered_hashes() {
     let client = Client::new(
         "id",
         "test-key",
-        ClientOptions::new().transport(transport.clone()),
+        ClientOptions::new().with_transport(transport.clone()),
     )
     .await
     .unwrap();
@@ -87,16 +87,16 @@ async fn documented_compose_wire_fixtures_decode_and_send_ordered_hashes() {
         ComposePart::upload(Box::new(std::io::Cursor::new(b"abc".to_vec())), 3),
     ];
     let options = ComposeOptions::default()
-        .whole_file_sha1(
+        .with_whole_file_sha1(
             b2_sdk::types::Sha1Digest::from_hex("0123456789012345678901234567890123456789")
                 .unwrap(),
         )
-        .last_modified_millis(1234)
-        .retention(b2_sdk::files::retention::FileRetention::new(
+        .with_last_modified_millis(1234)
+        .with_retention(b2_sdk::files::retention::FileRetention::new(
             b2_sdk::types::RetentionMode::Governance,
             std::time::UNIX_EPOCH + std::time::Duration::from_millis(2_000_000_000_000),
         ))
-        .legal_hold(b2_sdk::types::LegalHold::On);
+        .with_legal_hold(b2_sdk::types::LegalHold::On);
     let file = client
         .files()
         .compose(&bucket, "output", parts, options)
@@ -151,7 +151,7 @@ async fn cancel_request_uses_started_file_id() {
     let client = Client::new(
         "id",
         "test-key",
-        ClientOptions::new().transport(transport.clone()),
+        ClientOptions::new().with_transport(transport.clone()),
     )
     .await
     .unwrap();

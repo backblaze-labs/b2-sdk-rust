@@ -8,7 +8,7 @@
 //! ```
 //! use b2_sdk::buckets::{BucketCreate, BucketUpdate};
 //! use b2_sdk::buckets::lifecycle::LifecycleRule;
-//! let rule = LifecycleRule::new("logs/").days_from_hiding_to_deleting(Some(7));
+//! let rule = LifecycleRule::new("logs/").with_days_from_hiding_to_deleting(Some(7));
 //! let create = BucketCreate::default().with_lifecycle_rules(vec![rule]).unwrap();
 //! let keep = BucketUpdate::default();
 //! let clear = BucketUpdate::default().with_lifecycle_rules(Vec::<LifecycleRule>::new()).unwrap();
@@ -43,50 +43,99 @@ impl LifecycleRule {
         }
     }
     /// Set days from upload to hiding; use `None` to omit the setting.
-    pub fn days_from_uploading_to_hiding(mut self, days: Option<u32>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::lifecycle::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: LifecycleRule, days: Option<u32>) {
+    /// let options = options.with_days_from_uploading_to_hiding(days);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_days_from_uploading_to_hiding(mut self, days: Option<u32>) -> Self {
         self.days_from_uploading_to_hiding = days;
         self
     }
     /// Set days from hiding to deletion; use `None` to omit the setting.
-    pub fn days_from_hiding_to_deleting(mut self, days: Option<u32>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::lifecycle::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: LifecycleRule, days: Option<u32>) {
+    /// let options = options.with_days_from_hiding_to_deleting(days);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_days_from_hiding_to_deleting(mut self, days: Option<u32>) -> Self {
         self.days_from_hiding_to_deleting = days;
         self
     }
     /// Set days from starting to canceling an unfinished large file.
-    pub fn days_from_starting_to_canceling(mut self, days: Option<u32>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::lifecycle::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: LifecycleRule, days: Option<u32>) {
+    /// let options = options.with_days_from_starting_to_canceling(days);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_days_from_starting_to_canceling(mut self, days: Option<u32>) -> Self {
         self.days_from_starting_to_canceling_unfinished_large_files = days;
         self
     }
     /// Change the prefix. An empty prefix matches every file in the bucket.
-    pub fn set_prefix(&mut self, prefix: impl Into<String>) {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::lifecycle::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: LifecycleRule, prefix: impl Into<String>) {
+    /// let options = options.with_prefix(prefix);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.file_name_prefix = prefix.into();
-    }
-    /// Change days from upload to hiding.
-    pub fn set_days_from_uploading_to_hiding(&mut self, days: Option<u32>) {
-        self.days_from_uploading_to_hiding = days;
-    }
-    /// Change days from hiding to deletion.
-    pub fn set_days_from_hiding_to_deleting(&mut self, days: Option<u32>) {
-        self.days_from_hiding_to_deleting = days;
-    }
-    /// Change days from starting to canceling an unfinished large file.
-    pub fn set_days_from_starting_to_canceling(&mut self, days: Option<u32>) {
-        self.days_from_starting_to_canceling_unfinished_large_files = days;
+        self
     }
     /// Return the file-name prefix; empty means the entire bucket.
     pub fn prefix(&self) -> &str {
         &self.file_name_prefix
     }
     /// Return the upload-to-hide interval.
-    pub fn uploading_to_hiding(&self) -> Option<u32> {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::lifecycle::LifecycleRule;
+    /// # fn inspect(value: &LifecycleRule) {
+    /// let field = value.days_from_uploading_to_hiding();
+    /// # let _ = field;
+    /// # }
+    /// ```
+    pub fn days_from_uploading_to_hiding(&self) -> Option<u32> {
         self.days_from_uploading_to_hiding
     }
     /// Return the hide-to-delete interval.
-    pub fn hiding_to_deleting(&self) -> Option<u32> {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::lifecycle::LifecycleRule;
+    /// # fn inspect(value: &LifecycleRule) {
+    /// let field = value.days_from_hiding_to_deleting();
+    /// # let _ = field;
+    /// # }
+    /// ```
+    pub fn days_from_hiding_to_deleting(&self) -> Option<u32> {
         self.days_from_hiding_to_deleting
     }
     /// Return the unfinished-large-file cancellation interval.
-    pub fn starting_to_canceling(&self) -> Option<u32> {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::lifecycle::LifecycleRule;
+    /// # fn inspect(value: &LifecycleRule) {
+    /// let field = value.days_from_starting_to_canceling();
+    /// # let _ = field;
+    /// # }
+    /// ```
+    pub fn days_from_starting_to_canceling(&self) -> Option<u32> {
         self.days_from_starting_to_canceling_unfinished_large_files
     }
 }

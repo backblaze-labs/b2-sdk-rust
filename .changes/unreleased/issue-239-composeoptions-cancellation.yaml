@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ComposeOptions::cancellation` to `ComposeOptions::with_cancellation` (consuming `self`)."

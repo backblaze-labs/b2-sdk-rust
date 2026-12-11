@@ -33,9 +33,9 @@ async fn unknown_stream_threshold_and_checksum_semantics() {
             "id",
             "simulator-key",
             ClientOptions::new()
-                .transport(Arc::new(sim.clone()))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(sim.clone()))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -47,7 +47,9 @@ async fn unknown_stream_threshold_and_checksum_semantics() {
                 &bucket,
                 "stream",
                 source,
-                UploadOptions::default().part_size(5_000_000).concurrency(1),
+                UploadOptions::default()
+                    .with_part_size(5_000_000)
+                    .with_concurrency(1),
             )
             .await
             .unwrap();
@@ -75,9 +77,9 @@ async fn one_shot_stream_read_failure_is_not_retried() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -143,9 +145,9 @@ async fn uneven_stream_chunks_produce_exact_part_headers_and_ordered_finish() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(capture.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(capture.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -160,7 +162,9 @@ async fn uneven_stream_chunks_produce_exact_part_headers_and_ordered_finish() {
             &bucket,
             "uneven",
             UploadStream::new(futures_util::stream::iter(chunks)),
-            UploadOptions::default().part_size(5_000_000).concurrency(1),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_concurrency(1),
         )
         .await
         .unwrap();
@@ -192,9 +196,9 @@ async fn supplied_digest_on_one_shot_stream_is_recorded_and_verified() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -210,8 +214,8 @@ async fn supplied_digest_on_one_shot_stream_is_recorded_and_verified() {
             "verified",
             source,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .whole_file_sha1(digest),
+                .with_part_size(5_000_000)
+                .with_whole_file_sha1(digest),
         )
         .await
         .unwrap();
@@ -243,9 +247,9 @@ async fn short_unfused_stream_is_not_polled_after_eof() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -262,7 +266,7 @@ async fn short_unfused_stream_is_not_polled_after_eof() {
             &bucket,
             "short",
             UploadStream::new(stream),
-            UploadOptions::default().part_size(5_000_000),
+            UploadOptions::default().with_part_size(5_000_000),
         )
         .await
         .unwrap();

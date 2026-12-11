@@ -1,0 +1,2 @@
+kind: Added
+body: "For 0.2.0, convert WebhookError and SessionStoreError into the root Error with From, preserving their source for inspection."

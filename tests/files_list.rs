@@ -38,15 +38,15 @@ async fn list_names_request_and_order() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let options = ListOptions::default()
-        .prefix("p/")
-        .delimiter("/")
-        .page_size(2);
+        .with_prefix("p/")
+        .with_delimiter("/")
+        .with_page_size(2);
     let stream = client.files().list_names(&bucket, options).unwrap();
     assert!(mock.calls.lock().unwrap().is_empty());
     let entries: Vec<_> = stream.take(2).collect().await;
@@ -116,7 +116,7 @@ async fn scripted(pages: Vec<(u16, serde_json::Value)>) -> (Client, Arc<Scripted
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -164,7 +164,7 @@ async fn short_page_does_not_stop() {
     .await;
     let entries: Vec<_> = client
         .files()
-        .list_names(&bucket, ListOptions::default().page_size(10))
+        .list_names(&bucket, ListOptions::default().with_page_size(10))
         .unwrap()
         .collect()
         .await;
@@ -252,7 +252,7 @@ async fn delimiter_yields_folder_entries_and_versions_expose_actions() {
     .await;
     let entries: Vec<_> = client
         .files()
-        .list_versions(&bucket, ListOptions::default().delimiter("/"))
+        .list_versions(&bucket, ListOptions::default().with_delimiter("/"))
         .unwrap()
         .collect()
         .await;
@@ -415,14 +415,14 @@ async fn default_page_size_1000_clamp_and_zero_rejected() {
     assert!(
         client
             .files()
-            .list_names(&bucket, ListOptions::default().page_size(0))
+            .list_names(&bucket, ListOptions::default().with_page_size(0))
             .is_err()
     );
     assert!(mock.calls.lock().unwrap().is_empty());
     for options in [
         ListOptions::default(),
-        ListOptions::default().page_size(10001),
-        ListOptions::default().page_size(9),
+        ListOptions::default().with_page_size(10001),
+        ListOptions::default().with_page_size(9),
     ] {
         let entries: Vec<_> = client
             .files()

@@ -115,9 +115,13 @@ impl HttpTransport for UploadMock {
 #[tokio::test]
 async fn upload_small_file_returns_version() {
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let version = client
         .files()
@@ -125,7 +129,7 @@ async fn upload_small_file_returns_version() {
             &bucket,
             "dir/a b.txt",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().content_type("text/plain"),
+            UploadOptions::default().with_content_type("text/plain"),
         )
         .await
         .unwrap();
@@ -181,9 +185,13 @@ async fn upload_rejects_endpoint_for_another_bucket_before_sending_body() {
         next_endpoint_bucket: Mutex::new(Some("other-bucket")),
         ..UploadMock::default()
     });
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let upload = || async {
         client
@@ -228,9 +236,13 @@ async fn upload_rejects_inconsistent_success_content_length() {
             response_length: Some(reported_length),
             ..UploadMock::default()
         });
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
         let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
         let error = client
             .files()
@@ -283,9 +295,13 @@ impl b2_sdk::files::upload::UploadBody for TwoChunkBody {
 #[tokio::test]
 async fn upload_hex_digits_at_end_appends_sha1() {
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let result = client
         .files()
@@ -339,9 +355,13 @@ async fn upload_with_supplied_checksum_ignores_empty_chunks_after_the_final_byte
         }
     }
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     client
         .files()
@@ -379,9 +399,13 @@ impl b2_sdk::files::upload::UploadBody for FailingBody {
 async fn upload_body_read_error_surfaces_cause_without_retry() {
     use std::error::Error as _;
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -416,9 +440,13 @@ async fn assert_upload_renews_url(status: u16, retry_after: Option<String>) {
         .lock()
         .unwrap()
         .push_back((status, "try again".into(), retry_after));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     client
         .files()
@@ -440,9 +468,13 @@ async fn assert_upload_renews_url(status: u16, retry_after: Option<String>) {
 #[tokio::test]
 async fn upload_without_explicit_security_rejects_oversized_info() {
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -450,7 +482,7 @@ async fn upload_without_explicit_security_rejects_oversized_info() {
             &bucket,
             "file",
             Bytes::new(),
-            UploadOptions::default().file_info("a", "x".repeat(3000)),
+            UploadOptions::default().with_file_info("a", "x".repeat(3000)),
         )
         .await
         .unwrap_err();
@@ -463,14 +495,18 @@ async fn upload_without_explicit_security_rejects_oversized_info() {
 async fn upload_validates_encoded_info_limits_before_network() {
     use b2_sdk::encryption::SseCustomerKey;
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let base_name = "x";
     let normal_overhead = "X-Bz-File-Name".len() + 1 + "X-Bz-Info-a".len();
     let normal_at_limit =
-        UploadOptions::default().file_info("a", "x".repeat(2048 - normal_overhead));
+        UploadOptions::default().with_file_info("a", "x".repeat(2048 - normal_overhead));
     client
         .files()
         .upload(&bucket, base_name, Bytes::new(), normal_at_limit)
@@ -478,7 +514,7 @@ async fn upload_validates_encoded_info_limits_before_network() {
         .unwrap();
     let before = *mock.upload_attempts.lock().unwrap();
     let api_before = mock.api.lock().unwrap().len();
-    let too_long = UploadOptions::default().file_info("a", "x".repeat(2049 - normal_overhead));
+    let too_long = UploadOptions::default().with_file_info("a", "x".repeat(2049 - normal_overhead));
     assert_eq!(
         client
             .files()
@@ -492,8 +528,8 @@ async fn upload_validates_encoded_info_limits_before_network() {
     assert_eq!(*mock.upload_attempts.lock().unwrap(), before);
     let secure_overhead = "X-Bz-File-Name".len() + 1 + "X-Bz-Info-a".len();
     let secure_at_limit = UploadOptions::default()
-        .customer_key(SseCustomerKey::new([1; 32]))
-        .file_info("a", "x".repeat(2048 - secure_overhead));
+        .with_customer_key(SseCustomerKey::new([1; 32]))
+        .with_file_info("a", "x".repeat(2048 - secure_overhead));
     client
         .files()
         .upload(&bucket, base_name, Bytes::new(), secure_at_limit)
@@ -502,8 +538,8 @@ async fn upload_validates_encoded_info_limits_before_network() {
     let after_valid = *mock.upload_attempts.lock().unwrap();
     let api_before = mock.api.lock().unwrap().len();
     let secure_too_long = UploadOptions::default()
-        .customer_key(SseCustomerKey::new([1; 32]))
-        .file_info("a", "x".repeat(2049 - secure_overhead));
+        .with_customer_key(SseCustomerKey::new([1; 32]))
+        .with_file_info("a", "x".repeat(2049 - secure_overhead));
     assert_eq!(
         client
             .files()
@@ -517,7 +553,7 @@ async fn upload_validates_encoded_info_limits_before_network() {
     assert_eq!(*mock.upload_attempts.lock().unwrap(), after_valid);
     let mut ten = UploadOptions::default();
     for n in 0..10 {
-        ten = ten.file_info(format!("field{n}"), "value");
+        ten = ten.with_file_info(format!("field{n}"), "value");
     }
     client
         .files()
@@ -533,7 +569,7 @@ async fn upload_validates_encoded_info_limits_before_network() {
                 &bucket,
                 base_name,
                 Bytes::new(),
-                ten.file_info("extra", "value")
+                ten.with_file_info("extra", "value")
             )
             .await
             .unwrap_err()
@@ -549,9 +585,13 @@ async fn upload_validates_encoded_info_limits_before_network() {
 #[tokio::test]
 async fn upload_percent_encodes_metadata_values() {
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     client
         .files()
@@ -559,7 +599,7 @@ async fn upload_percent_encodes_metadata_values() {
             &bucket,
             "dir/日本 a",
             Bytes::new(),
-            UploadOptions::default().file_info("color", "雪 / blue"),
+            UploadOptions::default().with_file_info("color", "雪 / blue"),
         )
         .await
         .unwrap();
@@ -577,9 +617,9 @@ async fn upload_through_simulator_stores_body_and_info() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -589,7 +629,7 @@ async fn upload_through_simulator_stores_body_and_info() {
             &bucket,
             "dir/name",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().file_info("color", "blue sky"),
+            UploadOptions::default().with_file_info("color", "blue sky"),
         )
         .await
         .unwrap();
@@ -615,9 +655,13 @@ async fn upload_file_source_reopens_and_streams_with_trailing_sha1() {
         .lock()
         .unwrap()
         .push_back((503, "try again".into(), None));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     client
         .files()
@@ -642,9 +686,13 @@ async fn upload_429_waits_and_reuses_the_same_url() {
         .lock()
         .unwrap()
         .push_back((429, "slow down".into(), Some("3".into())));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let started = tokio::time::Instant::now();
     client
@@ -673,9 +721,13 @@ async fn upload_exhausts_five_urls_without_reauthorize() {
             .unwrap()
             .push_back((503, "try again".into(), None));
     }
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     assert_eq!(
         client
@@ -702,9 +754,13 @@ async fn upload_token_conflict_renews_and_checksum_error_does_not() {
             .lock()
             .unwrap()
             .push_back((400, message.into(), None));
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
         let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
         let result = client
             .files()
@@ -730,9 +786,13 @@ async fn upload_outcome_unknown_renews_url() {
         .lock()
         .unwrap()
         .push_back((0, "connection closed".into(), None));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     client
         .files()
@@ -745,9 +805,13 @@ async fn upload_outcome_unknown_renews_url() {
 #[tokio::test(start_paused = true)]
 async fn upload_reuses_successful_url_but_discards_failed_url() {
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     for _ in 0..2 {
         client
@@ -786,9 +850,13 @@ async fn upload_transport_error_does_not_expose_token() {
             .unwrap()
             .push_back((0, "upload-token-canary".into(), None));
     }
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -817,9 +885,13 @@ fn upload_endpoint_debug_hides_query_credentials_and_preserves_path() {
 async fn upload_rejects_lookalike_host_before_sending_token() {
     let mock = Arc::new(UploadMock::default());
     *mock.endpoint.lock().unwrap() = Some("https://pod.backblaze.com.evil.invalid/upload".into());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -835,9 +907,13 @@ async fn upload_drop_discards_the_inflight_url_and_future_is_send() {
     use std::sync::atomic::Ordering;
     fn assert_send<T: Send>(_: &T) {}
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     client
         .files()
@@ -897,9 +973,13 @@ async fn upload_non_replayable_fails_once_even_on_retryable_status() {
         .lock()
         .unwrap()
         .push_back((503, "try again".into(), None));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -942,9 +1022,9 @@ async fn upload_above_recommended_threshold_starts_large_file() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -996,9 +1076,9 @@ async fn upload_above_threshold_finishes_two_parts_in_order() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1011,7 +1091,7 @@ async fn upload_above_threshold_finishes_two_parts_in_order() {
             &bucket,
             "large",
             body,
-            UploadOptions::default().file_info("example", "value"),
+            UploadOptions::default().with_file_info("example", "value"),
         )
         .await
         .unwrap();
@@ -1057,9 +1137,9 @@ async fn multipart_rejects_a_source_that_changes_after_hashing() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1086,9 +1166,13 @@ async fn multipart_rejects_a_source_that_changes_after_hashing() {
 #[tokio::test]
 async fn upload_percent_encodes_metadata_names() {
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     client
         .files()
@@ -1096,7 +1180,7 @@ async fn upload_percent_encodes_metadata_names() {
             &bucket,
             "file",
             Bytes::new(),
-            UploadOptions::default().file_info("label / 雪%", "value"),
+            UploadOptions::default().with_file_info("label / 雪%", "value"),
         )
         .await
         .unwrap();
@@ -1132,9 +1216,9 @@ async fn unknown_length_stream_dispatches_single_and_multipart_at_threshold() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(SmallPartSimulator(sim.clone())))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -1172,9 +1256,9 @@ async fn unknown_length_single_upload_validates_digest_before_sending() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(SmallPartSimulator(sim.clone())))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -1186,7 +1270,7 @@ async fn unknown_length_single_upload_validates_digest_before_sending() {
                 &bucket,
                 "invalid-checksum",
                 stream(),
-                UploadOptions::default().whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
+                UploadOptions::default().with_whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
             )
             .await
             .unwrap_err();
@@ -1201,7 +1285,7 @@ async fn unknown_length_single_upload_validates_digest_before_sending() {
                 &bucket,
                 "matching-checksum",
                 stream(),
-                UploadOptions::default().whole_file_sha1(digest),
+                UploadOptions::default().with_whole_file_sha1(digest),
             )
             .await
             .unwrap();
@@ -1231,9 +1315,13 @@ async fn upload_401_renews_upload_token_without_reauthorizing() {
         .lock()
         .unwrap()
         .push_back((401, "bad upload token".into(), None));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     client
         .files()
@@ -1271,9 +1359,9 @@ async fn unknown_stream_read_failure_after_first_part_cancels() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1283,7 +1371,7 @@ async fn unknown_stream_read_failure_after_first_part_cancels() {
             &bucket,
             "stream",
             BrokenAfterPart,
-            UploadOptions::default().concurrency(1),
+            UploadOptions::default().with_concurrency(1),
         )
         .await
         .unwrap_err();
@@ -1341,10 +1429,10 @@ async fn multipart_rejects_lookalike_part_host_before_sending_token() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(PoisonedPartEndpoint(SmallPartSimulator(
+            .with_transport(Arc::new(PoisonedPartEndpoint(SmallPartSimulator(
                 sim.clone(),
             ))))
-            .api_base("https://api.backblazeb2.com"),
+            .with_api_base("https://api.backblazeb2.com"),
     )
     .await
     .unwrap();
@@ -1392,9 +1480,9 @@ async fn large_upload_rejects_size_and_part_count_before_network() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1443,9 +1531,9 @@ async fn unknown_stream_preserves_caller_supplied_sha1() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1525,9 +1613,9 @@ async fn large_start_preserves_json_name_and_metadata_without_percent_encoding()
         "id",
         "secret",
         ClientOptions::new()
-            .transport(mock.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(mock.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1552,9 +1640,9 @@ async fn large_start_preserves_json_name_and_metadata_without_percent_encoding()
             name,
             Bytes::from(vec![5; 5_000_001]),
             UploadOptions::default()
-                .file_info("label / 雪", "a % b")
-                .legal_hold(b2_sdk::types::LegalHold::On)
-                .retention(b2_sdk::files::retention::FileRetention::new(
+                .with_file_info("label / 雪", "a % b")
+                .with_legal_hold(b2_sdk::types::LegalHold::On)
+                .with_retention(b2_sdk::files::retention::FileRetention::new(
                     b2_sdk::types::RetentionMode::Governance,
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000),
                 )),
@@ -1589,8 +1677,8 @@ async fn upload_uses_the_configured_client_user_agent() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(mock.clone())
-            .user_agent_suffix("upload-agent-test"),
+            .with_transport(mock.clone())
+            .with_user_agent_suffix("upload-agent-test"),
     )
     .await
     .unwrap();
@@ -1615,11 +1703,15 @@ async fn upload_uses_the_configured_client_user_agent() {
 #[tokio::test]
 async fn upload_object_lock_uses_reduced_metadata_limit_and_headers() {
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
-    let options = UploadOptions::default().legal_hold(b2_sdk::types::LegalHold::On);
+    let options = UploadOptions::default().with_legal_hold(b2_sdk::types::LegalHold::On);
     client
         .files()
         .upload(&bucket, "x", Bytes::new(), options.clone())
@@ -1637,7 +1729,7 @@ async fn upload_object_lock_uses_reduced_metadata_limit_and_headers() {
             &bucket,
             "x",
             Bytes::new(),
-            options.file_info("a", "x".repeat(2049)),
+            options.with_file_info("a", "x".repeat(2049)),
         )
         .await
         .unwrap_err();
@@ -1652,9 +1744,13 @@ async fn upload_retention_sends_paired_headers_and_rejects_unknown_mode() {
     use b2_sdk::types::RetentionMode;
     use std::time::{Duration, UNIX_EPOCH};
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let setting = FileRetention::new(
         RetentionMode::Governance,
@@ -1666,7 +1762,7 @@ async fn upload_retention_sends_paired_headers_and_rejects_unknown_mode() {
             &bucket,
             "file",
             Bytes::new(),
-            UploadOptions::default().retention(setting),
+            UploadOptions::default().with_retention(setting),
         )
         .await
         .unwrap();
@@ -1689,7 +1785,7 @@ async fn upload_retention_sends_paired_headers_and_rejects_unknown_mode() {
             &bucket,
             "file",
             Bytes::new(),
-            UploadOptions::default().retention(invalid),
+            UploadOptions::default().with_retention(invalid),
         )
         .await
         .unwrap_err();
@@ -1704,9 +1800,13 @@ async fn upload_error_preserves_safe_b2_code_and_request_id() {
         .lock()
         .unwrap()
         .push_back((403, "access denied".into(), None));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -1733,12 +1833,13 @@ async fn upload_redacts_secrets_echoed_in_error_code_and_request_id() {
             .lock()
             .unwrap()
             .push_back((403, echo.clone(), None));
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+        let client = Client::new("id", "secret", ClientOptions::new().with_transport(mock))
             .await
             .unwrap();
         let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
         let options = if key {
-            UploadOptions::default().customer_key(b2_sdk::encryption::SseCustomerKey::new([42; 32]))
+            UploadOptions::default()
+                .with_customer_key(b2_sdk::encryption::SseCustomerKey::new([42; 32]))
         } else {
             UploadOptions::default()
         };
@@ -1773,9 +1874,9 @@ async fn large_start_retry_exhaustion_preserves_safe_b2_code() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1816,14 +1917,14 @@ async fn large_start_retry_exhaustion_redacts_echoed_customer_key() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim)))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim)))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
-    let options =
-        UploadOptions::default().customer_key(b2_sdk::encryption::SseCustomerKey::new([42; 32]));
+    let options = UploadOptions::default()
+        .with_customer_key(b2_sdk::encryption::SseCustomerKey::new([42; 32]));
     let error = client
         .files()
         .upload(&bucket, "large", Bytes::from(vec![7; 5_000_001]), options)
@@ -1841,9 +1942,13 @@ async fn upload_sha1_hyphenated_mismatch_is_classified() {
         .lock()
         .unwrap()
         .push_back((400, "SHA-1 mismatch".into(), None));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -1877,7 +1982,7 @@ impl HttpTransport for EarlySuccess {
 #[tokio::test]
 async fn upload_does_not_accept_success_before_body_is_read() {
     let mock = Arc::new(EarlySuccess(UploadMock::default()));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+    let client = Client::new("id", "secret", ClientOptions::new().with_transport(mock))
         .await
         .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
@@ -1929,9 +2034,9 @@ async fn multipart_does_not_accept_success_before_part_is_read() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(EarlyPart(SmallPartSimulator(sim.clone()))))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(EarlyPart(SmallPartSimulator(sim.clone()))))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1974,9 +2079,9 @@ async fn unknown_stream_rejects_unverified_reserved_sha1_metadata() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1987,7 +2092,7 @@ async fn unknown_stream_rejects_unverified_reserved_sha1_metadata() {
             &bucket,
             "stream",
             Unknown(Bytes::from(vec![7; 5_000_001])),
-            UploadOptions::default().file_info(
+            UploadOptions::default().with_file_info(
                 "large_file_sha1",
                 "0000000000000000000000000000000000000000",
             ),
@@ -2040,9 +2145,9 @@ async fn upload_known_length_threshold_boundary() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(SmallPartSimulator(sim.clone())))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -2086,9 +2191,9 @@ async fn unknown_stream_accepts_whole_checksum_in_upload_options() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2100,7 +2205,7 @@ async fn unknown_stream_accepts_whole_checksum_in_upload_options() {
             &bucket,
             "stream",
             Unknown(bytes.clone()),
-            UploadOptions::default().whole_file_sha1(digest),
+            UploadOptions::default().with_whole_file_sha1(digest),
         )
         .await
         .unwrap();
@@ -2115,7 +2220,7 @@ async fn unknown_stream_accepts_whole_checksum_in_upload_options() {
             &bucket,
             "bad",
             Unknown(bytes),
-            UploadOptions::default().whole_file_sha1(bad),
+            UploadOptions::default().with_whole_file_sha1(bad),
         )
         .await
         .unwrap_err();
@@ -2126,9 +2231,13 @@ async fn unknown_stream_accepts_whole_checksum_in_upload_options() {
 #[tokio::test]
 async fn upload_option_checksum_mismatch_is_not_retried() {
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -2136,7 +2245,7 @@ async fn upload_option_checksum_mismatch_is_not_retried() {
             &bucket,
             "file",
             TwoChunkBody,
-            UploadOptions::default().whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
+            UploadOptions::default().with_whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
         )
         .await
         .unwrap_err();
@@ -2153,9 +2262,13 @@ async fn upload_429_attempts_are_capped_at_twenty_on_one_url() {
             .unwrap()
             .push_back((429, "slow down".into(), Some("1".into())));
     }
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -2175,9 +2288,13 @@ async fn malformed_sha1_header_is_api_error_not_checksum_mismatch() {
         "invalid X-Bz-Content-Sha1 format".into(),
         None,
     ));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -2207,9 +2324,9 @@ async fn start_large_sha1_mention_remains_api_error() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2260,9 +2377,9 @@ async fn known_nonreplayable_large_source_uploads_without_inventing_checksum() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(capture.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(capture.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2293,7 +2410,7 @@ async fn known_nonreplayable_large_source_uploads_without_inventing_checksum() {
 fn upload_docs_explain_multipart_checksum_info_slot() {
     let source = include_str!("../src/files/upload.rs");
     let docs = source
-        .split("pub fn file_info(")
+        .split("pub fn with_file_info(")
         .next()
         .unwrap()
         .rsplit("    /// Add one custom file-information entry.")
@@ -2362,9 +2479,9 @@ async fn replayable_multipart_hashes_before_start_and_reports_verified() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(capture.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(capture.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2424,9 +2541,9 @@ async fn supplied_single_pass_checksum_is_sent_and_verified_without_reopening() 
         "id",
         "secret",
         ClientOptions::new()
-            .transport(capture.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(capture.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2440,7 +2557,7 @@ async fn supplied_single_pass_checksum_is_sent_and_verified_without_reopening() 
             &bucket,
             "supplied",
             Once(bytes, opens.clone()),
-            UploadOptions::default().whole_file_sha1(expected),
+            UploadOptions::default().with_whole_file_sha1(expected),
         )
         .await
         .unwrap();
@@ -2469,9 +2586,9 @@ async fn incorrect_known_digest_fails_before_start() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(capture.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(capture.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2481,7 +2598,7 @@ async fn incorrect_known_digest_fails_before_start() {
             &bucket,
             "bad",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
+            UploadOptions::default().with_whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
         )
         .await
         .unwrap_err();
@@ -2516,9 +2633,9 @@ async fn single_pass_failure_mid_parts_does_not_finish() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2528,7 +2645,7 @@ async fn single_pass_failure_mid_parts_does_not_finish() {
             &bucket,
             "broken",
             Broken,
-            UploadOptions::default().concurrency(1),
+            UploadOptions::default().with_concurrency(1),
         )
         .await
         .unwrap_err();
@@ -2570,15 +2687,15 @@ async fn single_pass_multipart_metadata_slots_depend_on_digest() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(capture.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(capture.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let mut options = UploadOptions::default();
     for i in 0..10 {
-        options = options.file_info(format!("key{i}"), "value");
+        options = options.with_file_info(format!("key{i}"), "value");
     }
     let result = client
         .files()
@@ -2610,7 +2727,7 @@ async fn single_pass_multipart_metadata_slots_depend_on_digest() {
             &bucket,
             "eleven-fields",
             Once(Bytes::from(vec![1; 5_000_001])),
-            options.whole_file_sha1(digest),
+            options.with_whole_file_sha1(digest),
         )
         .await
         .unwrap_err();
@@ -2622,9 +2739,9 @@ async fn single_pass_multipart_metadata_slots_depend_on_digest() {
     );
     assert_eq!(capture.starts.lock().unwrap().len(), before);
 
-    let mut nine = UploadOptions::default().whole_file_sha1(digest);
+    let mut nine = UploadOptions::default().with_whole_file_sha1(digest);
     for i in 0..9 {
-        nine = nine.file_info(format!("key{i}"), "value");
+        nine = nine.with_file_info(format!("key{i}"), "value");
     }
     let result = client
         .files()
@@ -2670,9 +2787,9 @@ async fn wrong_single_pass_supplied_digest_cancels_without_finishing() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2682,7 +2799,7 @@ async fn wrong_single_pass_supplied_digest_cancels_without_finishing() {
             &bucket,
             "bad",
             Once(Bytes::from(vec![1; 5_000_001])),
-            UploadOptions::default().whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
+            UploadOptions::default().with_whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
         )
         .await
         .unwrap_err();
@@ -2744,12 +2861,12 @@ async fn wrong_small_checksum_never_stores_a_version_in_header_or_trailer_mode()
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(CountUploads {
+                .with_transport(Arc::new(CountUploads {
                     sim: sim.clone(),
                     attempts: attempts.clone(),
                 }))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -2759,7 +2876,7 @@ async fn wrong_small_checksum_never_stores_a_version_in_header_or_trailer_mode()
                 &bucket,
                 "bad",
                 Small { known },
-                UploadOptions::default().whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
+                UploadOptions::default().with_whole_file_sha1(b2_sdk::types::Sha1Digest([0; 20])),
             )
             .await;
         assert!(
@@ -2815,9 +2932,9 @@ async fn single_pass_multipart_retries_buffered_part_without_reopening() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2828,7 +2945,7 @@ async fn single_pass_multipart_retries_buffered_part_without_reopening() {
             &bucket,
             "retry",
             Once(Bytes::from(vec![1; 5_000_001]), opens.clone()),
-            UploadOptions::default().concurrency(1),
+            UploadOptions::default().with_concurrency(1),
         )
         .await
         .unwrap();
@@ -2859,9 +2976,9 @@ async fn multipart_retry_does_not_double_hash_a_part() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2873,7 +2990,7 @@ async fn multipart_retry_does_not_double_hash_a_part() {
             &bucket,
             "retry",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().whole_file_sha1(digest),
+            UploadOptions::default().with_whole_file_sha1(digest),
         )
         .await
         .unwrap();
@@ -2916,9 +3033,9 @@ async fn unknown_length_replayable_multipart_hashes_before_start() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(capture.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(capture.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3008,15 +3125,15 @@ fn dropping_multipart_future_outside_runtime_cancels_started_upload() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(StalledPart {
+                .with_transport(Arc::new(StalledPart {
                     inner: SmallPartSimulator(sim.clone()),
                     started: started.clone(),
                     parts: std::sync::atomic::AtomicUsize::new(0),
                     started_id: started_id.clone(),
                     cancelled: cancelled.clone(),
                 }))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         ))
         .unwrap();
     let mut upload = Box::pin(async move {
@@ -3026,7 +3143,7 @@ fn dropping_multipart_future_outside_runtime_cancels_started_upload() {
                 &bucket,
                 "pending",
                 Bytes::from(vec![1; 5_000_001]),
-                UploadOptions::default().concurrency(1),
+                UploadOptions::default().with_concurrency(1),
             )
             .await
     });
@@ -3131,7 +3248,7 @@ async fn known_checksum_sources_must_end_at_declared_length_before_success() {
         let client = Client::new(
             "id",
             "secret",
-            ClientOptions::new().transport(Arc::new(Cutoff::default())),
+            ClientOptions::new().with_transport(Arc::new(Cutoff::default())),
         )
         .await
         .unwrap();
@@ -3167,9 +3284,13 @@ async fn missing_upload_streaming_support_fails_without_retry() {
         }
     }
     let mock = Arc::new(BufferedOnly::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -3194,9 +3315,9 @@ async fn multipart_part_size_rejects_out_of_range_before_requests() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3208,7 +3329,7 @@ async fn multipart_part_size_rejects_out_of_range_before_requests() {
                 &bucket,
                 "invalid",
                 Bytes::new(),
-                UploadOptions::default().part_size(size),
+                UploadOptions::default().with_part_size(size),
             )
             .await
             .unwrap_err();
@@ -3226,7 +3347,7 @@ async fn multipart_part_size_rejects_out_of_range_before_requests() {
                 &bucket,
                 "valid",
                 Bytes::new(),
-                UploadOptions::default().part_size(size),
+                UploadOptions::default().with_part_size(size),
             )
             .await
             .unwrap();
@@ -3242,13 +3363,13 @@ async fn configured_part_size_controls_threshold_and_parts() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
-    let options = UploadOptions::default().part_size(5_000_000);
+    let options = UploadOptions::default().with_part_size(5_000_000);
     client
         .files()
         .upload(
@@ -3315,9 +3436,9 @@ async fn multipart_part_headers_and_finish_hashes_match_ordered_bytes() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(capture.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(capture.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3329,7 +3450,7 @@ async fn multipart_part_headers_and_finish_hashes_match_ordered_bytes() {
             &bucket,
             "parts",
             Bytes::from(data),
-            UploadOptions::default().concurrency(1),
+            UploadOptions::default().with_concurrency(1),
         )
         .await
         .unwrap();
@@ -3365,9 +3486,9 @@ async fn multipart_part_sha1_mismatch_is_not_retried() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3377,7 +3498,7 @@ async fn multipart_part_sha1_mismatch_is_not_retried() {
             &bucket,
             "bad-part",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().concurrency(1),
+            UploadOptions::default().with_concurrency(1),
         )
         .await
         .unwrap_err();
@@ -3412,9 +3533,9 @@ async fn multipart_cancel_failure_preserves_original_part_error() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3544,13 +3665,13 @@ async fn lost_finish_client(sim: &b2_sdk::transport::Simulator, first: FirstFini
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(LostFinish {
+            .with_transport(Arc::new(LostFinish {
                 inner: SmallPartSimulator(sim.clone()),
                 first,
                 finishes: 0.into(),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap()
@@ -3737,9 +3858,9 @@ async fn sync_unverified_paths_are_sorted_after_out_of_order_completion() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3754,7 +3875,7 @@ async fn sync_unverified_paths_are_sorted_after_out_of_order_completion() {
             &bucket,
             "",
             root.path(),
-            b2_sdk::sync::SyncOptions::default().concurrency(2),
+            b2_sdk::sync::SyncOptions::default().with_concurrency(2),
         ),
     )
     .await
@@ -3806,7 +3927,7 @@ async fn multipart_finish_unknown_length_competing() {
             &bucket,
             "finished",
             stream,
-            UploadOptions::default().whole_file_sha1(digest),
+            UploadOptions::default().with_whole_file_sha1(digest),
         )
         .await
         .unwrap();
@@ -3837,7 +3958,7 @@ async fn multipart_finish_unknown_length_lost_response() {
             &bucket,
             "finished",
             stream,
-            UploadOptions::default().whole_file_sha1(digest),
+            UploadOptions::default().with_whole_file_sha1(digest),
         )
         .await
         .unwrap();
@@ -3868,7 +3989,7 @@ async fn multipart_finish_unknown_length_service_digest() {
             &bucket,
             "finished",
             stream,
-            UploadOptions::default().whole_file_sha1(digest),
+            UploadOptions::default().with_whole_file_sha1(digest),
         )
         .await
         .unwrap();
@@ -3933,7 +4054,7 @@ async fn assert_finish_lookup_404_cleanup<B: b2_sdk::UploadBody>(body: B, resume
             &bucket,
             "unfinished",
             body,
-            UploadOptions::default().resume(resume),
+            UploadOptions::default().with_resume(resume),
         )
         .await
         .unwrap_err();
@@ -4074,7 +4195,7 @@ async fn resume_after_unknown_finish(
             &bucket,
             "shared",
             Bytes::from(vec![b'A'; 5_000_001]),
-            UploadOptions::default().resume(true),
+            UploadOptions::default().with_resume(true),
         )
         .await;
     assert_eq!(sim.calls().get("b2_start_large_file"), Some(&1));
@@ -4161,9 +4282,9 @@ async fn unknown_unfused_stream_is_not_polled_after_eof() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -4191,9 +4312,9 @@ async fn known_checksum_unfused_stream_is_not_polled_after_eof() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -4229,9 +4350,13 @@ async fn nonreplayable_error_preserves_retry_after_metadata() {
         .lock()
         .unwrap()
         .push_back((429, "slow down".into(), Some("3".into())));
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     let error = client
         .files()
@@ -4281,9 +4406,13 @@ async fn nonreplayable_upload_fetches_fresh_url_instead_of_stale_pool() {
         }
     }
     let mock = Arc::new(StalePool::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     client
         .files()
@@ -4365,9 +4494,9 @@ async fn untouched_nonreplayable_source_keeps_retryable_url_failure() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -4436,9 +4565,9 @@ async fn lost_small_upload_response_can_leave_two_versions() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -4498,9 +4627,13 @@ async fn declared_upload_length_must_match_source_in_both_directions() {
         (4, std::io::ErrorKind::UnexpectedEof),
     ] {
         let mock = Arc::new(UploadMock::default());
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
         let err = client
             .files()
             .upload(
@@ -4525,31 +4658,35 @@ async fn invalid_upload_metadata_fails_before_getting_an_upload_url() {
     use b2_sdk::types::{LegalHold, RetentionMode};
 
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketId::new("4a48fe8875c6214145260818").unwrap();
     for (options, diagnostic) in [
         (
-            UploadOptions::default().file_info("", "value"),
+            UploadOptions::default().with_file_info("", "value"),
             "empty file information name",
         ),
         (
             UploadOptions::default()
-                .file_info("Tag", "one")
-                .file_info("tag", "two"),
+                .with_file_info("Tag", "one")
+                .with_file_info("tag", "two"),
             "duplicate file information name",
         ),
         (
-            UploadOptions::default().content_type("text/plain\n"),
+            UploadOptions::default().with_content_type("text/plain\n"),
             "invalid upload content type",
         ),
         (
-            UploadOptions::default().legal_hold(LegalHold::Unknown("future".into())),
+            UploadOptions::default().with_legal_hold(LegalHold::Unknown("future".into())),
             "unknown legal hold",
         ),
         (
-            UploadOptions::default().retention(FileRetention::new(
+            UploadOptions::default().with_retention(FileRetention::new(
                 RetentionMode::Governance,
                 std::time::UNIX_EPOCH - std::time::Duration::from_secs(1),
             )),
@@ -4581,9 +4718,9 @@ async fn unknown_length_checksum_mismatch_never_finalizes_the_object() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(sim.clone()))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(sim.clone()))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -4600,8 +4737,8 @@ async fn unknown_length_checksum_mismatch_never_finalizes_the_object() {
                 "object",
                 body,
                 UploadOptions::default()
-                    .part_size(5_000_000)
-                    .whole_file_sha1(expected),
+                    .with_part_size(5_000_000)
+                    .with_whole_file_sha1(expected),
             )
             .await
             .unwrap_err();
@@ -4637,9 +4774,13 @@ async fn opening_upload_file_requires_a_regular_file_and_reports_disappearance()
     assert_eq!(file.is_empty(), Some(true));
     std::fs::remove_file(&path).unwrap();
     let mock = Arc::new(UploadMock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let err = client
         .files()
         .upload(
@@ -4708,9 +4849,9 @@ async fn malformed_part_endpoints_cause_cleanup_before_uploading_parts() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(simulator.clone()))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(simulator.clone()))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -4721,9 +4862,9 @@ async fn malformed_part_endpoints_cause_cleanup_before_uploading_parts() {
                 "multipart",
                 Bytes::from(vec![1; 5_000_001]),
                 UploadOptions::default()
-                    .part_size(5_000_000)
-                    .concurrency(1)
-                    .resume(false),
+                    .with_part_size(5_000_000)
+                    .with_concurrency(1)
+                    .with_resume(false),
             )
             .await
             .unwrap_err();
@@ -4746,9 +4887,9 @@ async fn unknown_length_resume_reports_all_conflicting_unfinished_ids() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -4774,7 +4915,9 @@ async fn unknown_length_resume_reports_all_conflicting_unfinished_ids() {
             &bucket,
             "object",
             body,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -4825,9 +4968,9 @@ async fn invalid_whole_file_upload_url_replies_are_never_used() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(sim.clone()))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(sim.clone()))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -4899,9 +5042,9 @@ async fn multipart_preserves_malformed_start_and_finish_diagnostics() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(Arc::new(sim.clone()))
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(Arc::new(sim.clone()))
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -4911,7 +5054,9 @@ async fn multipart_preserves_malformed_start_and_finish_diagnostics() {
                 &bucket,
                 "object",
                 Bytes::from(vec![1; 5_000_001]),
-                UploadOptions::default().part_size(5_000_000).resume(false),
+                UploadOptions::default()
+                    .with_part_size(5_000_000)
+                    .with_resume(false),
             )
             .await
             .unwrap_err();
@@ -4965,9 +5110,9 @@ async fn multipart_checks_for_trailing_bytes_before_finish() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -4978,7 +5123,9 @@ async fn multipart_checks_for_trailing_bytes_before_finish() {
                 &bucket,
                 "object",
                 TrailingBody { separate },
-                UploadOptions::default().part_size(5_000_000).resume(false),
+                UploadOptions::default()
+                    .with_part_size(5_000_000)
+                    .with_resume(false),
             )
             .await
             .unwrap_err();
@@ -5003,9 +5150,9 @@ async fn unknown_length_lookahead_propagates_failure_without_starting_a_file() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -5022,7 +5169,7 @@ async fn unknown_length_lookahead_propagates_failure_without_starting_a_file() {
             &bucket,
             "target",
             stream,
-            UploadOptions::default().part_size(5_000_000),
+            UploadOptions::default().with_part_size(5_000_000),
         )
         .await
         .unwrap_err();
@@ -5051,9 +5198,9 @@ async fn multipart_stream_reserves_checksum_metadata_and_finishes_at_an_exact_bo
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -5064,10 +5211,10 @@ async fn multipart_stream_reserves_checksum_metadata_and_finishes_at_an_exact_bo
     hasher.update(&tail);
     let digest = b2_sdk::types::Sha1Digest(hasher.finalize().into());
     let options = UploadOptions::default()
-        .part_size(5_000_000)
-        .whole_file_sha1(digest);
+        .with_part_size(5_000_000)
+        .with_whole_file_sha1(digest);
     let full_info = (0..10).fold(options.clone(), |options, i| {
-        options.file_info(format!("field-{i}"), "value")
+        options.with_file_info(format!("field-{i}"), "value")
     });
     let body = || {
         UploadStream::new(futures_util::stream::iter([
@@ -5133,8 +5280,8 @@ async fn multipart_finish_retries_transient_503_before_cleanup() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(Arc::new(SmallPartSimulator(sim.clone())))
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(SmallPartSimulator(sim.clone())))
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();

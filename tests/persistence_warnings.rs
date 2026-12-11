@@ -82,8 +82,8 @@ async fn setup(clear_fails: bool, save_fails_after_initial: bool) -> (Client, Ar
         "synthetic-id",
         "synthetic-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .session_store(store),
+            .with_transport(transport.clone())
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -207,8 +207,8 @@ async fn dropped_operation_still_records_blocking_failure(phase: PersistenceOper
         "synthetic-id",
         "synthetic-key",
         ClientOptions::new()
-            .transport(Arc::new(RotatingTokens::default()))
-            .session_store(store),
+            .with_transport(Arc::new(RotatingTokens::default()))
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -296,8 +296,8 @@ async fn authorization_failure_does_not_hide_clear_warning() {
         "synthetic-id",
         "synthetic-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .session_store(store),
+            .with_transport(transport.clone())
+            .with_session_store(store),
     )
     .await
     .unwrap();
@@ -347,8 +347,8 @@ async fn panicking_store_is_a_nonfatal_warning() {
             "synthetic-id",
             "synthetic-key",
             ClientOptions::new()
-                .transport(transport)
-                .session_store(store),
+                .with_transport(transport)
+                .with_session_store(store),
         )
         .await
         .unwrap();
@@ -384,10 +384,10 @@ async fn repeated_refresh_failures_are_reported_after_each_drain() {
         "synthetic-id",
         "synthetic-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host()
-            .session_store(store),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host()
+            .with_session_store(store),
     )
     .await
     .unwrap();

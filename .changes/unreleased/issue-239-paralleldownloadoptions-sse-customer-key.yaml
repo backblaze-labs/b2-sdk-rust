@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ParallelDownloadOptions::sse_customer_key` to `ParallelDownloadOptions::with_sse_customer_key` (consuming `self`)."

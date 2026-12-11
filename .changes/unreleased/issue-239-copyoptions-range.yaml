@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `CopyOptions::range` to `CopyOptions::with_range` (consuming `self`)."

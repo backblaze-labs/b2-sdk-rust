@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 removes `CoreError` and its re-export. ID constructors, SHA-1 parsing, and codec fallible functions return `Error`; classify with `ErrorKind::InvalidConfig` or `Serialization`."

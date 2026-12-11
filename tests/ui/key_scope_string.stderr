@@ -1,5 +1,5 @@
 error[E0308]: mismatched types
- --> tests/ui/key_scope_string.rs:3:63
+ --> tests/ui/key_scope_string.rs:3:68
   |
-3 |     let _ = CreateKeyOptions::builder(vec![]).bucket_ids(vec!["bucket-id"]);
-  |                                                               ^^^^^^^^^^^ expected `BucketId`, found `&str`
+3 |     let _ = CreateKeyOptions::builder(vec![]).with_bucket_ids(vec!["bucket-id"]);
+  |                                                                    ^^^^^^^^^^^ expected `BucketId`, found `&str`

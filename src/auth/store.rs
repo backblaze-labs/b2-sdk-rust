@@ -204,7 +204,7 @@ impl SessionStore for InMemoryStore {
 /// use b2_sdk::auth::FileStore;
 /// # async fn example() -> Result<(), b2_sdk::Error> {
 /// let store = Arc::new(FileStore::new("/private/path/session.json"));
-/// let client = Client::new("key-id", "application-key", ClientOptions::new().session_store(store)).await;
+/// let client = Client::new("key-id", "application-key", ClientOptions::new().with_session_store(store)).await;
 /// match client {
 ///     Ok(_client) => {},
 ///     Err(e) if e.kind() == ErrorKind::SessionStore => return Err(e),

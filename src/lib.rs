@@ -48,6 +48,5 @@ pub use secret::Secret;
 pub use sync::{
     Comparator, SyncCancellation, SyncError, SyncFileFailure, SyncOptions, SyncResult, sync,
 };
-pub use types::CoreError;
 #[cfg(feature = "unstable-data-plane")]
 pub use urls::{AuthorizedUrl, DownloadToken, UrlClient};

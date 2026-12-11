@@ -40,22 +40,58 @@ impl CreateKeyOptions {
 }
 impl CreateKeyOptionsBuilder {
     /// Restrict the key to one bucket.
-    pub fn bucket_id(mut self, id: BucketId) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::keys::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CreateKeyOptionsBuilder, id: BucketId) {
+    /// let options = options.with_bucket_id(id);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_bucket_id(mut self, id: BucketId) -> Self {
         self.bucket_ids = Some(vec![id]);
         self
     }
     /// Restrict the key to explicit bucket IDs. Multi-bucket keys work only with the v4 Native API.
-    pub fn bucket_ids(mut self, ids: Vec<BucketId>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::keys::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CreateKeyOptionsBuilder, ids: Vec<BucketId>) {
+    /// let options = options.with_bucket_ids(ids);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_bucket_ids(mut self, ids: Vec<BucketId>) -> Self {
         self.bucket_ids = Some(ids);
         self
     }
     /// Restrict the key to file names starting with a prefix.
-    pub fn name_prefix(mut self, prefix: impl Into<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::keys::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CreateKeyOptionsBuilder, prefix: impl Into<String>) {
+    /// let options = options.with_name_prefix(prefix);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_name_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.name_prefix = Some(prefix.into());
         self
     }
     /// Set a key lifetime; zero means no expiry.
-    pub fn lifetime(mut self, lifetime: Duration) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::keys::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CreateKeyOptionsBuilder, lifetime: Duration) {
+    /// let options = options.with_lifetime(lifetime);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_lifetime(mut self, lifetime: Duration) -> Self {
         self.lifetime = Some(lifetime);
         self
     }

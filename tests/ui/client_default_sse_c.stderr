@@ -1,5 +1,5 @@
-error[E0599]: no method named `sse_customer_key` found for struct `ClientOptions` in the current scope
+error[E0599]: no method named `with_sse_customer_key` found for struct `ClientOptions` in the current scope
  --> tests/ui/client_default_sse_c.rs:4:34
   |
-4 |     let _ = ClientOptions::new().sse_customer_key(SseCustomerKey::new([0; 32]));
-  |                                  ^^^^^^^^^^^^^^^^ method not found in `ClientOptions`
+4 |     let _ = ClientOptions::new().with_sse_customer_key(SseCustomerKey::new([0; 32]));
+  |                                  ^^^^^^^^^^^^^^^^^^^^^ method not found in `ClientOptions`

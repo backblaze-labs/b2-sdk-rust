@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `UploadOptions::encryption` to `UploadOptions::with_encryption` (consuming `self`)."

@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `UploadOptions::sse_b2` to `UploadOptions::with_sse_b2` (consuming `self`)."

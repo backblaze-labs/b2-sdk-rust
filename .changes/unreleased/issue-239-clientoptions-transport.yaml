@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ClientOptions::transport` to `ClientOptions::with_transport` (consuming `self`)."

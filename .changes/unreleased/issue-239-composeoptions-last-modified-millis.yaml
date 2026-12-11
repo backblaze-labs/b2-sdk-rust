@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ComposeOptions::last_modified_millis` to `ComposeOptions::with_last_modified_millis` (consuming `self`)."

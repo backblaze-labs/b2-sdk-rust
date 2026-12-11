@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `CorsRule::allowed_headers` to `CorsRule::with_allowed_headers` (consuming `self`)."

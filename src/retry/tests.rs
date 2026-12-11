@@ -272,8 +272,8 @@ async fn r7_upload_503_fetches_new_url_and_never_authorizes() {
         "test-id",
         "test-key",
         ClientOptions::new()
-            .transport(Arc::new(transport.clone()))
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(transport.clone()))
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();

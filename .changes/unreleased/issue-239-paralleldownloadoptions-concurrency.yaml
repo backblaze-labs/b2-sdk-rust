@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ParallelDownloadOptions::concurrency` to `ParallelDownloadOptions::with_concurrency` (consuming `self`)."

@@ -13,9 +13,9 @@ async fn resume_ignored_for_small_files() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -25,7 +25,9 @@ async fn resume_ignored_for_small_files() {
             &bucket,
             "small",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap();
@@ -90,9 +92,9 @@ async fn resume_without_unfinished_starts_new() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -102,7 +104,9 @@ async fn resume_without_unfinished_starts_new() {
             &bucket,
             "exact-name",
             Bytes::from(vec![7; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap();
@@ -182,9 +186,9 @@ async fn resume_multiple_unfinished_same_name_fails_cancels_none() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -194,7 +198,9 @@ async fn resume_multiple_unfinished_same_name_fails_cancels_none() {
             &bucket,
             "target",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -268,9 +274,9 @@ async fn resume_mismatched_part_fails_checksum_mismatch() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -285,7 +291,9 @@ async fn resume_mismatched_part_fails_checksum_mismatch() {
             &bucket,
             "target",
             source,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -437,24 +445,26 @@ async fn assert_resume_existing(
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let mut source = vec![1; 5_000_000];
     source.push(3);
     let expect_secure = sse_key.is_some();
-    let mut options = UploadOptions::default().part_size(5_000_000).resume(true);
+    let mut options = UploadOptions::default()
+        .with_part_size(5_000_000)
+        .with_resume(true);
     if let Some(key) = sse_key {
-        options = options.customer_key(key);
+        options = options.with_customer_key(key);
     }
     if let Some(hold) = legal_hold {
-        options = options.legal_hold(hold);
+        options = options.with_legal_hold(hold);
     }
     if retention {
-        options = options.retention(b2_sdk::files::retention::FileRetention::new(
+        options = options.with_retention(b2_sdk::files::retention::FileRetention::new(
             b2_sdk::types::RetentionMode::Governance,
             std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_900_000_000_000),
         ));
@@ -554,9 +564,9 @@ async fn resume_extra_part_fails_invalid_config() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -566,7 +576,9 @@ async fn resume_extra_part_fails_invalid_config() {
             &bucket,
             "target",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -616,9 +628,9 @@ async fn resume_nonreplayable_matching_upload_fails_without_effects() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -633,7 +645,9 @@ async fn resume_nonreplayable_matching_upload_fails_without_effects() {
             &bucket,
             "target",
             body,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -657,9 +671,9 @@ async fn resume_unknown_large_matching_upload_fails_without_effects() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -672,7 +686,9 @@ async fn resume_unknown_large_matching_upload_fails_without_effects() {
             &bucket,
             "target",
             stream,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -709,9 +725,9 @@ async fn resume_unknown_short_ignores_resume() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -724,7 +740,9 @@ async fn resume_unknown_short_ignores_resume() {
             &bucket,
             "target",
             stream,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap();
@@ -758,9 +776,9 @@ async fn resume_new_upload_failure_preserves_parts() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -771,9 +789,9 @@ async fn resume_new_upload_failure_preserves_parts() {
             "target",
             Bytes::from(vec![1; 5_000_001]),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(true),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -791,9 +809,9 @@ async fn sse_c_single_upload_records_key_id() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -807,7 +825,7 @@ async fn sse_c_single_upload_records_key_id() {
             &bucket,
             "target",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().customer_key(key),
+            UploadOptions::default().with_customer_key(key),
         )
         .await
         .unwrap();
@@ -906,15 +924,17 @@ async fn assert_sse_resume_rejected(
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
-    let mut options = UploadOptions::default().part_size(5_000_000).resume(true);
+    let mut options = UploadOptions::default()
+        .with_part_size(5_000_000)
+        .with_resume(true);
     if let Some(key) = key {
-        options = options.customer_key(key);
+        options = options.with_customer_key(key);
     }
     let error = client
         .files()
@@ -1007,9 +1027,9 @@ async fn resume_rejects_mismatched_stored_whole_file_sha1() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(WrongWholeChecksum { sim: sim.clone() }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(WrongWholeChecksum { sim: sim.clone() }))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1019,7 +1039,9 @@ async fn resume_rejects_mismatched_stored_whole_file_sha1() {
             &bucket,
             "target",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -1087,9 +1109,9 @@ async fn assert_lock_resume_rejected(
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1099,7 +1121,7 @@ async fn assert_lock_resume_rejected(
             &bucket,
             "target",
             Bytes::from(vec![1; 5_000_001]),
-            options.part_size(5_000_000).resume(true),
+            options.with_part_size(5_000_000).with_resume(true),
         )
         .await
         .unwrap_err();
@@ -1122,7 +1144,7 @@ async fn resume_rejects_legal_hold_mismatch() {
     assert_lock_resume_rejected(
         serde_json::json!({"isClientAuthorizedToRead":true,"value":"off"}),
         serde_json::Value::Null,
-        UploadOptions::default().legal_hold(b2_sdk::types::LegalHold::On),
+        UploadOptions::default().with_legal_hold(b2_sdk::types::LegalHold::On),
     )
     .await;
 }
@@ -1133,7 +1155,7 @@ async fn resume_rejects_retention_mismatch() {
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_900_000_000_000),
     );
     assert_lock_resume_rejected(serde_json::Value::Null, serde_json::json!({"isClientAuthorizedToRead":true,"value":{"mode":"compliance","retainUntilTimestamp":1900000000000i64}}),
-        UploadOptions::default().retention(retention)).await;
+        UploadOptions::default().with_retention(retention)).await;
 }
 #[tokio::test]
 async fn resume_rejects_same_mode_different_retention_timestamp() {
@@ -1141,7 +1163,7 @@ async fn resume_rejects_same_mode_different_retention_timestamp() {
         b2_sdk::types::RetentionMode::Governance,
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_900_000_000_000),
     );
-    let error = assert_lock_resume_rejected(serde_json::Value::Null, serde_json::json!({"isClientAuthorizedToRead":true,"value":{"mode":"governance","retainUntilTimestamp":1900000000001i64}}), UploadOptions::default().retention(expected)).await;
+    let error = assert_lock_resume_rejected(serde_json::Value::Null, serde_json::json!({"isClientAuthorizedToRead":true,"value":{"mode":"governance","retainUntilTimestamp":1900000000001i64}}), UploadOptions::default().with_retention(expected)).await;
     assert!(
         error
             .to_string()
@@ -1155,7 +1177,7 @@ async fn resume_rejects_unreadable_retention() {
         b2_sdk::types::RetentionMode::Governance,
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_900_000_000_000),
     );
-    let error = assert_lock_resume_rejected(serde_json::Value::Null, serde_json::json!({"isClientAuthorizedToRead":false,"value":{"mode":"governance","retainUntilTimestamp":1900000000000i64}}), UploadOptions::default().retention(expected)).await;
+    let error = assert_lock_resume_rejected(serde_json::Value::Null, serde_json::json!({"isClientAuthorizedToRead":false,"value":{"mode":"governance","retainUntilTimestamp":1900000000000i64}}), UploadOptions::default().with_retention(expected)).await;
     assert!(
         error
             .to_string()
@@ -1168,7 +1190,7 @@ async fn resume_rejects_unreadable_legal_hold() {
     assert_lock_resume_rejected(
         serde_json::json!({"isClientAuthorizedToRead":false,"value":null}),
         serde_json::Value::Null,
-        UploadOptions::default().legal_hold(b2_sdk::types::LegalHold::On),
+        UploadOptions::default().with_legal_hold(b2_sdk::types::LegalHold::On),
     )
     .await;
 }
@@ -1253,9 +1275,9 @@ async fn resume_paginates_list_parts() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1265,7 +1287,9 @@ async fn resume_paginates_list_parts() {
             &bucket,
             "target",
             HugeReadFailure,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await;
     assert!(result.is_err());
@@ -1323,9 +1347,9 @@ async fn resume_drop_preserves_new_unfinished_upload() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1336,7 +1360,9 @@ async fn resume_drop_preserves_new_unfinished_upload() {
                 &bucket,
                 "target",
                 Bytes::from(vec![1; 5_000_001]),
-                UploadOptions::default().part_size(5_000_000).resume(true),
+                UploadOptions::default()
+                    .with_part_size(5_000_000)
+                    .with_resume(true),
             )
             .await
     });
@@ -1368,9 +1394,9 @@ async fn sse_c_reserved_info_conflict_rejected_before_upload() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1382,8 +1408,8 @@ async fn sse_c_reserved_info_conflict_rejected_before_upload() {
             "target",
             Bytes::from_static(b"abc"),
             UploadOptions::default()
-                .customer_key(resume_key())
-                .file_info("SSE_C_KEY_ID", "different"),
+                .with_customer_key(resume_key())
+                .with_file_info("SSE_C_KEY_ID", "different"),
         )
         .await;
     assert!(matches!(result, Err(ref e) if e.kind() == b2_sdk::ErrorKind::InvalidConfig));
@@ -1397,15 +1423,15 @@ async fn sse_c_key_id_counts_toward_file_info_limit() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
-    let mut options = UploadOptions::default().customer_key(resume_key());
+    let mut options = UploadOptions::default().with_customer_key(resume_key());
     for n in 0..10 {
-        options = options.file_info(format!("field-{n}"), "value");
+        options = options.with_file_info(format!("field-{n}"), "value");
     }
     let before = sim.calls();
     let result = client
@@ -1423,9 +1449,9 @@ async fn sse_c_key_id_counts_toward_secure_header_limit() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1440,7 +1466,7 @@ async fn sse_c_key_id_counts_toward_secure_header_limit() {
             &bucket,
             "target",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().customer_key(key),
+            UploadOptions::default().with_customer_key(key),
         )
         .await;
     assert!(matches!(result, Err(ref e) if e.kind() == b2_sdk::ErrorKind::InvalidConfig));
@@ -1477,16 +1503,16 @@ async fn fresh_single_pass_resume_failure_cancels_and_can_be_retried() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let options = UploadOptions::default()
-        .part_size(5_000_000)
-        .concurrency(1)
-        .resume(true);
+        .with_part_size(5_000_000)
+        .with_concurrency(1)
+        .with_resume(true);
     let error = client
         .files()
         .upload(&bucket, "target", FailingSinglePass, options.clone())
@@ -1557,16 +1583,16 @@ async fn assert_cancel_timeout_reports_orphan(unknown: bool) {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
     let options = UploadOptions::default()
-        .part_size(5_000_000)
-        .concurrency(1)
-        .resume(true);
+        .with_part_size(5_000_000)
+        .with_concurrency(1)
+        .with_resume(true);
     let start = tokio::time::Instant::now();
     let error = if unknown {
         client
@@ -1640,13 +1666,15 @@ async fn assert_resume_disabled_cleanup_failure_reports_id(unknown: bool) {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
-    let options = UploadOptions::default().part_size(5_000_000).concurrency(1);
+    let options = UploadOptions::default()
+        .with_part_size(5_000_000)
+        .with_concurrency(1);
     let error = if unknown {
         client
             .files()
@@ -1701,13 +1729,15 @@ async fn assert_resume_disabled_cleanup_timeout_reports_id(unknown: bool) {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
-    let options = UploadOptions::default().part_size(5_000_000).concurrency(1);
+    let options = UploadOptions::default()
+        .with_part_size(5_000_000)
+        .with_concurrency(1);
     let started = tokio::time::Instant::now();
     let result = if unknown {
         tokio::time::timeout(
@@ -1793,9 +1823,9 @@ async fn fresh_single_pass_resume_cancel_failure_reports_orphan_id() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1806,9 +1836,9 @@ async fn fresh_single_pass_resume_cancel_failure_reports_orphan_id() {
             "target",
             FailingSinglePass,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(true),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -1859,9 +1889,9 @@ async fn fresh_single_pass_retry_and_cancel_failure_keeps_orphan_id_on_outer_err
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1876,9 +1906,9 @@ async fn fresh_single_pass_retry_and_cancel_failure_keeps_orphan_id_on_outer_err
             "target",
             body,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(true),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -1912,9 +1942,9 @@ async fn fresh_unknown_single_pass_resume_drop_cancels() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -1938,9 +1968,9 @@ async fn fresh_unknown_single_pass_resume_drop_cancels() {
                 "target",
                 b2_sdk::UploadStream::new(stream),
                 UploadOptions::default()
-                    .part_size(5_000_000)
-                    .concurrency(1)
-                    .resume(true),
+                    .with_part_size(5_000_000)
+                    .with_concurrency(1)
+                    .with_resume(true),
             )
             .await
     });
@@ -1997,9 +2027,9 @@ async fn fresh_single_pass_resume_drop_cancels() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2013,7 +2043,9 @@ async fn fresh_single_pass_resume_drop_cancels() {
                     &bucket,
                     "target",
                     Stalled(started),
-                    UploadOptions::default().part_size(5_000_000).resume(true),
+                    UploadOptions::default()
+                        .with_part_size(5_000_000)
+                        .with_resume(true),
                 )
                 .await
         }
@@ -2050,9 +2082,9 @@ async fn fresh_unknown_single_pass_resume_failure_cancels() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2064,9 +2096,9 @@ async fn fresh_unknown_single_pass_resume_failure_cancels() {
             "target",
             body,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(true),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -2092,9 +2124,9 @@ async fn fresh_unknown_single_pass_resume_cancel_failure_reports_orphan_id() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2106,9 +2138,9 @@ async fn fresh_unknown_single_pass_resume_cancel_failure_reports_orphan_id() {
             "target",
             body,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(true),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -2144,9 +2176,9 @@ async fn assert_new_single_pass_without_service_digest(resume: bool) {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2161,7 +2193,9 @@ async fn assert_new_single_pass_without_service_digest(resume: bool) {
             &bucket,
             "target",
             source,
-            UploadOptions::default().part_size(5_000_000).resume(resume),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(resume),
         )
         .await
         .unwrap();
@@ -2287,9 +2321,9 @@ async fn resume_reuses_uploaded_part_with_null_encryption_mode() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(NullEncryptionListing(sim.clone())))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(NullEncryptionListing(sim.clone())))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2302,9 +2336,9 @@ async fn resume_reuses_uploaded_part_with_null_encryption_mode() {
             "target",
             Bytes::from(source),
             UploadOptions::default()
-                .content_type("b2/x-auto")
-                .part_size(5_000_000)
-                .resume(true),
+                .with_content_type("b2/x-auto")
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap();
@@ -2346,9 +2380,9 @@ async fn resume_error_preserves_existing_parts() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2360,7 +2394,9 @@ async fn resume_error_preserves_existing_parts() {
             &bucket,
             "target",
             Bytes::from(source),
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await;
     assert!(result.is_err());
@@ -2411,9 +2447,9 @@ async fn resume_drop_preserves_existing_parts() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2426,7 +2462,9 @@ async fn resume_drop_preserves_existing_parts() {
                 &bucket,
                 "target",
                 Bytes::from(source),
-                UploadOptions::default().part_size(5_000_000).resume(true),
+                UploadOptions::default()
+                    .with_part_size(5_000_000)
+                    .with_resume(true),
             )
             .await
     });
@@ -2454,7 +2492,7 @@ async fn resume_rejects_custom_file_info_mismatch() {
     assert_lock_resume_rejected(
         serde_json::Value::Null,
         serde_json::Value::Null,
-        UploadOptions::default().file_info("color", "blue"),
+        UploadOptions::default().with_file_info("color", "blue"),
     )
     .await;
 }
@@ -2467,9 +2505,9 @@ async fn resume_off_starts_new_large_file() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2479,7 +2517,7 @@ async fn resume_off_starts_new_large_file() {
             &bucket,
             "target",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000),
+            UploadOptions::default().with_part_size(5_000_000),
         )
         .await
         .unwrap();
@@ -2497,9 +2535,9 @@ async fn sse_c_large_start_records_key_id() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2510,9 +2548,9 @@ async fn sse_c_large_start_records_key_id() {
             "target",
             Bytes::from(vec![1; 5_000_001]),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .customer_key(resume_key())
-                .file_info("SSE_C_KEY_ID", "key-label"),
+                .with_part_size(5_000_000)
+                .with_customer_key(resume_key())
+                .with_file_info("SSE_C_KEY_ID", "key-label"),
         )
         .await
         .unwrap();
@@ -2535,7 +2573,7 @@ async fn resume_rejects_explicit_content_type_mismatch() {
     assert_lock_resume_rejected(
         serde_json::Value::Null,
         serde_json::Value::Null,
-        UploadOptions::default().content_type("image/png"),
+        UploadOptions::default().with_content_type("image/png"),
     )
     .await;
 }
@@ -2547,20 +2585,22 @@ async fn resume_preserves_full_file_info_without_stored_checksum() {
     let id = seed_unfinished_part(&sim, &bucket).await;
     let mut transport = existing_fixture(sim.clone(), id);
     let mut info = serde_json::Map::new();
-    let mut options = UploadOptions::default().part_size(5_000_000).resume(true);
+    let mut options = UploadOptions::default()
+        .with_part_size(5_000_000)
+        .with_resume(true);
     for n in 0..10 {
         let name = format!("field-{n}");
         info.insert(name.clone(), serde_json::json!("value"));
-        options = options.file_info(name, "value");
+        options = options.with_file_info(name, "value");
     }
     transport.file_info = serde_json::Value::Object(info);
     let client = Client::new(
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(transport))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(transport))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2587,7 +2627,7 @@ async fn resume_rejects_encryption_mode_mismatch() {
     assert_lock_resume_rejected(
         serde_json::Value::Null,
         serde_json::Value::Null,
-        UploadOptions::default().customer_key(resume_key()),
+        UploadOptions::default().with_customer_key(resume_key()),
     )
     .await;
 }
@@ -2642,9 +2682,9 @@ async fn resume_reads_replayable_source_twice() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(existing_fixture(sim.clone(), id)))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(existing_fixture(sim.clone(), id)))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2661,7 +2701,9 @@ async fn resume_reads_replayable_source_twice() {
             &bucket,
             "target",
             body,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap();
@@ -2693,9 +2735,9 @@ async fn resume_matches_file_info_keys_case_insensitively() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(transport))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(transport))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2708,9 +2750,9 @@ async fn resume_matches_file_info_keys_case_insensitively() {
             "target",
             Bytes::from(source),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .resume(true)
-                .file_info("Author", "alice"),
+                .with_part_size(5_000_000)
+                .with_resume(true)
+                .with_file_info("Author", "alice"),
         )
         .await
         .unwrap();
@@ -2729,9 +2771,9 @@ async fn resume_rejects_ambiguous_case_duplicate_info_names() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(transport))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(transport))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2744,9 +2786,9 @@ async fn resume_rejects_ambiguous_case_duplicate_info_names() {
             "target",
             Bytes::from(source),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .resume(true)
-                .file_info("author", "alice"),
+                .with_part_size(5_000_000)
+                .with_resume(true)
+                .with_file_info("author", "alice"),
         )
         .await
         .unwrap_err();
@@ -2767,9 +2809,9 @@ async fn resume_accepts_mixed_case_stored_sse_key_id() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(transport))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(transport))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2782,10 +2824,10 @@ async fn resume_accepts_mixed_case_stored_sse_key_id() {
             "target",
             Bytes::from(source),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .resume(true)
-                .file_info("author", "alice")
-                .customer_key(resume_key()),
+                .with_part_size(5_000_000)
+                .with_resume(true)
+                .with_file_info("author", "alice")
+                .with_customer_key(resume_key()),
         )
         .await
         .unwrap();
@@ -2799,7 +2841,7 @@ fn upload_metadata_docs_explain_sse_c_id_limits() {
         .split("/// Add one custom file-information entry.")
         .nth(1)
         .unwrap()
-        .split("pub fn file_info")
+        .split("pub fn with_file_info")
         .next()
         .unwrap();
     assert!(doc.contains("SSE-C key ID occupies one"));
@@ -2818,9 +2860,9 @@ async fn resume_single_pass_checksum_mismatch_cancels_fresh_upload() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2836,9 +2878,9 @@ async fn resume_single_pass_checksum_mismatch_cancels_fresh_upload() {
             "target",
             stream,
             UploadOptions::default()
-                .part_size(5_000_000)
-                .resume(true)
-                .whole_file_sha1(wrong),
+                .with_part_size(5_000_000)
+                .with_resume(true)
+                .with_whole_file_sha1(wrong),
         )
         .await
         .unwrap_err();
@@ -2856,9 +2898,9 @@ async fn plaintext_upload_preserves_caller_sse_c_key_id_metadata() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2868,7 +2910,7 @@ async fn plaintext_upload_preserves_caller_sse_c_key_id_metadata() {
             &bucket,
             "target",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().file_info("sse_c_key_id", "caller-label"),
+            UploadOptions::default().with_file_info("sse_c_key_id", "caller-label"),
         )
         .await
         .unwrap();
@@ -2885,9 +2927,9 @@ async fn sse_c_key_without_id_rejects_caller_sse_c_key_id_metadata() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2899,8 +2941,8 @@ async fn sse_c_key_without_id_rejects_caller_sse_c_key_id_metadata() {
             "target",
             Bytes::from_static(b"abc"),
             UploadOptions::default()
-                .customer_key(b2_sdk::encryption::SseCustomerKey::new([7; 32]))
-                .file_info("sse_c_key_id", "caller-label"),
+                .with_customer_key(b2_sdk::encryption::SseCustomerKey::new([7; 32]))
+                .with_file_info("sse_c_key_id", "caller-label"),
         )
         .await;
     assert!(matches!(result, Err(ref e) if e.kind() == b2_sdk::ErrorKind::InvalidConfig));
@@ -2918,9 +2960,9 @@ async fn resume_checks_plain_sse_c_key_id_metadata_as_custom_info() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(transport))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(transport))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -2933,9 +2975,9 @@ async fn resume_checks_plain_sse_c_key_id_metadata_as_custom_info() {
             "target",
             Bytes::from(source),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .resume(true)
-                .file_info("sse_c_key_id", "different"),
+                .with_part_size(5_000_000)
+                .with_resume(true)
+                .with_file_info("sse_c_key_id", "different"),
         )
         .await
         .unwrap_err();
@@ -2974,7 +3016,7 @@ async fn resume_sse_b2_mismatched_encryption_rejected() {
     assert_lock_resume_rejected(
         serde_json::Value::Null,
         serde_json::Value::Null,
-        UploadOptions::default().sse_b2(),
+        UploadOptions::default().with_sse_b2(),
     )
     .await;
 }
@@ -2993,9 +3035,9 @@ async fn resume_sse_b2_rejects_unencrypted_existing_upload() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3006,9 +3048,9 @@ async fn resume_sse_b2_rejects_unencrypted_existing_upload() {
             "target",
             Bytes::from(vec![1; 5_000_001]),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .resume(true)
-                .sse_b2(),
+                .with_part_size(5_000_000)
+                .with_resume(true)
+                .with_sse_b2(),
         )
         .await
         .unwrap_err();
@@ -3033,9 +3075,9 @@ async fn resume_sse_b2_unverifiable_encryption_rejected() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3046,9 +3088,9 @@ async fn resume_sse_b2_unverifiable_encryption_rejected() {
             "target",
             Bytes::from(vec![1; 5_000_001]),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .resume(true)
-                .sse_b2(),
+                .with_part_size(5_000_000)
+                .with_resume(true)
+                .with_sse_b2(),
         )
         .await
         .unwrap_err();
@@ -3070,9 +3112,9 @@ async fn resume_credits_completed_parts_in_progress() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3088,10 +3130,10 @@ async fn resume_credits_completed_parts_in_progress() {
             "target",
             Bytes::from(source),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(1)
-                .resume(true)
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_part_size(5_000_000)
+                .with_concurrency(1)
+                .with_resume(true)
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
@@ -3099,9 +3141,9 @@ async fn resume_credits_completed_parts_in_progress() {
     assert!(
         values
             .first()
-            .is_some_and(|(done, total)| *done >= 5_000_000 && *total == 10_000_001)
+            .is_some_and(|(done, total)| *done >= 5_000_000 && *total == Some(10_000_001))
     );
-    assert_eq!(values.last(), Some(&(10_000_001, 10_000_001)));
+    assert_eq!(values.last(), Some(&(10_000_001, Some(10_000_001))));
     assert_eq!(sim.calls().get("b2_upload_part"), Some(&3)); // one seed and two missing parts
 }
 
@@ -3287,9 +3329,9 @@ async fn resume_rejects_invalid_pages_before_mutating_an_upload() {
             "id",
             "simulator-key",
             ClientOptions::new()
-                .transport(transport.clone())
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(transport.clone())
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -3299,7 +3341,9 @@ async fn resume_rejects_invalid_pages_before_mutating_an_upload() {
                 &bucket,
                 "target",
                 Bytes::from(vec![0; 5_000_001]),
-                UploadOptions::default().part_size(5_000_000).resume(true),
+                UploadOptions::default()
+                    .with_part_size(5_000_000)
+                    .with_resume(true),
             )
             .await
             .unwrap_err();
@@ -3364,9 +3408,9 @@ async fn resume_checks_the_final_part_when_source_chunks_cross_part_boundaries()
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(transport))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(transport))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3376,7 +3420,9 @@ async fn resume_checks_the_final_part_when_source_chunks_cross_part_boundaries()
             &bucket,
             "target",
             SplitSource,
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap_err();
@@ -3442,9 +3488,9 @@ async fn resume_rejects_short_long_or_inconsistent_sources_before_uploading() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(transport.clone())
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(transport.clone())
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -3458,9 +3504,9 @@ async fn resume_rejects_short_long_or_inconsistent_sources_before_uploading() {
                 "target",
                 DeclaredSource(Bytes::from(vec![1; size])),
                 UploadOptions::default()
-                    .resume(true)
-                    .part_size(5_000_000)
-                    .whole_file_sha1(expected),
+                    .with_resume(true)
+                    .with_part_size(5_000_000)
+                    .with_whole_file_sha1(expected),
             )
             .await
             .unwrap_err();
@@ -3481,7 +3527,9 @@ async fn resume_rejects_unavailable_lock_and_malformed_encryption_metadata() {
     use b2_sdk::types::{LegalHold, RetentionMode};
     use serde_json::json;
 
-    let base = UploadOptions::default().resume(true).part_size(5_000_000);
+    let base = UploadOptions::default()
+        .with_resume(true)
+        .with_part_size(5_000_000);
     let key = SseCustomerKey::new([3; 32])
         .with_key_id(KeyId::new("resume-key").unwrap())
         .unwrap();
@@ -3489,14 +3537,14 @@ async fn resume_rejects_unavailable_lock_and_malformed_encryption_metadata() {
         (
             "absent",
             json!(null),
-            base.clone().legal_hold(LegalHold::On),
+            base.clone().with_legal_hold(LegalHold::On),
             ErrorKind::InvalidConfig,
             "unfinished legal hold is unavailable",
         ),
         (
             "absent",
             json!(null),
-            base.clone().retention(FileRetention::new(
+            base.clone().with_retention(FileRetention::new(
                 RetentionMode::Governance,
                 std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_102_444_800),
             )),
@@ -3506,14 +3554,14 @@ async fn resume_rejects_unavailable_lock_and_malformed_encryption_metadata() {
         (
             "serverSideEncryption",
             json!({"mode":"SSE-B2","algorithm":"invalid"}),
-            base.clone().sse_b2(),
+            base.clone().with_sse_b2(),
             ErrorKind::InvalidConfig,
             "unfinished upload encryption does not match",
         ),
         (
             "serverSideEncryption",
             json!({"mode":"SSE-unknown","algorithm":"AES256"}),
-            base.clone().sse_b2(),
+            base.clone().with_sse_b2(),
             ErrorKind::InvalidConfig,
             "unfinished upload encryption does not match",
         ),
@@ -3534,28 +3582,28 @@ async fn resume_rejects_unavailable_lock_and_malformed_encryption_metadata() {
         (
             "serverSideEncryption",
             json!({"mode":"SSE-C","algorithm":"invalid"}),
-            base.clone().customer_key(key.clone()),
+            base.clone().with_customer_key(key.clone()),
             ErrorKind::InvalidConfig,
             "unfinished upload encryption does not match",
         ),
         (
             "serverSideEncryption",
             json!({"mode":"SSE-B2","algorithm":"AES256"}),
-            base.clone().customer_key(key.clone()),
+            base.clone().with_customer_key(key.clone()),
             ErrorKind::InvalidConfig,
             "unfinished upload encryption does not match",
         ),
         (
             "serverSideEncryption",
             json!({"mode":"SSE-C","algorithm":"AES256","customerKeyMd5":7}),
-            base.clone().customer_key(key),
+            base.clone().with_customer_key(key),
             ErrorKind::Serialization,
             "invalid unfinished encryption metadata",
         ),
         (
             "contentType",
             json!("application/octet-stream"),
-            base.clone().content_type("text/plain"),
+            base.clone().with_content_type("text/plain"),
             ErrorKind::InvalidConfig,
             "unfinished upload content type does not match",
         ),
@@ -3590,9 +3638,9 @@ async fn resume_rejects_unavailable_lock_and_malformed_encryption_metadata() {
             "id",
             "secret",
             ClientOptions::new()
-                .transport(transport.clone())
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host(),
+                .with_transport(transport.clone())
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host(),
         )
         .await
         .unwrap();
@@ -3658,9 +3706,9 @@ async fn resume_rechecks_the_reopened_source_before_reusing_a_part() {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -3671,7 +3719,9 @@ async fn resume_rechecks_the_reopened_source_before_reusing_a_part() {
             &bucket,
             "target",
             ChangedSource(opened.clone()),
-            UploadOptions::default().resume(true).part_size(5_000_000),
+            UploadOptions::default()
+                .with_resume(true)
+                .with_part_size(5_000_000),
         )
         .await
         .unwrap_err();
@@ -3773,12 +3823,12 @@ async fn client_with_multipart_reply(sim: &Simulator, reply: MultipartReply) -> 
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(MultipartReplies {
+            .with_transport(Arc::new(MultipartReplies {
                 sim: sim.clone(),
                 reply,
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap()
@@ -3795,7 +3845,7 @@ async fn multipart_malformed_finish_reconciles_committed_file_without_cancelling
             &bucket,
             "target",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000),
+            UploadOptions::default().with_part_size(5_000_000),
         )
         .await;
     let calls = sim.calls();
@@ -3829,7 +3879,7 @@ async fn multipart_finish_reconciles_invalid_version_metadata() {
                 &bucket,
                 "target",
                 Bytes::from(vec![1; 5_000_001]),
-                UploadOptions::default().part_size(5_000_000),
+                UploadOptions::default().with_part_size(5_000_000),
             )
             .await
             .unwrap();
@@ -3862,7 +3912,7 @@ async fn multipart_malformed_finish_with_inconclusive_lookup_does_not_report_orp
             &bucket,
             "target",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000),
+            UploadOptions::default().with_part_size(5_000_000),
         )
         .await
         .unwrap_err();
@@ -3896,7 +3946,9 @@ async fn multipart_resume_checks_service_digest_without_start_digest() {
                 &bucket,
                 "target",
                 Bytes::from(vec![1; 5_000_001]),
-                UploadOptions::default().part_size(5_000_000).resume(true),
+                UploadOptions::default()
+                    .with_part_size(5_000_000)
+                    .with_resume(true),
             )
             .await;
         assert_eq!(
@@ -3945,7 +3997,7 @@ async fn multipart_known_single_pass_rejects_service_digest_mismatch_without_can
                 bytes: Bytes::from(vec![1; 5_000_001]),
                 opens: opens.clone(),
             },
-            UploadOptions::default().part_size(5_000_000),
+            UploadOptions::default().with_part_size(5_000_000),
         )
         .await
         .unwrap_err();
@@ -3972,7 +4024,7 @@ async fn multipart_known_and_unknown_single_pass_verify_matching_service_digest(
     let bucket = sim.seed("finish-stream-service-digest");
     let client = client_with_multipart_reply(&sim, MultipartReply::ServiceDigest(matching)).await;
     let source = Bytes::from(vec![1; 5_000_001]);
-    let options = UploadOptions::default().part_size(5_000_000);
+    let options = UploadOptions::default().with_part_size(5_000_000);
     let known = client
         .files()
         .upload(
@@ -4014,7 +4066,7 @@ async fn multipart_known_and_unknown_single_pass_verify_matching_service_digest(
 #[test]
 fn resume_rustdoc_distinguishes_service_digest_from_start_metadata() {
     let source = include_str!("../src/files/upload.rs");
-    let (before_resume, _) = source.split_once("pub fn resume(").unwrap();
+    let (before_resume, _) = source.split_once("pub fn with_resume(").unwrap();
     let (_, docs) = before_resume
         .rsplit_once("/// Reuse compatible parts of an unfinished large upload")
         .unwrap();
@@ -4042,7 +4094,9 @@ async fn multipart_resume_reconciles_service_digest_without_start_digest() {
             &bucket,
             "target",
             Bytes::from(vec![1; 5_000_001]),
-            UploadOptions::default().part_size(5_000_000).resume(true),
+            UploadOptions::default()
+                .with_part_size(5_000_000)
+                .with_resume(true),
         )
         .await
         .unwrap();
@@ -4068,8 +4122,8 @@ async fn multipart_finish_rejects_contradictory_length_without_cancelling() {
             b2_sdk::types::Sha1Digest::from_hex("226499fa5550aa7c8bdc9bf23d3019cf42d80ed6")
                 .unwrap();
         let options = UploadOptions::default()
-            .part_size(5_000_000)
-            .whole_file_sha1(digest);
+            .with_part_size(5_000_000)
+            .with_whole_file_sha1(digest);
         let result = if known_length {
             client
                 .files()
@@ -4104,7 +4158,9 @@ async fn multipart_part_endpoint_requires_matching_file_before_post() {
                 &bucket,
                 "target",
                 Bytes::from(vec![1; 5_000_001]),
-                UploadOptions::default().part_size(5_000_000).concurrency(1),
+                UploadOptions::default()
+                    .with_part_size(5_000_000)
+                    .with_concurrency(1),
             )
             .await
             .unwrap_err();
@@ -4151,7 +4207,7 @@ async fn upload_stream_with_matching_finish_digest_is_verified() {
             &bucket,
             "streamed",
             stream,
-            UploadOptions::default().part_size(5_000_000),
+            UploadOptions::default().with_part_size(5_000_000),
         )
         .await
         .unwrap();

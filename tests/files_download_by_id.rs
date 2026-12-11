@@ -58,9 +58,13 @@ async fn download_by_id_returns_stream_and_metadata() {
         file_ids: &["file-canary-sensitive"],
         ..Mock::default()
     });
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let file_id = FileId::new("a b+c/é").unwrap();
     let result = client
         .files()
@@ -97,7 +101,7 @@ async fn download_by_id_rejects_conflicting_response_ids() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(mock)),
+        ClientOptions::new().with_transport(Arc::new(mock)),
     )
     .await
     .unwrap();
@@ -124,7 +128,7 @@ async fn download_by_id_accepts_matching_or_absent_response_id() {
             file_ids,
             ..Mock::default()
         });
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+        let client = Client::new("id", "secret", ClientOptions::new().with_transport(mock))
             .await
             .unwrap();
         let mut reader = client
@@ -155,7 +159,7 @@ async fn download_by_id_accepts_matching_or_absent_response_id() {
 fn file_id_constructor_rejects_empty() {
     assert!(matches!(
         FileId::new(""),
-        Err(b2_sdk::types::CoreError::InvalidConfig(_))
+        Err(ref error) if error.kind() == b2_sdk::ErrorKind::InvalidConfig
     ));
 }
 
@@ -163,14 +167,18 @@ fn file_id_constructor_rejects_empty() {
 async fn sse_c_headers_sent_on_download() {
     use b2_sdk::encryption::SseCustomerKey;
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let key = SseCustomerKey::try_from(&[0x42u8; 32][..]).unwrap();
     let rendered = format!("{key:?}");
     assert!(!rendered.contains("QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="));
     assert!(!rendered.contains("8NB6psqPvuXCjIqE3J2m5Q=="));
-    let options = DownloadOptions::default().sse_customer_key(key);
+    let options = DownloadOptions::default().with_sse_customer_key(key);
     let reader = client
         .files()
         .download_by_id(&FileId::new("id").unwrap(), options)
@@ -274,10 +282,14 @@ async fn by_id_refreshes_once_on_401() {
         }
     }
     let mock = Arc::new(Interrupted::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
-    let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([0x42; 32]));
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
+    let options = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([0x42; 32]));
     let mut reader = client
         .files()
         .download_by_id(&FileId::new("pinned id+/é").unwrap(), options)
@@ -385,10 +397,15 @@ async fn sse_c_key_canary_not_leaked() {
             canaries: Mutex::new(Vec::new()),
             requests: Mutex::new(0),
         });
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
-        let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([0x42; 32]));
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
+        let options =
+            DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([0x42; 32]));
         let error = match client
             .files()
             .download_by_id(&FileId::new("file-canary-sensitive").unwrap(), options)
@@ -443,7 +460,7 @@ async fn sse_c_required_but_missing_errors() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Rejected)),
+        ClientOptions::new().with_transport(Arc::new(Rejected)),
     )
     .await
     .unwrap();
@@ -505,11 +522,11 @@ async fn encoded_key_fingerprint_is_not_exposed_in_request_id() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Rejected)),
+        ClientOptions::new().with_transport(Arc::new(Rejected)),
     )
     .await
     .unwrap();
-    let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([0x42; 32]));
+    let options = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([0x42; 32]));
     let error = match client
         .files()
         .download_by_id(&FileId::new("file-canary").unwrap(), options)
@@ -550,7 +567,7 @@ async fn safe_json_download_error_message_is_preserved() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Rejected)),
+        ClientOptions::new().with_transport(Arc::new(Rejected)),
     )
     .await
     .unwrap();
@@ -625,14 +642,18 @@ async fn by_id_shares_range_and_sha1_behavior() {
             body,
             requests: Mutex::new(Vec::new()),
         });
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
         let mut reader = client
             .files()
             .download_by_id(
                 &FileId::new("file-id").unwrap(),
-                DownloadOptions::default().range(offset, length),
+                DownloadOptions::default().with_range(offset, length),
             )
             .await
             .unwrap();
@@ -654,14 +675,18 @@ async fn by_id_shares_range_and_sha1_behavior() {
         body: b"ab",
         requests: Mutex::new(Vec::new()),
     });
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let error = match client
         .files()
         .download_by_id(
             &FileId::new("file-id").unwrap(),
-            DownloadOptions::default().range(1, 2),
+            DownloadOptions::default().with_range(1, 2),
         )
         .await
     {
@@ -709,10 +734,14 @@ async fn by_id_error_redacts_file_id() {
         }
     }
     let mock = Arc::new(Broken::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
-    let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([0x42; 32]));
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
+    let options = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([0x42; 32]));
     let error = match client
         .files()
         .download_by_id(&FileId::new("sensitive-file-id").unwrap(), options)
@@ -735,10 +764,14 @@ async fn sse_c_headers_are_used_for_by_name_downloads() {
         file_ids: &["file-canary-sensitive"],
         ..Mock::default()
     });
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
-    let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([0x42; 32]));
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
+    let options = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([0x42; 32]));
     let reader = client
         .files()
         .download_content(&BucketName::new("bucket").unwrap(), "name", options)
@@ -804,10 +837,14 @@ async fn by_id_resume_preserves_api_code_and_redacts_echo() {
         }
     }
     let mock = Arc::new(Broken::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
-    let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([0x42; 32]));
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
+    let options = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([0x42; 32]));
     let mut reader = client
         .files()
         .download_by_id(&FileId::new("sensitive-file-id").unwrap(), options)
@@ -855,9 +892,13 @@ async fn by_id_404_is_not_found() {
         }
     }
     let mock = Arc::new(Missing::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let error = match client
         .files()
         .download_by_id(&FileId::new("id").unwrap(), DownloadOptions::default())
@@ -877,14 +918,18 @@ async fn by_id_404_is_not_found() {
 #[tokio::test]
 async fn by_id_zero_length_sends_no_request() {
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let mut reader = client
         .files()
         .download_by_id(
             &FileId::new("id").unwrap(),
-            DownloadOptions::default().range(2, 0),
+            DownloadOptions::default().with_range(2, 0),
         )
         .await
         .unwrap();
@@ -944,9 +989,13 @@ async fn by_id_pinned_across_name_change() {
         }
     }
     let mock = Arc::new(Versions::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let id = FileId::new("old-id").unwrap();
     let first: Vec<_> = client
         .files()
@@ -1023,11 +1072,11 @@ async fn download_metadata_debug_does_not_echo_customer_key() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Echo)),
+        ClientOptions::new().with_transport(Arc::new(Echo)),
     )
     .await
     .unwrap();
-    let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([0x42; 32]));
+    let options = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([0x42; 32]));
     let reader = client
         .files()
         .download_by_id(&FileId::new("id").unwrap(), options)
@@ -1072,10 +1121,14 @@ async fn retryable_download_error_remains_redacted_when_exhausted() {
         }
     }
     let mock = Arc::new(Busy::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
-    let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([0x42; 32]));
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
+    let options = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([0x42; 32]));
     let error = match client
         .files()
         .download_by_id(&FileId::new("sensitive-file-id").unwrap(), options)
@@ -1097,9 +1150,13 @@ async fn retryable_download_error_remains_redacted_when_exhausted() {
 #[tokio::test]
 async fn download_by_id_sends_exact_id() {
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let reader = client
         .files()
         .download_by_id(&FileId::new("a b+c/é").unwrap(), DownloadOptions::default())
@@ -1142,10 +1199,14 @@ async fn sse_c_wrong_key_403_is_not_retried() {
         }
     }
     let mock = Arc::new(Wrong::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
-    let options = DownloadOptions::default().sse_customer_key(SseCustomerKey::new([0x42; 32]));
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
+    let options = DownloadOptions::default().with_sse_customer_key(SseCustomerKey::new([0x42; 32]));
     let error = match client
         .files()
         .download_by_id(&FileId::new("file-id").unwrap(), options)
@@ -1186,7 +1247,7 @@ async fn invalid_adopted_download_url_does_not_leak_canaries() {
     let error = match Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Invalid)),
+        ClientOptions::new().with_transport(Arc::new(Invalid)),
     )
     .await
     {
@@ -1228,7 +1289,7 @@ async fn missing_sse_key_400_preserves_error_and_hint() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Rejected400)),
+        ClientOptions::new().with_transport(Arc::new(Rejected400)),
     )
     .await
     .unwrap();
@@ -1261,7 +1322,7 @@ async fn exact_length_read_withholds_corrupt_final_chunk() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(mock)),
+        ClientOptions::new().with_transport(Arc::new(mock)),
     )
     .await
     .unwrap();
@@ -1301,7 +1362,7 @@ async fn empty_object_checksum_resolves_during_setup() {
         let client = Client::new(
             "id",
             "secret",
-            ClientOptions::new().transport(Arc::new(mock)),
+            ClientOptions::new().with_transport(Arc::new(mock)),
         )
         .await
         .unwrap();
@@ -1390,14 +1451,18 @@ async fn by_id_range_table_rejects_bad_replies() {
             range: content_range,
             calls: Mutex::new(0),
         });
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
         let result = client
             .files()
             .download_by_id(
                 &FileId::new("audit-id").unwrap(),
-                DownloadOptions::default().range(offset, length),
+                DownloadOptions::default().with_range(offset, length),
             )
             .await;
         let error = match result {

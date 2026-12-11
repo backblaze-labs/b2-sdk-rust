@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ComposeOptions::legal_hold` to `ComposeOptions::with_legal_hold` (consuming `self`)."

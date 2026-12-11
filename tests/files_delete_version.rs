@@ -51,9 +51,13 @@ async fn setup(script: Vec<(u16, Value)>) -> (Client, Arc<Mock>) {
         replies: Mutex::new(script.into()),
         ..Default::default()
     });
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     (client, mock)
 }
 fn id() -> FileId {
@@ -183,7 +187,7 @@ async fn empty_name_or_id_rejected_sends_nothing() {
     );
     assert!(matches!(
         FileId::new(""),
-        Err(b2_sdk::types::CoreError::InvalidConfig(_))
+        Err(ref error) if error.kind() == b2_sdk::ErrorKind::InvalidConfig
     ));
     assert!(mock.calls.lock().unwrap().is_empty());
 }

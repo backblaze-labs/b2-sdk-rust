@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `CreateKeyOptionsBuilder::bucket_id` to `CreateKeyOptionsBuilder::with_bucket_id` (consuming `self`)."

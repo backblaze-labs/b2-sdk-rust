@@ -1,7 +1,7 @@
 //! ID newtypes, `Sha1Digest` and `B2TimestampMillis`. None converts implicitly from another ID or
 //! from `&str`; construct through `new`, which rejects the empty string.
 
-use super::CoreError;
+use crate::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
@@ -14,11 +14,11 @@ macro_rules! id_newtype {
 
         impl $name {
             /// Wraps `value`, rejecting the empty string.
-            pub fn new(value: impl Into<String>) -> Result<Self, CoreError> {
+            pub fn new(value: impl Into<String>) -> Result<Self, Error> {
                 let value = value.into();
                 if value.is_empty() {
-                    return Err(CoreError::InvalidConfig(
-                        concat!(stringify!($name), " must not be empty").into(),
+                    return Err(Error::invalid_config(
+                        concat!(stringify!($name), " must not be empty"),
                     ));
                 }
                 Ok(Self(value))
@@ -78,10 +78,10 @@ pub struct Sha1Digest(pub [u8; 20]);
 
 impl Sha1Digest {
     /// Parses exactly 40 lowercase hex characters.
-    pub fn from_hex(s: &str) -> Result<Self, CoreError> {
+    pub fn from_hex(s: &str) -> Result<Self, Error> {
         let b = s.as_bytes();
         if b.len() != 40 {
-            return Err(CoreError::Serialization(format!(
+            return Err(Error::serialization(format!(
                 "SHA-1 must be 40 hex characters, got {}",
                 b.len()
             )));
@@ -89,9 +89,7 @@ impl Sha1Digest {
         let nibble = |c: u8| match c {
             b'0'..=b'9' => Ok(c - b'0'),
             b'a'..=b'f' => Ok(c - b'a' + 10),
-            _ => Err(CoreError::Serialization(
-                "SHA-1 must be lowercase hex".into(),
-            )),
+            _ => Err(Error::serialization("SHA-1 must be lowercase hex")),
         };
         let mut out = [0u8; 20];
         for (i, pair) in b.as_chunks::<2>().0.iter().enumerate() {
@@ -123,7 +121,7 @@ pub enum ContentSha1 {
 
 impl ContentSha1 {
     /// Parses a wire `contentSha1` value.
-    pub fn parse(s: &str) -> Result<Self, CoreError> {
+    pub fn parse(s: &str) -> Result<Self, Error> {
         match s {
             "none" => Ok(Self::None),
             "hex_digits_at_end" => Ok(Self::HexDigitsAtEnd),

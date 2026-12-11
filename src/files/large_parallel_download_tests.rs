@@ -153,9 +153,13 @@ impl HttpTransport for Mock {
 }
 async fn setup() -> (Client, Arc<Mock>) {
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     (client, mock)
 }
 
@@ -167,8 +171,8 @@ async fn parallel_pins_file_id_and_never_requests_by_name() {
         name: "name".into(),
     };
     let options = ParallelDownloadOptions::default()
-        .chunk_size(2)
-        .concurrency(2);
+        .with_chunk_size(2)
+        .with_concurrency(2);
     let mut reader = client
         .files()
         .parallel_download(target, options)
@@ -196,8 +200,8 @@ async fn parallel_pins_file_id_and_never_requests_by_name() {
 async fn parallel_id_target_pins_with_head() {
     let (client, mock) = setup().await;
     let options = ParallelDownloadOptions::default()
-        .chunk_size(2)
-        .concurrency(2);
+        .with_chunk_size(2)
+        .with_concurrency(2);
     let mut reader = client
         .files()
         .parallel_download(
@@ -337,16 +341,23 @@ async fn chunk_zero_retry_uses_pinned_id() {
         }
     }
     let mock = Arc::new(Interrupted::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let target = ParallelDownloadTarget::Name {
         bucket: BucketName::new("bucket").unwrap(),
         name: "name".into(),
     };
     let mut reader = client
         .files()
-        .parallel_download(target, ParallelDownloadOptions::default().chunk_size(2))
+        .parallel_download(
+            target,
+            ParallelDownloadOptions::default().with_chunk_size(2),
+        )
         .await
         .unwrap();
     let mut bytes = Vec::new();
@@ -374,7 +385,10 @@ async fn parallel_sha1_mismatch_withholds_final_chunk() {
     };
     let mut reader = client
         .files()
-        .parallel_download(target, ParallelDownloadOptions::default().chunk_size(3))
+        .parallel_download(
+            target,
+            ParallelDownloadOptions::default().with_chunk_size(3),
+        )
         .await
         .unwrap();
     assert_eq!(reader.metadata().content_length, 5);
@@ -400,7 +414,7 @@ async fn parallel_sha1_resolves_at_advertised_length() {
             .files()
             .parallel_download(
                 ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
-                ParallelDownloadOptions::default().chunk_size(2),
+                ParallelDownloadOptions::default().with_chunk_size(2),
             )
             .await
             .unwrap();
@@ -423,7 +437,10 @@ async fn pin_without_file_id_fails() {
     };
     let err = match client
         .files()
-        .parallel_download(target, ParallelDownloadOptions::default().chunk_size(2))
+        .parallel_download(
+            target,
+            ParallelDownloadOptions::default().with_chunk_size(2),
+        )
         .await
     {
         Err(err) => err,
@@ -437,10 +454,10 @@ async fn pin_without_file_id_fails() {
 async fn concurrency_and_chunk_size_out_of_range_rejected() {
     let (client, mock) = setup().await;
     for options in [
-        ParallelDownloadOptions::default().concurrency(0),
-        ParallelDownloadOptions::default().concurrency(33),
-        ParallelDownloadOptions::default().chunk_size(0),
-        ParallelDownloadOptions::default().chunk_size(i64::MAX as u64 + 1),
+        ParallelDownloadOptions::default().with_concurrency(0),
+        ParallelDownloadOptions::default().with_concurrency(33),
+        ParallelDownloadOptions::default().with_chunk_size(0),
+        ParallelDownloadOptions::default().with_chunk_size(i64::MAX as u64 + 1),
     ] {
         let err = match client
             .files()
@@ -460,7 +477,7 @@ async fn concurrency_and_chunk_size_out_of_range_rejected() {
     let largest_chunk_size = files
         .parallel_download(
             ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
-            ParallelDownloadOptions::default().chunk_size(i64::MAX as u64),
+            ParallelDownloadOptions::default().with_chunk_size(i64::MAX as u64),
         )
         .await
         .expect("largest supported chunk size must be accepted");
@@ -471,8 +488,8 @@ async fn concurrency_and_chunk_size_out_of_range_rejected() {
             .parallel_download(
                 ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
                 ParallelDownloadOptions::default()
-                    .chunk_size(2)
-                    .concurrency(limit),
+                    .with_chunk_size(2)
+                    .with_concurrency(limit),
             )
             .await
             .expect("boundary concurrency must be accepted");
@@ -491,8 +508,8 @@ async fn bad_chunk_range_fails_whole_download_without_retry() {
         .parallel_download(
             ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
             ParallelDownloadOptions::default()
-                .chunk_size(2)
-                .concurrency(1),
+                .with_chunk_size(2)
+                .with_concurrency(1),
         )
         .await
         .unwrap();
@@ -519,7 +536,7 @@ async fn parallel_sha1_unavailable_without_checksum() {
         .files()
         .parallel_download(
             ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
-            ParallelDownloadOptions::default().chunk_size(2),
+            ParallelDownloadOptions::default().with_chunk_size(2),
         )
         .await
         .unwrap();
@@ -622,16 +639,20 @@ impl HttpTransport for Gated {
 }
 async fn gated_reader() -> (crate::files::parallel::ParallelDownload, Arc<Gated>) {
     let mock = Arc::new(Gated::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let reader = client
         .files()
         .parallel_download(
             ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
             ParallelDownloadOptions::default()
-                .chunk_size(1)
-                .concurrency(3),
+                .with_chunk_size(1)
+                .with_concurrency(3),
         )
         .await
         .unwrap();
@@ -700,8 +721,8 @@ async fn parallel_sends_sse_c_on_all_requests() {
         ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
     ] {
         let options = ParallelDownloadOptions::default()
-            .chunk_size(2)
-            .sse_customer_key(crate::encryption::SseCustomerKey::new([42; 32]));
+            .with_chunk_size(2)
+            .with_sse_customer_key(crate::encryption::SseCustomerKey::new([42; 32]));
         let mut reader = client
             .files()
             .parallel_download(target, options)
@@ -775,7 +796,7 @@ async fn parallel_uses_large_file_sha1_fallback() {
         .files()
         .parallel_download(
             ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
-            ParallelDownloadOptions::default().chunk_size(2),
+            ParallelDownloadOptions::default().with_chunk_size(2),
         )
         .await
         .unwrap();
@@ -793,7 +814,7 @@ async fn parallel_checksum_can_come_from_chunk_when_head_has_none() {
         .files()
         .parallel_download(
             ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
-            ParallelDownloadOptions::default().chunk_size(2),
+            ParallelDownloadOptions::default().with_chunk_size(2),
         )
         .await
         .unwrap();
@@ -812,8 +833,8 @@ async fn chunk_retry_is_independent_and_resets_buffer() {
         .parallel_download(
             ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
             ParallelDownloadOptions::default()
-                .chunk_size(2)
-                .concurrency(1),
+                .with_chunk_size(2)
+                .with_concurrency(1),
         )
         .await
         .unwrap();
@@ -893,7 +914,10 @@ async fn pre_pin_failure_retries_by_name_then_pins_by_id() {
     };
     let mut reader = client
         .files()
-        .parallel_download(target, ParallelDownloadOptions::default().chunk_size(2))
+        .parallel_download(
+            target,
+            ParallelDownloadOptions::default().with_chunk_size(2),
+        )
         .await
         .unwrap();
     let mut bytes = Vec::new();
@@ -1018,9 +1042,9 @@ async fn parallel_retry_progress_does_not_double_count() {
         .parallel_download(
             ParallelDownloadTarget::Id(FileId::new("pinned-id").unwrap()),
             ParallelDownloadOptions::default()
-                .chunk_size(2)
-                .concurrency(1)
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_chunk_size(2)
+                .with_concurrency(1)
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
@@ -1030,7 +1054,7 @@ async fn parallel_retry_progress_does_not_double_count() {
     }
     assert_eq!(bytes, b"abcde");
     let values = calls.lock().unwrap();
-    assert_eq!(values.last(), Some(&(5, 5)));
+    assert_eq!(values.last(), Some(&(5, Some(5))));
     assert!(values.iter().all(|(done, _)| *done <= 5));
     let requests = mock.calls.lock().unwrap();
     assert_eq!(
@@ -1054,7 +1078,7 @@ async fn middle_range_416_must_not_return_short_success() {
                 bucket: BucketName::new("bucket").unwrap(),
                 name: "name".into(),
             },
-            ParallelDownloadOptions::default().chunk_size(2),
+            ParallelDownloadOptions::default().with_chunk_size(2),
         )
         .await
         .unwrap();
@@ -1163,7 +1187,7 @@ async fn parallel_head_rejects_unusable_size_and_metadata_without_fetching_chunk
         let client = Client::new(
             "id",
             "secret",
-            ClientOptions::new().transport(Arc::new(InvalidHead { headers })),
+            ClientOptions::new().with_transport(Arc::new(InvalidHead { headers })),
         )
         .await
         .unwrap();
@@ -1183,7 +1207,7 @@ async fn parallel_head_rejects_unusable_size_and_metadata_without_fetching_chunk
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(InvalidHead {
+        ClientOptions::new().with_transport(Arc::new(InvalidHead {
             headers: vec![("content-length", "9223372036854775807")],
         })),
     )
@@ -1281,7 +1305,7 @@ async fn single_chunk_parallel_download_reports_checksum_mismatch_on_the_stream(
                 bucket: BucketName::new("bucket").unwrap(),
                 name: "name".into(),
             },
-            ParallelDownloadOptions::default().chunk_size(5),
+            ParallelDownloadOptions::default().with_chunk_size(5),
         )
         .await
         .expect("opening the stream must return metadata before verification");
@@ -1319,7 +1343,7 @@ async fn initial_chunk_cannot_retry_after_using_the_full_request_budget() {
                 bucket: BucketName::new("bucket").unwrap(),
                 name: "name".into(),
             },
-            ParallelDownloadOptions::default().chunk_size(2),
+            ParallelDownloadOptions::default().with_chunk_size(2),
         )
         .await
         .err()

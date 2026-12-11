@@ -260,7 +260,7 @@ fn r2_sha1_rejects_bad_input() {
     assert!(Sha1Digest::from_hex(&ok.to_uppercase()).is_err());
     assert!(matches!(
         Sha1Digest::from_hex(""),
-        Err(b2_sdk::CoreError::Serialization(_))
+        Err(ref error) if error.kind() == b2_sdk::ErrorKind::Serialization
     ));
 }
 

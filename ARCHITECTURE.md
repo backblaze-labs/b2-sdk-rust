@@ -69,7 +69,7 @@ seam, to B2. Login runs on the side and supplies the token and endpoints every r
 
 ## Dependency rules
 
-- `src/types/` depends on nothing in the crate. Everything depends on it.
+- `src/types/` uses the root `Error` for constructor validation. It has no dependency on feature operations; everything may depend on its value types.
 - `src/transport/`, `src/error.rs`, `src/retry.rs`, `src/auth/` form the foundation; feature modules
   (`buckets`, `keys`, `files`, …) depend on the foundation, never on each other.
 - The public API exposes concrete types only. No feature module leaks a `reqwest` or `tokio` type in a

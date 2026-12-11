@@ -347,7 +347,8 @@ async fn custom_transport_does_not_expose_opaque_auth_diagnostics() {
             let error = crate::Client::new(
                 "test-id",
                 "test-key",
-                crate::ClientOptions::new().transport(std::sync::Arc::new(CustomTransport(error))),
+                crate::ClientOptions::new()
+                    .with_transport(std::sync::Arc::new(CustomTransport(error))),
             )
             .await
             .unwrap_err();
@@ -441,8 +442,8 @@ async fn session_store_keeps_caller_io_source_without_printing_it() {
         "test-id",
         "test-key",
         crate::ClientOptions::new()
-            .transport(std::sync::Arc::new(NoRequest))
-            .session_store(std::sync::Arc::new(FailingStore)),
+            .with_transport(std::sync::Arc::new(NoRequest))
+            .with_session_store(std::sync::Arc::new(FailingStore)),
     )
     .await
     .unwrap_err();
@@ -456,9 +457,8 @@ async fn session_store_keeps_caller_io_source_without_printing_it() {
 }
 
 #[test]
-fn safe_session_detail_and_core_error_sources_are_retained() {
+fn safe_session_detail_is_retained_and_foundation_diagnostics_are_redacted() {
     use crate::auth::SessionStoreError;
-    use crate::types::CoreError;
 
     let store =
         Error::new(ErrorKind::SessionStore, "session persistence failed").with_source(Box::new(
@@ -470,11 +470,8 @@ fn safe_session_detail_and_core_error_sources_are_retained() {
     ));
 
     let message = format!("customerKey={CANARY}");
-    let core = Error::from(CoreError::Serialization(message.clone()));
-    assert!(matches!(
-        std::error::Error::source(&core).unwrap().downcast_ref::<CoreError>(),
-        Some(CoreError::Serialization(detail)) if detail == &message
-    ));
+    let core = Error::serialization(message);
+    assert_eq!(core.kind(), ErrorKind::Serialization);
     assert_redacted(&core, CANARY);
 }
 
@@ -523,9 +520,7 @@ fn r4_secret_canary_over_every_error_kind() {
         #[cfg(not(feature = "unstable-data-plane"))]
         ErrorKind::ChecksumMismatch => None, // No upload response path in this build.
         ErrorKind::InvalidUrlHost => Some(Error::invalid_url_host(diagnostic())),
-        ErrorKind::InvalidConfig => {
-            Some(crate::types::CoreError::InvalidConfig(diagnostic()).into())
-        }
+        ErrorKind::InvalidConfig => Some(Error::invalid_config(diagnostic())),
         ErrorKind::SessionStore => Some(
             Error::new(ErrorKind::SessionStore, "session persistence failed").with_source(
                 Box::new(crate::auth::SessionStoreError::Invalid(CANARY.into())),
@@ -608,7 +603,7 @@ async fn malformed_authorize_response_omits_the_rejected_value() {
     let error = crate::Client::new(
         "test-id",
         "test-key",
-        crate::ClientOptions::new().transport(std::sync::Arc::new(MalformedAuthorize)),
+        crate::ClientOptions::new().with_transport(std::sync::Arc::new(MalformedAuthorize)),
     )
     .await
     .unwrap_err();

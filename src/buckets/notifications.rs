@@ -149,17 +149,44 @@ impl WebhookTarget {
         }
     }
     /// Set custom headers, whose values are secret.
-    pub fn custom_headers(mut self, value: Vec<CustomHeader>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::notifications::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: WebhookTarget, value: Vec<CustomHeader>) {
+    /// let options = options.with_custom_headers(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_custom_headers(mut self, value: Vec<CustomHeader>) -> Self {
         self.custom_headers = Some(value);
         self
     }
     /// Set the webhook signing secret.
-    pub fn signing_secret(mut self, value: impl Into<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::notifications::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: WebhookTarget, value: impl Into<String>) {
+    /// let options = options.with_signing_secret(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_signing_secret(mut self, value: impl Into<String>) -> Self {
         self.hmac_sha256_signing_secret = Some(Secret::new(value.into()));
         self
     }
     /// Set the service batch size.
-    pub fn max_events_per_batch(mut self, value: u32) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::notifications::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: WebhookTarget, value: u32) {
+    /// let options = options.with_max_events_per_batch(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_max_events_per_batch(mut self, value: u32) -> Self {
         self.max_events_per_batch = Some(value);
         self
     }
@@ -168,15 +195,39 @@ impl WebhookTarget {
         &self.url
     }
     /// Return the custom headers, when present.
-    pub fn headers(&self) -> Option<&[CustomHeader]> {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::notifications::WebhookTarget;
+    /// # fn inspect(value: &WebhookTarget) {
+    /// let field = value.custom_headers();
+    /// # let _ = field;
+    /// # }
+    /// ```
+    pub fn custom_headers(&self) -> Option<&[CustomHeader]> {
         self.custom_headers.as_deref()
     }
     /// Return the redacting signing-secret wrapper, when present.
-    pub fn secret(&self) -> Option<&Secret<String>> {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::notifications::WebhookTarget;
+    /// # fn inspect(value: &WebhookTarget) {
+    /// let field = value.signing_secret();
+    /// # let _ = field;
+    /// # }
+    /// ```
+    pub fn signing_secret(&self) -> Option<&Secret<String>> {
         self.hmac_sha256_signing_secret.as_ref()
     }
     /// Return the batch size, when present.
-    pub fn batch_size(&self) -> Option<u32> {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::notifications::WebhookTarget;
+    /// # fn inspect(value: &WebhookTarget) {
+    /// let field = value.max_events_per_batch();
+    /// # let _ = field;
+    /// # }
+    /// ```
+    pub fn max_events_per_batch(&self) -> Option<u32> {
         self.max_events_per_batch
     }
 }

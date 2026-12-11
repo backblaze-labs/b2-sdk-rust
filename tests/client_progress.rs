@@ -14,9 +14,9 @@ async fn setup() -> (Client, b2_sdk::types::BucketId) {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -35,12 +35,12 @@ async fn known_and_unknown_upload_totals_and_terminal_bytes() {
             "known",
             Bytes::from_static(b"abc"),
             UploadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
     let values = calls.lock().unwrap().clone();
-    assert_eq!(values.last(), Some(&(3, 3)));
+    assert_eq!(values.last(), Some(&(3, Some(3))));
     assert!(values.windows(2).all(|pair| pair[0].0 <= pair[1].0));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let output = calls.clone();
@@ -54,12 +54,12 @@ async fn known_and_unknown_upload_totals_and_terminal_bytes() {
             "unknown",
             source,
             UploadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
     let values = calls.lock().unwrap().clone();
-    assert_eq!(values.last(), Some(&(3, -1)));
+    assert_eq!(values.last(), Some(&(3, None)));
 }
 
 #[tokio::test]
@@ -82,8 +82,8 @@ async fn download_progress_reports_clipped_range_and_terminal_bytes() {
         .download_by_id(
             &file.file_id,
             DownloadOptions::default()
-                .range(2, 20)
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_range(2, 20)
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
@@ -93,7 +93,7 @@ async fn download_progress_reports_clipped_range_and_terminal_bytes() {
     }
     assert_eq!(data, b"llo");
     let values = calls.lock().unwrap().clone();
-    assert_eq!(values.last(), Some(&(3, 3)));
+    assert_eq!(values.last(), Some(&(3, Some(3))));
     assert!(values.windows(2).all(|pair| pair[0].0 <= pair[1].0));
 }
 
@@ -118,8 +118,8 @@ async fn parallel_download_reports_only_emitted_bytes() {
         .parallel_download(
             ParallelDownloadTarget::Id(file.file_id.clone()),
             ParallelDownloadOptions::default()
-                .chunk_size(4_000)
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_chunk_size(4_000)
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
@@ -128,7 +128,7 @@ async fn parallel_download_reports_only_emitted_bytes() {
         bytes += chunk.unwrap().len();
     }
     assert_eq!(bytes, 32_001);
-    assert_eq!(calls.lock().unwrap().last(), Some(&(32_001, 32_001)));
+    assert_eq!(calls.lock().unwrap().last(), Some(&(32_001, Some(32_001))));
 }
 
 #[tokio::test]
@@ -152,7 +152,7 @@ async fn async_read_small_buffers_count_bytes_once() {
         .download_by_id(
             &file.file_id,
             DownloadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
@@ -167,7 +167,7 @@ async fn async_read_small_buffers_count_bytes_once() {
     }
     assert_eq!(count, 65_537);
     let values = calls.lock().unwrap();
-    assert_eq!(values.last(), Some(&(65_537, 65_537)));
+    assert_eq!(values.last(), Some(&(65_537, Some(65_537))));
     assert!(values.iter().all(|(done, _)| *done <= 65_537));
 }
 
@@ -182,11 +182,11 @@ async fn terminal_progress_is_emitted_for_pre_response_errors() {
         .download_by_id(
             &id,
             DownloadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await;
     assert!(result.is_err());
-    assert_eq!(*calls.lock().unwrap(), [(0, -1)]);
+    assert_eq!(*calls.lock().unwrap(), [(0, None)]);
 }
 
 #[tokio::test]
@@ -202,11 +202,11 @@ async fn empty_unknown_stream_emits_only_one_terminal() {
             "empty",
             source,
             UploadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
-    assert_eq!(*calls.lock().unwrap(), [(0, -1)]);
+    assert_eq!(*calls.lock().unwrap(), [(0, None)]);
 }
 
 #[tokio::test]
@@ -218,7 +218,7 @@ async fn panicking_progress_callback_does_not_fail_upload() {
             &bucket,
             "panic",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().progress(|_, _| panic!("synthetic callback panic")),
+            UploadOptions::default().with_progress(|_, _| panic!("synthetic callback panic")),
         )
         .await
         .unwrap();
@@ -275,9 +275,9 @@ async fn multipart_retry_does_not_double_count_consumed_bytes() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -290,14 +290,14 @@ async fn multipart_retry_does_not_double_count_consumed_bytes() {
             "large",
             Bytes::from(vec![7; 5_000_001]),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_part_size(5_000_000)
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
     assert!(transport.failed.load(Ordering::Acquire));
     let values = calls.lock().unwrap();
-    assert_eq!(values.last(), Some(&(5_000_001, 5_000_001)));
+    assert_eq!(values.last(), Some(&(5_000_001, Some(5_000_001))));
     assert!(values.iter().all(|(done, _)| *done <= 5_000_001));
     assert!(values.windows(2).all(|pair| pair[0].0 <= pair[1].0));
 }
@@ -341,9 +341,9 @@ async fn slow_callback_does_not_block_upload_io() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport)
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport)
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -359,7 +359,7 @@ async fn slow_callback_does_not_block_upload_io() {
                 &bucket,
                 "slow",
                 Bytes::from_static(b"abc"),
-                UploadOptions::default().progress(move |_, _| {
+                UploadOptions::default().with_progress(move |_, _| {
                     if !blocked.swap(true, Ordering::AcqRel) {
                         if let Some(tx) = started.lock().unwrap().take() {
                             let _ = tx.send(());
@@ -408,9 +408,9 @@ async fn concurrent_parts_deliver_serial_monotonic_progress() {
             "concurrent",
             Bytes::from(vec![1; 15_000_001]),
             UploadOptions::default()
-                .part_size(5_000_000)
-                .concurrency(4)
-                .progress(move |done, total| {
+                .with_part_size(5_000_000)
+                .with_concurrency(4)
+                .with_progress(move |done, total| {
                     if a.swap(true, Ordering::AcqRel) {
                         o.store(true, Ordering::Release);
                     }
@@ -422,7 +422,7 @@ async fn concurrent_parts_deliver_serial_monotonic_progress() {
         .unwrap();
     assert!(!overlap.load(Ordering::Acquire));
     let values = calls.lock().unwrap();
-    assert_eq!(values.last(), Some(&(15_000_001, 15_000_001)));
+    assert_eq!(values.last(), Some(&(15_000_001, Some(15_000_001))));
     assert!(values.windows(2).all(|pair| pair[0].0 <= pair[1].0));
 }
 
@@ -462,12 +462,12 @@ async fn cancelling_upload_eventually_emits_terminal_progress() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(Stall {
+            .with_transport(Arc::new(Stall {
                 sim,
                 polled: polled.clone(),
             }))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -482,7 +482,7 @@ async fn cancelling_upload_eventually_emits_terminal_progress() {
                 &bucket,
                 "cancel",
                 Bytes::from_static(b"abc"),
-                UploadOptions::default().progress(move |_, _| {
+                UploadOptions::default().with_progress(move |_, _| {
                     count_callback.fetch_add(1, Ordering::AcqRel);
                     notify_callback.notify_one();
                 }),
@@ -537,12 +537,12 @@ async fn trailing_sha1_bytes_do_not_count_as_progress() {
             "trailer",
             KnownWithoutDigest,
             UploadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
     let values = calls.lock().unwrap();
-    assert_eq!(values.last(), Some(&(3, 3)));
+    assert_eq!(values.last(), Some(&(3, Some(3))));
     assert!(values.iter().all(|(done, _)| *done <= 3));
 }
 
@@ -561,7 +561,7 @@ async fn progress_callback_can_reenter_client() {
             &bucket,
             "reenter",
             Bytes::from_static(b"abc"),
-            UploadOptions::default().progress(move |_, _| {
+            UploadOptions::default().with_progress(move |_, _| {
                 let result =
                     runtime.block_on(callback_client.buckets().list(&BucketFilter::default()));
                 if result.is_ok() {
@@ -588,12 +588,12 @@ async fn upload_validation_error_waits_for_terminal_progress() {
             "invalid",
             Bytes::from_static(b"abc"),
             UploadOptions::default()
-                .concurrency(0)
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_concurrency(0)
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await;
     assert!(result.is_err());
-    assert_eq!(*values.lock().unwrap(), [(0, 3)]);
+    assert_eq!(*values.lock().unwrap(), [(0, Some(3))]);
 }
 
 #[tokio::test]
@@ -604,9 +604,9 @@ async fn range_progress_covers_zero_beyond_eof_and_open_ended() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(sim.clone()))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(sim.clone()))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -621,9 +621,9 @@ async fn range_progress_covers_zero_beyond_eof_and_open_ended() {
         .await
         .unwrap();
     for (offset, length, expected, no_request) in [
-        (0, 0, (0, 0), true),
-        (100, 5, (0, 0), false),
-        (2, -1, (3, 3), false),
+        (0, 0, (0, Some(0)), true),
+        (100, 5, (0, Some(0)), false),
+        (2, -1, (3, Some(3)), false),
     ] {
         let before = sim.calls();
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -633,8 +633,8 @@ async fn range_progress_covers_zero_beyond_eof_and_open_ended() {
             .download_by_id(
                 &file.file_id,
                 DownloadOptions::default()
-                    .range(offset, length)
-                    .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                    .with_range(offset, length)
+                    .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
             )
             .await
             .unwrap();
@@ -685,11 +685,11 @@ async fn known_empty_upload_emits_one_terminal_callback() {
             "empty-known",
             Bytes::new(),
             UploadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
-    assert_eq!(*events.lock().unwrap(), [(0, 0)]);
+    assert_eq!(*events.lock().unwrap(), [(0, Some(0))]);
 }
 
 #[tokio::test]
@@ -722,9 +722,9 @@ async fn download_missing_length_reports_terminal_error() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(MissingLength(sim)))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(MissingLength(sim)))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -735,11 +735,11 @@ async fn download_missing_length_reports_terminal_error() {
         .download_by_id(
             &b2_sdk::types::FileId::new("id").unwrap(),
             DownloadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await;
     assert!(matches!(result, Err(ref error) if error.kind() == b2_sdk::ErrorKind::StreamIo));
-    assert_eq!(*events.lock().unwrap(), [(0, -1)]);
+    assert_eq!(*events.lock().unwrap(), [(0, None)]);
 }
 
 #[tokio::test]
@@ -753,11 +753,11 @@ async fn parallel_pre_response_error_emits_unknown_terminal() {
         .parallel_download(
             ParallelDownloadTarget::Id(b2_sdk::types::FileId::new("missing").unwrap()),
             ParallelDownloadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await;
     assert!(result.is_err());
-    assert_eq!(*events.lock().unwrap(), [(0, -1)]);
+    assert_eq!(*events.lock().unwrap(), [(0, None)]);
 }
 
 #[tokio::test]
@@ -780,7 +780,7 @@ async fn whole_object_download_reports_content_length_total() {
         .download_by_id(
             &file.file_id,
             DownloadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
@@ -789,7 +789,7 @@ async fn whole_object_download_reports_content_length_total() {
         data.extend_from_slice(&chunk.unwrap());
     }
     assert_eq!(data, b"hello");
-    assert_eq!(events.lock().unwrap().last(), Some(&(5, 5)));
+    assert_eq!(events.lock().unwrap().last(), Some(&(5, Some(5))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -840,9 +840,9 @@ async fn single_upload_retry_does_not_double_count_consumed_bytes() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(transport.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(transport.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -855,13 +855,13 @@ async fn single_upload_retry_does_not_double_count_consumed_bytes() {
             "retry",
             Bytes::from_static(b"abc"),
             UploadOptions::default()
-                .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
     assert!(transport.failed.load(Ordering::Acquire));
     let values = events.lock().unwrap();
-    assert_eq!(values.last(), Some(&(3, 3)));
+    assert_eq!(values.last(), Some(&(3, Some(3))));
     assert!(values.iter().all(|(done, _)| *done <= 3));
 }
 
@@ -887,13 +887,13 @@ fn file_upload_progress_does_not_hold_tokio_blocking_pool() {
                 "file",
                 source,
                 UploadOptions::default()
-                    .progress(move |done, total| output.lock().unwrap().push((done, total))),
+                    .with_progress(move |done, total| output.lock().unwrap().push((done, total))),
             ),
         )
         .await
         .expect("file read must not be starved by progress owner")
         .unwrap();
-        assert_eq!(events.lock().unwrap().last(), Some(&(12, 12)));
+        assert_eq!(events.lock().unwrap().last(), Some(&(12, Some(12))));
     });
 }
 
@@ -939,9 +939,9 @@ async fn checksum_error_waits_for_terminal_progress_before_returning() {
         "id",
         "simulator-key",
         ClientOptions::new()
-            .transport(Arc::new(BadChecksum(sim)))
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(Arc::new(BadChecksum(sim)))
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -963,7 +963,7 @@ async fn checksum_error_waits_for_terminal_progress_before_returning() {
         .files()
         .download_by_id(
             &file.file_id,
-            DownloadOptions::default().progress(move |_, _| {
+            DownloadOptions::default().with_progress(move |_, _| {
                 if let Some(sender) = entered_tx.lock().unwrap().take() {
                     let _ = sender.send(());
                     release_rx.lock().unwrap().recv().unwrap();

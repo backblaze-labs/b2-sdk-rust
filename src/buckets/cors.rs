@@ -134,12 +134,30 @@ impl CorsRule {
         }
     }
     /// Set headers allowed in a preflight request.
-    pub fn allowed_headers(mut self, headers: Vec<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::cors::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CorsRule, headers: Vec<String>) {
+    /// let options = options.with_allowed_headers(headers);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_allowed_headers(mut self, headers: Vec<String>) -> Self {
         self.allowed_headers = headers;
         self
     }
     /// Set response headers exposed to the browser.
-    pub fn expose_headers(mut self, headers: Vec<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::cors::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: CorsRule, headers: Vec<String>) {
+    /// let options = options.with_expose_headers(headers);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_expose_headers(mut self, headers: Vec<String>) -> Self {
         self.expose_headers = headers;
         self
     }
@@ -156,11 +174,27 @@ impl CorsRule {
         &self.allowed_operations
     }
     /// Return headers allowed in a preflight request.
-    pub fn allowed_header_names(&self) -> &[String] {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::cors::CorsRule;
+    /// # fn inspect(value: &CorsRule) {
+    /// let field = value.allowed_headers();
+    /// # let _ = field;
+    /// # }
+    /// ```
+    pub fn allowed_headers(&self) -> &[String] {
         &self.allowed_headers
     }
     /// Return response headers exposed to the browser.
-    pub fn exposed_header_names(&self) -> &[String] {
+    ///
+    /// ```
+    /// # use b2_sdk::buckets::cors::CorsRule;
+    /// # fn inspect(value: &CorsRule) {
+    /// let field = value.expose_headers();
+    /// # let _ = field;
+    /// # }
+    /// ```
+    pub fn expose_headers(&self) -> &[String] {
         &self.expose_headers
     }
     /// Return the maximum age, if present in a parsed response.

@@ -33,7 +33,7 @@ async fn client() -> (Client, Arc<Mock>) {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -47,7 +47,7 @@ fn id(value: &str) -> BucketId {
 async fn multi_ids_send_bucket_ids_array() {
     let (client, mock) = client().await;
     let options = CreateKeyOptions::builder(vec![Capability::ReadFiles])
-        .bucket_ids(vec![id("a"), id("b")])
+        .with_bucket_ids(vec![id("a"), id("b")])
         .build()
         .unwrap();
     let created = client.keys().create("robot", options).await.unwrap();
@@ -65,7 +65,7 @@ async fn multi_ids_send_bucket_ids_array() {
 async fn single_id_downgrades_to_bucket_id() {
     let (client, mock) = client().await;
     let options = CreateKeyOptions::builder(vec![Capability::ReadFiles])
-        .bucket_ids(vec![id("a")])
+        .with_bucket_ids(vec![id("a")])
         .build()
         .unwrap();
     client.keys().create("robot", options).await.unwrap();
@@ -83,7 +83,7 @@ async fn empty_scope_and_duplicate_ids_rejected_without_requests() {
     let (_client, mock) = client().await;
     for ids in [vec![], vec![id("a"), id("a")]] {
         let err = CreateKeyOptions::builder(vec![])
-            .bucket_ids(ids)
+            .with_bucket_ids(ids)
             .build()
             .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidConfig);
@@ -155,8 +155,8 @@ async fn empty_id_is_rejected_before_any_request() {
 #[test]
 fn prefix_with_explicit_empty_scope_is_rejected() {
     let err = CreateKeyOptions::builder(vec![])
-        .bucket_ids(vec![])
-        .name_prefix("path/")
+        .with_bucket_ids(vec![])
+        .with_name_prefix("path/")
         .build()
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidConfig);

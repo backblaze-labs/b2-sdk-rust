@@ -160,7 +160,7 @@ async fn rekey_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
             bucket,
             "rekey-source",
             Bytes::from_static(PAYLOAD),
-            UploadOptions::default().customer_key(source_key.clone()),
+            UploadOptions::default().with_customer_key(source_key.clone()),
         )
         .await?;
     let copied = files
@@ -169,14 +169,14 @@ async fn rekey_roundtrip(client: &Client, bucket: &BucketId) -> FixtureResult {
             bucket,
             "rekey-destination",
             CopyOptions::default()
-                .source_sse(source_key, None)
-                .destination_sse(destination_key.clone(), Some("sdk-live-test".into())),
+                .with_source_sse(source_key, None)
+                .with_destination_sse(destination_key.clone(), Some("sdk-live-test".into())),
         )
         .await?;
     let mut reader = files
         .download_by_id(
             &copied.file_id,
-            DownloadOptions::default().sse_customer_key(destination_key),
+            DownloadOptions::default().with_sse_customer_key(destination_key),
         )
         .await?;
     let mut content = Vec::new();
@@ -192,8 +192,10 @@ async fn clean_up(client: &Client, name: &str) -> FixtureResult {
         return Ok(());
     };
     let files = client.files();
-    let versions =
-        files.list_versions(&bucket.bucket_id, ListOptions::default().prefix("rekey-"))?;
+    let versions = files.list_versions(
+        &bucket.bucket_id,
+        ListOptions::default().with_prefix("rekey-"),
+    )?;
     pin_mut!(versions);
     let mut uploaded = Vec::new();
     while let Some(entry) = versions.try_next().await? {
@@ -239,9 +241,9 @@ mod simulator_checks {
             "id",
             "simulator-key",
             ClientOptions::new()
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host()
-                .transport(Arc::new(simulator.clone())),
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_transport(Arc::new(simulator.clone())),
         )
         .await
         .unwrap()
@@ -389,9 +391,9 @@ mod simulator_checks {
             "id",
             "simulator-key",
             ClientOptions::new()
-                .api_base("http://b2sim.invalid")
-                .danger_accept_any_host()
-                .transport(Arc::new(RemovedAfterFailure(simulator))),
+                .with_api_base("http://b2sim.invalid")
+                .with_danger_accept_any_host()
+                .with_transport(Arc::new(RemovedAfterFailure(simulator))),
         )
         .await
         .unwrap();

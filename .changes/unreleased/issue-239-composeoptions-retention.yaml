@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ComposeOptions::retention` to `ComposeOptions::with_retention` (consuming `self`)."

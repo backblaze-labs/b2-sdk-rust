@@ -68,7 +68,7 @@ impl ComposeCancellation {
 /// ```compile_fail
 /// use b2_sdk::files::compose::ComposeOptions;
 /// use b2_sdk::encryption::SseCustomerKey;
-/// let _ = ComposeOptions::default().customer_key(SseCustomerKey::new([0; 32]));
+/// let _ = ComposeOptions::default().with_customer_key(SseCustomerKey::new([0; 32]));
 /// ```
 #[derive(Default)]
 pub struct ComposeOptions {
@@ -81,32 +81,86 @@ pub struct ComposeOptions {
 }
 impl ComposeOptions {
     /// Set the content type of the composed file.
-    pub fn content_type(mut self, value: impl Into<String>) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::compose::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ComposeOptions, value: impl Into<String>) {
+    /// let options = options.with_content_type(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_content_type(mut self, value: impl Into<String>) -> Self {
         self.content_type = Some(value.into());
         self
     }
     /// Record a caller-provided whole-file checksum.
-    pub fn whole_file_sha1(mut self, value: crate::types::Sha1Digest) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::compose::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ComposeOptions, value: b2_sdk::types::Sha1Digest) {
+    /// let options = options.with_whole_file_sha1(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_whole_file_sha1(mut self, value: crate::types::Sha1Digest) -> Self {
         self.whole_file_sha1 = Some(value);
         self
     }
     /// Record the source modification time in milliseconds.
-    pub fn last_modified_millis(mut self, value: u64) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::compose::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ComposeOptions, value: u64) {
+    /// let options = options.with_last_modified_millis(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_last_modified_millis(mut self, value: u64) -> Self {
         self.last_modified_millis = Some(value);
         self
     }
     /// Apply output file retention.
-    pub fn retention(mut self, value: crate::files::retention::FileRetention) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::compose::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ComposeOptions, value: b2_sdk::files::retention::FileRetention) {
+    /// let options = options.with_retention(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_retention(mut self, value: crate::files::retention::FileRetention) -> Self {
         self.retention = Some(value);
         self
     }
     /// Apply output legal hold.
-    pub fn legal_hold(mut self, value: crate::types::LegalHold) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::compose::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ComposeOptions, value: b2_sdk::types::LegalHold) {
+    /// let options = options.with_legal_hold(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_legal_hold(mut self, value: crate::types::LegalHold) -> Self {
         self.legal_hold = Some(value);
         self
     }
     /// Attach a cooperative cancellation handle.
-    pub fn cancellation(mut self, value: ComposeCancellation) -> Self {
+    ///
+    /// ```
+    /// # use b2_sdk::files::compose::*;
+    /// # use b2_sdk::{types::*, encryption::SseCustomerKey, transport::HttpTransport, auth::SessionStore}; use std::{sync::Arc, time::Duration};
+    /// # fn configure(options: ComposeOptions, value: ComposeCancellation) {
+    /// let options = options.with_cancellation(value);
+    /// # let _ = options;
+    /// # }
+    /// ```
+    pub fn with_cancellation(mut self, value: ComposeCancellation) -> Self {
         self.cancellation = Some(value);
         self
     }
@@ -194,24 +248,24 @@ impl FilesClient {
                 "composition cancelled",
             ));
         }
-        let mut upload_options = crate::UploadOptions::default().content_type(
+        let mut upload_options = crate::UploadOptions::default().with_content_type(
             options
                 .content_type
                 .as_deref()
                 .unwrap_or("application/octet-stream"),
         );
         if let Some(value) = options.whole_file_sha1 {
-            upload_options = upload_options.file_info("large_file_sha1", value.to_string());
+            upload_options = upload_options.with_file_info("large_file_sha1", value.to_string());
         }
         if let Some(value) = options.last_modified_millis {
             upload_options =
-                upload_options.file_info("src_last_modified_millis", value.to_string());
+                upload_options.with_file_info("src_last_modified_millis", value.to_string());
         }
         if let Some(value) = options.retention {
-            upload_options = upload_options.retention(value);
+            upload_options = upload_options.with_retention(value);
         }
         if let Some(value) = options.legal_hold {
-            upload_options = upload_options.legal_hold(value);
+            upload_options = upload_options.with_legal_hold(value);
         }
         let start = if let Some(token) = &options.cancellation {
             let start = self.start_large_file(bucket, name, &upload_options);
@@ -259,10 +313,12 @@ impl FilesClient {
                 let number = index as u32 + 1;
                 let digest = match part {
                     ComposePart::Copy { source, range } => {
-                        let options = range
-                            .map_or_else(crate::files::copy::CopyPartOptions::default, |range| {
-                                crate::files::copy::CopyPartOptions::default().range(range)
-                            });
+                        let options = range.map_or_else(
+                            crate::files::copy::CopyPartOptions::default,
+                            |range| {
+                                crate::files::copy::CopyPartOptions::default().with_range(range)
+                            },
+                        );
                         let copied = self.copy_part(&source, &id, number, options).await?;
                         if let Some(range) = range {
                             let (start, end) = range.bounds();

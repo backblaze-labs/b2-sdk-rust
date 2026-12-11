@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `ComposeOptions::whole_file_sha1` to `ComposeOptions::with_whole_file_sha1` (consuming `self`)."

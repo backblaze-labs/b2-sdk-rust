@@ -4,15 +4,15 @@ use serde_json::json;
 #[test]
 fn lifecycle_rule_accessors_and_create_encode_the_documented_fields() {
     let rule = LifecycleRule::new("logs/")
-        .days_from_uploading_to_hiding(Some(2))
-        .days_from_hiding_to_deleting(Some(7))
-        .days_from_starting_to_canceling(Some(3));
+        .with_days_from_uploading_to_hiding(Some(2))
+        .with_days_from_hiding_to_deleting(Some(7))
+        .with_days_from_starting_to_canceling(Some(3));
     assert_eq!(
         (
             rule.prefix(),
-            rule.uploading_to_hiding(),
-            rule.hiding_to_deleting(),
-            rule.starting_to_canceling()
+            rule.days_from_uploading_to_hiding(),
+            rule.days_from_hiding_to_deleting(),
+            rule.days_from_starting_to_canceling()
         ),
         ("logs/", Some(2), Some(7), Some(3))
     );
@@ -43,17 +43,17 @@ fn lifecycle_edits_preserve_unchanged_wire_rules_and_normalize_changed_rules() {
         "futureField": true,
     })];
     let mut typed = bucket.typed_lifecycle_rules().unwrap();
-    assert_eq!(typed.rules()[0].hiding_to_deleting(), Some(7));
+    assert_eq!(typed.rules()[0].days_from_hiding_to_deleting(), Some(7));
     let unchanged = BucketUpdate::default()
         .with_lifecycle_rules(typed.clone())
         .unwrap();
     assert_eq!(unchanged.lifecycle_rules.unwrap(), bucket.lifecycle_rules);
 
     let rule = &mut typed.rules_mut()[0];
-    rule.set_prefix("new/");
-    rule.set_days_from_uploading_to_hiding(Some(2));
-    rule.set_days_from_hiding_to_deleting(None);
-    rule.set_days_from_starting_to_canceling(Some(4));
+    *rule = rule.clone().with_prefix("new/");
+    *rule = rule.clone().with_days_from_uploading_to_hiding(Some(2));
+    *rule = rule.clone().with_days_from_hiding_to_deleting(None);
+    *rule = rule.clone().with_days_from_starting_to_canceling(Some(4));
     let changed = BucketUpdate::default().with_lifecycle_rules(typed).unwrap();
     assert_eq!(
         changed.lifecycle_rules.unwrap(),

@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 renames `LifecycleRule::starting_to_canceling` to the field getter `LifecycleRule::days_from_starting_to_canceling`."

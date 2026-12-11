@@ -81,7 +81,7 @@ async fn download_by_name_returns_stream_and_metadata() {
     let client = Client::new(
         "key-id",
         "secret",
-        ClientOptions::new().transport(mock.clone()),
+        ClientOptions::new().with_transport(mock.clone()),
     )
     .await
     .unwrap();
@@ -165,9 +165,13 @@ async fn range_header_forms_and_invalid_offsets() {
         }
     }
     let mock = Arc::new(Ranges::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketName::new("bucket").unwrap();
     for (offset, length) in [(0, -1), (2, -1), (2, 3), (0, 3)] {
         let reader = client
@@ -175,7 +179,7 @@ async fn range_header_forms_and_invalid_offsets() {
             .download_content(
                 &bucket,
                 "name",
-                DownloadOptions::default().range(offset, length),
+                DownloadOptions::default().with_range(offset, length),
             )
             .await
             .unwrap();
@@ -184,20 +188,28 @@ async fn range_header_forms_and_invalid_offsets() {
     }
     let reader = client
         .files()
-        .download_content(&bucket, "name", DownloadOptions::default().range(1, 0))
+        .download_content(&bucket, "name", DownloadOptions::default().with_range(1, 0))
         .await
         .unwrap();
     assert!(reader.collect::<Vec<_>>().await.is_empty());
     assert!(
         client
             .files()
-            .download_content(&bucket, "name", DownloadOptions::default().range(-1, 1))
+            .download_content(
+                &bucket,
+                "name",
+                DownloadOptions::default().with_range(-1, 1)
+            )
             .await
             .is_err()
     );
     let error = match client
         .files()
-        .download_content(&bucket, "name", DownloadOptions::default().range(-1, 0))
+        .download_content(
+            &bucket,
+            "name",
+            DownloadOptions::default().with_range(-1, 0),
+        )
         .await
     {
         Err(error) => error,
@@ -288,15 +300,19 @@ async fn range_validation_rejects_bad_replies() {
             range: content_range,
             calls: Mutex::new(0),
         });
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
         let result = client
             .files()
             .download_content(
                 &BucketName::new("bucket").unwrap(),
                 "name",
-                DownloadOptions::default().range(offset, length),
+                DownloadOptions::default().with_range(offset, length),
             )
             .await;
         let error = match result {
@@ -381,7 +397,7 @@ async fn checksum_verification_full_partial_and_large() {
             true,
             "a9993e364706816aba3e25717850c26c9cd0d89d",
             None,
-            DownloadOptions::default().range(0, 3),
+            DownloadOptions::default().with_range(0, 3),
             false,
         ),
         (
@@ -395,7 +411,7 @@ async fn checksum_verification_full_partial_and_large() {
             true,
             "0000000000000000000000000000000000000000",
             None,
-            DownloadOptions::default().range(0, 3),
+            DownloadOptions::default().with_range(0, 3),
             true,
         ),
         (
@@ -432,7 +448,7 @@ async fn checksum_verification_full_partial_and_large() {
         let client = Client::new(
             "id",
             "secret",
-            ClientOptions::new().transport(Arc::new(DigestReply {
+            ClientOptions::new().with_transport(Arc::new(DigestReply {
                 range,
                 digest,
                 large,
@@ -538,7 +554,7 @@ async fn partial_range_not_verified() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Partial)),
+        ClientOptions::new().with_transport(Arc::new(Partial)),
     )
     .await
     .unwrap();
@@ -547,7 +563,7 @@ async fn partial_range_not_verified() {
         .download_content(
             &BucketName::new("bucket").unwrap(),
             "name",
-            DownloadOptions::default().range(1, 2),
+            DownloadOptions::default().with_range(1, 2),
         )
         .await
         .unwrap();
@@ -562,7 +578,7 @@ async fn partial_range_not_verified() {
         .download_content(
             &BucketName::new("bucket").unwrap(),
             "name",
-            DownloadOptions::default().range(0, 2),
+            DownloadOptions::default().with_range(0, 2),
         )
         .await
         .unwrap();
@@ -610,7 +626,7 @@ async fn range_past_end_yields_empty_stream() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(PastEnd)),
+        ClientOptions::new().with_transport(Arc::new(PastEnd)),
     )
     .await
     .unwrap();
@@ -619,7 +635,7 @@ async fn range_past_end_yields_empty_stream() {
         .download_content(
             &BucketName::new("bucket").unwrap(),
             "name",
-            DownloadOptions::default().range(99, -1),
+            DownloadOptions::default().with_range(99, -1),
         )
         .await
         .unwrap();
@@ -692,9 +708,13 @@ async fn midstream_failure_resumes_at_offset_by_id() {
         }
     }
     let mock = Arc::new(Broken::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let mut reader = client
         .files()
         .download_content(
@@ -742,7 +762,7 @@ async fn async_read_delivers_all_bytes_and_verifies() {
         empty_chunk_first: true,
         ..Mock::default()
     });
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+    let client = Client::new("id", "secret", ClientOptions::new().with_transport(mock))
         .await
         .unwrap();
     let mut reader = client
@@ -763,14 +783,14 @@ async fn async_read_delivers_all_bytes_and_verifies() {
 }
 
 #[tokio::test]
-async fn download_progress_uses_unknown_total_when_length_exceeds_i64() {
+async fn download_progress_preserves_known_total_when_length_exceeds_i64() {
     let totals = Arc::new(Mutex::new(Vec::new()));
     let observed = totals.clone();
     let length = i64::MAX as u64 + 1;
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Mock {
+        ClientOptions::new().with_transport(Arc::new(Mock {
             advertised_length: Some(length),
             ..Mock::default()
         })),
@@ -783,7 +803,7 @@ async fn download_progress_uses_unknown_total_when_length_exceeds_i64() {
             &BucketName::new("bucket").unwrap(),
             "name",
             DownloadOptions::default()
-                .progress(move |done, total| observed.lock().unwrap().push((done, total))),
+                .with_progress(move |done, total| observed.lock().unwrap().push((done, total))),
         )
         .await
         .unwrap();
@@ -794,7 +814,7 @@ async fn download_progress_uses_unknown_total_when_length_exceeds_i64() {
         chunks[1].as_ref().unwrap_err().kind(),
         b2_sdk::ErrorKind::StreamIo
     );
-    assert_eq!(totals.lock().unwrap().last(), Some(&(3, -1)));
+    assert_eq!(totals.lock().unwrap().last(), Some(&(3, Some(length))));
 }
 
 #[tokio::test]
@@ -832,9 +852,13 @@ async fn resume_without_file_id_surfaces_error_once() {
         }
     }
     let mock = Arc::new(Broken::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let mut reader = client
         .files()
         .download_content(
@@ -910,7 +934,7 @@ async fn download_drop_cancels_response_body() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Cancellable(dropped.clone()))),
+        ClientOptions::new().with_transport(Arc::new(Cancellable(dropped.clone()))),
     )
     .await
     .unwrap();
@@ -980,9 +1004,13 @@ async fn download_refreshes_once_and_classifies_404() {
         }
     }
     let mock = Arc::new(Responses::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketName::new("bucket").unwrap();
     let reader = client
         .files()
@@ -1031,7 +1059,7 @@ async fn missing_content_length_rejected_before_body() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Missing)),
+        ClientOptions::new().with_transport(Arc::new(Missing)),
     )
     .await
     .unwrap();
@@ -1097,9 +1125,13 @@ async fn initial_transient_download_retries_without_reauthorizing() {
         }
     }
     let mock = Arc::new(Retry::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let reader = client
         .files()
         .download_content(
@@ -1173,9 +1205,13 @@ async fn retry_budget_is_shared_across_initial_and_resume_requests() {
         }
     }
     let mock = Arc::new(RetryBudget::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let mut reader = client
         .files()
         .download_content(
@@ -1241,7 +1277,7 @@ async fn download_metadata_decodes_info_headers() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Metadata)),
+        ClientOptions::new().with_transport(Arc::new(Metadata)),
     )
     .await
     .unwrap();
@@ -1271,15 +1307,19 @@ async fn download_metadata_decodes_info_headers() {
 #[tokio::test]
 async fn range_overflow_is_invalid_before_any_request() {
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let result = client
         .files()
         .download_content(
             &BucketName::new("bucket").unwrap(),
             "name",
-            DownloadOptions::default().range(i64::MAX, 2),
+            DownloadOptions::default().with_range(i64::MAX, 2),
         )
         .await;
     let error = match result {
@@ -1326,7 +1366,7 @@ async fn download_rejects_non_200_206_success_status() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Created)),
+        ClientOptions::new().with_transport(Arc::new(Created)),
     )
     .await
     .unwrap();
@@ -1398,9 +1438,13 @@ async fn resume_rejects_changed_total_before_yielding_bytes() {
         }
     }
     let mock = Arc::new(Changed::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let mut reader = client
         .files()
         .download_content(
@@ -1484,9 +1528,13 @@ async fn resume_before_first_byte_accepts_whole_object_but_rejects_changed_total
             calls: Mutex::new(Vec::new()),
             changed_total,
         });
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
         let mut reader = client
             .files()
             .download_content(
@@ -1586,15 +1634,19 @@ async fn bounded_range_resume(
         calls: Mutex::new(Vec::new()),
         continuation_id,
     });
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let mut reader = client
         .files()
         .download_content(
             &BucketName::new("bucket").unwrap(),
             "name",
-            DownloadOptions::default().range(2, 3),
+            DownloadOptions::default().with_range(2, 3),
         )
         .await
         .unwrap();
@@ -1705,9 +1757,13 @@ async fn short_body_eof_resumes_by_id() {
         }
     }
     let mock = Arc::new(Short::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let mut reader = client
         .files()
         .download_content(
@@ -1735,7 +1791,7 @@ async fn short_body_eof_resumes_by_id() {
 fn range_docs_describe_past_end_behavior() {
     let source = include_str!("../src/files/download.rs");
     let range_docs = source
-        .split("pub fn range(")
+        .split("pub fn with_range(")
         .next()
         .unwrap()
         .rsplit("impl DownloadOptions")
@@ -1765,7 +1821,7 @@ fn range_docs_describe_past_end_behavior() {
 fn range_options_docs_describe_negative_zero_offset() {
     let source = include_str!("../src/files/download.rs");
     let docs = source
-        .split("pub fn range(")
+        .split("pub fn with_range(")
         .next()
         .unwrap()
         .rsplit("impl DownloadOptions")
@@ -1813,7 +1869,7 @@ async fn range_longer_than_remaining_is_clamped() {
     let client = Client::new(
         "id",
         "secret",
-        ClientOptions::new().transport(Arc::new(Clamped)),
+        ClientOptions::new().with_transport(Arc::new(Clamped)),
     )
     .await
     .unwrap();
@@ -1822,7 +1878,7 @@ async fn range_longer_than_remaining_is_clamped() {
         .download_content(
             &BucketName::new("bucket").unwrap(),
             "name",
-            DownloadOptions::default().range(3, 10),
+            DownloadOptions::default().with_range(3, 10),
         )
         .await
         .unwrap();
@@ -1840,9 +1896,13 @@ async fn range_longer_than_remaining_is_clamped() {
 #[tokio::test]
 async fn dot_segments_preserve_the_requested_bucket_and_name() {
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     for name in [".", "..", "../private-bucket/secret.txt", "a/./b", "a/../b"] {
         let reader = client
             .files()
@@ -1917,9 +1977,13 @@ async fn download_401_refresh_is_bounded_and_selective() {
             auth: Mutex::new(0),
             calls: Mutex::new(0),
         });
-        let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-            .await
-            .unwrap();
+        let client = Client::new(
+            "id",
+            "secret",
+            ClientOptions::new().with_transport(mock.clone()),
+        )
+        .await
+        .unwrap();
         let result = tokio::time::timeout(
             std::time::Duration::from_millis(300),
             client.files().download_content(
@@ -1953,7 +2017,7 @@ async fn download_error_body_limit_includes_exactly_64_kib() {
                 auth: Mutex::new(0),
                 calls: Mutex::new(0),
             });
-            let client = Client::new("id", "secret", ClientOptions::new().transport(mock))
+            let client = Client::new("id", "secret", ClientOptions::new().with_transport(mock))
                 .await
                 .unwrap();
             let error = client
@@ -1987,9 +2051,13 @@ fn download_checksum_metadata_docs_describe_normalization() {
 #[tokio::test]
 async fn download_name_preserves_dot_segments_empty_segments_and_unicode() {
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "secret", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "secret",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     let bucket = BucketName::new("public-assets").unwrap();
     for (name, encoded) in [
         ("a/../b", "a/../b"),
@@ -2057,7 +2125,7 @@ async fn unreadable_download_error_body_returns_transport_error_without_refreshi
         let client = Client::new(
             "id",
             "secret",
-            ClientOptions::new().transport(transport.clone()),
+            ClientOptions::new().with_transport(transport.clone()),
         )
         .await
         .unwrap();
@@ -2139,7 +2207,7 @@ async fn downloads_reject_invalid_returned_ids_and_file_information() {
         let client = Client::new(
             "id",
             "secret",
-            ClientOptions::new().transport(Arc::new(Headers {
+            ClientOptions::new().with_transport(Arc::new(Headers {
                 mock: Default::default(),
                 replacement: Some(header),
             })),
@@ -2165,7 +2233,7 @@ async fn downloads_reject_invalid_returned_ids_and_file_information() {
         let client = Client::new(
             "id",
             "secret",
-            ClientOptions::new().transport(Arc::new(Headers {
+            ClientOptions::new().with_transport(Arc::new(Headers {
                 mock: Default::default(),
                 replacement,
             })),

@@ -68,7 +68,7 @@ async fn setup(authorize: &str, api: &[(u16, &str)]) -> (BucketsClient, Handle) 
     let client = Client::new(
         "000000000000000000000000",
         "app-key",
-        ClientOptions::new().transport(Arc::new(mock.clone())),
+        ClientOptions::new().with_transport(Arc::new(mock.clone())),
     )
     .await
     .unwrap();

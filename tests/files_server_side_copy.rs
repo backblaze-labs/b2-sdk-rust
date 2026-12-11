@@ -84,8 +84,8 @@ async fn reqwest_lost_copy_response_is_not_replayed() {
         "id",
         "secret",
         ClientOptions::new()
-            .api_base(format!("http://{address}"))
-            .danger_accept_any_host(),
+            .with_api_base(format!("http://{address}"))
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();

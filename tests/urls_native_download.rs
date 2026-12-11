@@ -58,9 +58,13 @@ impl HttpTransport for Mock {
 }
 async fn setup() -> (Client, Arc<Mock>) {
     let mock = Arc::new(Mock::default());
-    let client = Client::new("id", "key", ClientOptions::new().transport(mock.clone()))
-        .await
-        .unwrap();
+    let client = Client::new(
+        "id",
+        "key",
+        ClientOptions::new().with_transport(mock.clone()),
+    )
+    .await
+    .unwrap();
     (client, mock)
 }
 fn bucket() -> BucketName {

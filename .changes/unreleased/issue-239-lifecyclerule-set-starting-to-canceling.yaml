@@ -1,0 +1,2 @@
+kind: Changed
+body: "**Breaking:** 0.2.0 removes `LifecycleRule::set_days_from_starting_to_canceling`; use the consuming `with_days_from_starting_to_canceling` and retain the returned rule."

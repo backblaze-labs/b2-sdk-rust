@@ -10,7 +10,7 @@ fn header_decoding_accepts_lowercase_escapes_and_rejects_invalid_bytes() {
     ] {
         assert!(matches!(
             decode_info(encoded),
-            Err(CoreError::InvalidConfig(message)) if message == expected
+            Err(error) if error.kind() == crate::ErrorKind::InvalidConfig && error.to_string().contains(expected)
         ));
     }
 }
@@ -20,7 +20,7 @@ fn decoded_file_name_cannot_be_empty_but_file_info_can() {
     assert_eq!(decode_info("").unwrap(), "");
     assert!(matches!(
         decode_file_name(""),
-        Err(CoreError::InvalidConfig(message)) if message == "file name must not be empty"
+        Err(error) if error.kind() == crate::ErrorKind::InvalidConfig && error.to_string().contains("file name must not be empty")
     ));
 }
 

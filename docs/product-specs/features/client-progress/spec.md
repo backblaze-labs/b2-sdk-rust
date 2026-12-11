@@ -9,6 +9,11 @@ implements: docs/product-specs/features/client-progress/intent.md
 ---
 
 # Spec: Report upload and download progress
+
+> The 0.2.0 API supersedes the original callback spelling and sentinel below: use
+> `with_progress(Fn(u64, Option<u64>))`, with `None` for unknown and `Some(0)` for known empty.
+> See [public API conventions](../../../public-api-conventions.md).
+
 From: `docs/product-specs/features/client-progress/intent.md` (Felipe Fumero). Status: ready for review.
 Covers capability: `client.progress`.
 Parity target: blazer [progress reporter](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/progress.go), [writer](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/writer.go), [reader](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/reader.go), and [range reader](https://github.com/Backblaze/blazer/blob/cc4052204b1728ced3f93c9e512083383f984058/b2/b2.go). Items marked "recommendation" have no blazer counterpart.

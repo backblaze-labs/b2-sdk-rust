@@ -52,9 +52,9 @@ async fn setup() -> (Client, Arc<Capture>) {
         "id",
         "secret",
         ClientOptions::new()
-            .transport(mock.clone())
-            .api_base("http://b2sim.invalid")
-            .danger_accept_any_host(),
+            .with_transport(mock.clone())
+            .with_api_base("http://b2sim.invalid")
+            .with_danger_accept_any_host(),
     )
     .await
     .unwrap();
@@ -62,8 +62,8 @@ async fn setup() -> (Client, Arc<Capture>) {
 }
 fn rule() -> LifecycleRule {
     LifecycleRule::new("logs/")
-        .days_from_uploading_to_hiding(Some(30))
-        .days_from_hiding_to_deleting(Some(1))
+        .with_days_from_uploading_to_hiding(Some(30))
+        .with_days_from_hiding_to_deleting(Some(1))
 }
 #[test]
 fn bucket_lifecycle_r1_serde_roundtrip_v4_fixture() {
@@ -72,7 +72,7 @@ fn bucket_lifecycle_r1_serde_roundtrip_v4_fixture() {
     let raw = fixture["buckets"][0]["lifecycleRules"][0].clone();
     let parsed: LifecycleRule = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), raw);
-    let empty_prefix = LifecycleRule::new("").days_from_hiding_to_deleting(Some(1));
+    let empty_prefix = LifecycleRule::new("").with_days_from_hiding_to_deleting(Some(1));
     assert_eq!(
         serde_json::to_value(empty_prefix).unwrap(),
         json!({"fileNamePrefix":"","daysFromHidingToDeleting":1})
@@ -200,16 +200,16 @@ fn bucket_lifecycle_r6_null_and_missing_days_are_none() {
         json!({"fileNamePrefix":"","daysFromUploadingToHiding":null,"daysFromHidingToDeleting":9}),
     )
     .unwrap();
-    assert_eq!(rule.uploading_to_hiding(), None);
-    assert_eq!(rule.hiding_to_deleting(), Some(9));
-    assert_eq!(rule.starting_to_canceling(), None);
+    assert_eq!(rule.days_from_uploading_to_hiding(), None);
+    assert_eq!(rule.days_from_hiding_to_deleting(), Some(9));
+    assert_eq!(rule.days_from_starting_to_canceling(), None);
 }
 #[tokio::test]
 async fn bucket_lifecycle_r7_duplicate_prefixes_keep_order() {
     let (client, mock) = setup().await;
     let id = mock.simulator.seed("lifecycle-order");
-    let first = LifecycleRule::new("same/").days_from_hiding_to_deleting(Some(1));
-    let second = LifecycleRule::new("same/").days_from_hiding_to_deleting(Some(2));
+    let first = LifecycleRule::new("same/").with_days_from_hiding_to_deleting(Some(1));
+    let second = LifecycleRule::new("same/").with_days_from_hiding_to_deleting(Some(2));
     client
         .buckets()
         .update(
@@ -274,7 +274,9 @@ async fn bucket_lifecycle_r9_unchanged_preserves_and_changed_drops_unknown_membe
         json!([raw])
     );
     let mut changed = parsed;
-    changed.rules_mut()[0].set_days_from_hiding_to_deleting(Some(7));
+    changed.rules_mut()[0] = changed.rules()[0]
+        .clone()
+        .with_days_from_hiding_to_deleting(Some(7));
     client
         .buckets()
         .update(
@@ -310,7 +312,7 @@ async fn bucket_lifecycle_changed_list_drops_unknown_members_from_all_rules() {
     let mut rules = bucket.typed_lifecycle_rules().unwrap();
     rules
         .rules_mut()
-        .push(LifecycleRule::new("other/").days_from_hiding_to_deleting(Some(2)));
+        .push(LifecycleRule::new("other/").with_days_from_hiding_to_deleting(Some(2)));
     client
         .buckets()
         .update(
@@ -331,7 +333,9 @@ async fn bucket_lifecycle_rule_count_limit_is_enforced_by_service() {
     let id = mock.simulator.seed("lifecycle-count");
     *mock.reject_update.lock().unwrap() = true;
     let rules: Vec<_> = (0..101)
-        .map(|index| LifecycleRule::new(format!("p{index}/")).days_from_hiding_to_deleting(Some(1)))
+        .map(|index| {
+            LifecycleRule::new(format!("p{index}/")).with_days_from_hiding_to_deleting(Some(1))
+        })
         .collect();
     let error = client
         .buckets()
