@@ -329,14 +329,15 @@ impl FilesClient {
     /// # async fn example(client: &b2_sdk::Client, id: &b2_sdk::types::FileId) -> Result<(), b2_sdk::Error> {
     /// use b2_sdk::files::ListPartsOptions;
     /// use futures_util::TryStreamExt;
-    /// let parts: Vec<_> = client.files().list_parts(id, ListPartsOptions::default())?.try_collect().await?;
+    /// let parts: Vec<_> = client.files().list_parts(id, Some(ListPartsOptions::default()))?.try_collect().await?;
     /// # Ok(()) }
     /// ```
     pub fn list_parts(
         &self,
         id: &FileId,
-        options: ListPartsOptions,
+        options: Option<ListPartsOptions>,
     ) -> Result<impl futures_util::Stream<Item = Result<Part, Error>> + Send + 'static, Error> {
+        let options = options.unwrap_or_default();
         let size = options.page_size.unwrap_or(100);
         if !(1..=1000).contains(&size) {
             return Err(Error::invalid_config(
@@ -384,17 +385,18 @@ impl FilesClient {
     /// # async fn example(client: &b2_sdk::Client, bucket: &b2_sdk::types::BucketId) -> Result<(), b2_sdk::Error> {
     /// use b2_sdk::files::ListUnfinishedOptions;
     /// use futures_util::TryStreamExt;
-    /// let unfinished: Vec<_> = client.files().list_unfinished_large_files(bucket, ListUnfinishedOptions::default())?.try_collect().await?;
+    /// let unfinished: Vec<_> = client.files().list_unfinished_large_files(bucket, Some(ListUnfinishedOptions::default()))?.try_collect().await?;
     /// # Ok(()) }
     /// ```
     pub fn list_unfinished_large_files(
         &self,
         bucket: &BucketId,
-        options: ListUnfinishedOptions,
+        options: Option<ListUnfinishedOptions>,
     ) -> Result<
         impl futures_util::Stream<Item = Result<UnfinishedFile, Error>> + Send + 'static,
         Error,
     > {
+        let options = options.unwrap_or_default();
         let size = options.page_size.unwrap_or(100);
         if !(1..=100).contains(&size) {
             return Err(Error::invalid_config(

@@ -649,7 +649,7 @@ async fn orphaned_id_can_be_cancelled_by_the_caller() {
     client.files().cancel_large_file(id).await.unwrap();
     let unfinished: Vec<_> = client
         .files()
-        .list_unfinished_large_files(&bucket, super::ListUnfinishedOptions::default())
+        .list_unfinished_large_files(&bucket, None)
         .unwrap()
         .try_collect()
         .await

@@ -56,7 +56,7 @@ async fn list_unfinished_large_files_follows_pages() {
     let second = start(&client, &bucket).await;
     let files: Vec<_> = client
         .files()
-        .list_unfinished_large_files(&bucket, ListUnfinishedOptions::default().page_size(1))
+        .list_unfinished_large_files(&bucket, Some(ListUnfinishedOptions::default().page_size(1)))
         .unwrap()
         .try_collect()
         .await
@@ -69,13 +69,12 @@ async fn list_unfinished_large_files_follows_pages() {
 
 #[tokio::test]
 async fn list_parts_reads_an_unfinished_upload() {
-    use b2_sdk::files::ListPartsOptions;
     use futures_util::TryStreamExt;
     let (client, sim, bucket) = setup().await;
     let id = start(&client, &bucket).await;
     let parts: Vec<_> = client
         .files()
-        .list_parts(&id, ListPartsOptions::default())
+        .list_parts(&id, None)
         .unwrap()
         .try_collect()
         .await
@@ -85,7 +84,7 @@ async fn list_parts_reads_an_unfinished_upload() {
     client.files().cancel_large_file(&id).await.unwrap();
     let result: Result<Vec<_>, _> = client
         .files()
-        .list_parts(&id, ListPartsOptions::default())
+        .list_parts(&id, None)
         .unwrap()
         .try_collect()
         .await;
@@ -123,7 +122,7 @@ async fn list_parts_follows_pages_and_returns_part_metadata() {
     }
     let parts: Vec<_> = client
         .files()
-        .list_parts(&id, ListPartsOptions::default().page_size(1))
+        .list_parts(&id, Some(ListPartsOptions::default().page_size(1)))
         .unwrap()
         .try_collect()
         .await
