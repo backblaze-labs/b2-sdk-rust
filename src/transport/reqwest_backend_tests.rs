@@ -15,6 +15,62 @@ fn transport_builder_rejects_each_zero_timeout() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn progressing_upload_can_outlast_api_read_ceiling() {
+    use crate::transport::{HostPolicy, HttpTransport, RequestBody};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let header_end = loop {
+            let count = socket.read(&mut buffer).await.unwrap();
+            data.extend_from_slice(&buffer[..count]);
+            if let Some(index) = data.windows(4).position(|part| part == b"\r\n\r\n") {
+                break index + 4;
+            }
+        };
+        while data.len() - header_end < 13 {
+            let count = socket.read(&mut buffer).await.unwrap();
+            assert!(count > 0, "upload ended before all progress chunks");
+            data.extend_from_slice(&buffer[..count]);
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let transport = super::ReqwestTransport::builder()
+        .host_policy(HostPolicy::Danger)
+        .timeout_api(std::time::Duration::from_secs(1200))
+        .timeout_transfer(std::time::Duration::from_secs(128))
+        .build()
+        .unwrap();
+    let chunks = futures_util::stream::unfold(0u8, |n| async move {
+        if n == 13 {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(100)).await;
+        Some((Ok(Bytes::from_static(b"x")), n + 1))
+    });
+    let body: RequestBody = Box::pin(chunks);
+    let request = http::Request::post(format!("http://{address}/b2api/v4/b2_upload_part"))
+        .header(http::header::CONTENT_LENGTH, "13")
+        .body(body)
+        .unwrap();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(1500),
+        transport.execute_upload(request),
+    )
+    .await
+    .expect("the upload must finish")
+    .unwrap();
+    assert_eq!(response.status(), 200);
+    server.await.unwrap();
+}
+
 #[tokio::test]
 async fn response_consumer_pause_then_steady_chunks_does_not_count_as_idle() {
     use crate::transport::{HostPolicy, HttpTransport};
