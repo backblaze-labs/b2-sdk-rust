@@ -131,6 +131,173 @@ async fn configured_simulator_rejects_swapped_basic_credentials() {
 }
 
 #[tokio::test]
+async fn configured_simulator_rejects_account_token_for_part_upload() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let account = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_authorize_account",
+        &[("authorization", "Basic a2V5LWlkOnNlY3JldA==")],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(account.status(), StatusCode::OK);
+    let account_token = json_of(&account)["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bucket = sim.seed("part-token-bucket");
+    let started = raw(
+        &sim,
+        "POST",
+        "/b2api/v4/b2_start_large_file",
+        &[("authorization", &account_token)],
+        json!({"bucketId": bucket, "fileName": "parts", "contentType": "text/plain"}).to_string(),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let file_id = json_of(&started)["fileId"].as_str().unwrap().to_owned();
+    let endpoint = raw(
+        &sim,
+        "POST",
+        "/b2api/v4/b2_get_upload_part_url",
+        &[("authorization", &account_token)],
+        json!({"fileId": file_id}).to_string(),
+    )
+    .await;
+    assert_eq!(endpoint.status(), StatusCode::OK);
+    let part_token = json_of(&endpoint)["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(part_token, account_token);
+    let file_endpoint = raw(
+        &sim,
+        "POST",
+        "/b2api/v4/b2_get_upload_url",
+        &[("authorization", &account_token)],
+        json!({"bucketId": bucket}).to_string(),
+    )
+    .await;
+    let upload_token = json_of(&file_endpoint)["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(part_token, upload_token);
+
+    let path = format!("/upload/part/{file_id}");
+    let sha = hex_sha1(b"abc");
+    let wrong = raw(
+        &sim,
+        "POST",
+        &path,
+        &[
+            ("authorization", &account_token),
+            ("x-bz-part-number", "1"),
+            ("x-bz-content-sha1", &sha),
+            ("content-length", "3"),
+        ],
+        b"abc".to_vec(),
+    )
+    .await;
+    assert_eq!(
+        (wrong.status().as_u16(), code(&wrong)),
+        (401, "bad_auth_token".into())
+    );
+    let parts = raw(
+        &sim,
+        "POST",
+        "/b2api/v4/b2_list_parts",
+        &[("authorization", &account_token)],
+        json!({"fileId": file_id}).to_string(),
+    )
+    .await;
+    assert!(json_of(&parts)["parts"].as_array().unwrap().is_empty());
+
+    let accepted = raw(
+        &sim,
+        "POST",
+        &path,
+        &[
+            ("authorization", &part_token),
+            ("x-bz-part-number", "1"),
+            ("x-bz-content-sha1", &sha),
+            ("content-length", "3"),
+        ],
+        b"abc".to_vec(),
+    )
+    .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn configured_simulator_rejects_account_token_for_file_upload() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let account = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_authorize_account",
+        &[("authorization", "Basic a2V5LWlkOnNlY3JldA==")],
+        Bytes::new(),
+    )
+    .await;
+    let account_token = json_of(&account)["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bucket = sim.seed("file-token-bucket");
+    let endpoint = raw(
+        &sim,
+        "POST",
+        "/b2api/v4/b2_get_upload_url",
+        &[("authorization", &account_token)],
+        json!({"bucketId": bucket}).to_string(),
+    )
+    .await;
+    assert_eq!(endpoint.status(), StatusCode::OK);
+    let upload_token = json_of(&endpoint)["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(upload_token, account_token);
+    let path = format!("/upload/file/{bucket}");
+    let sha = hex_sha1(b"abc");
+    let headers = |token: &str| {
+        vec![
+            ("authorization", token.to_owned()),
+            ("x-bz-file-name", "f".to_owned()),
+            ("x-bz-content-sha1", sha.clone()),
+            ("content-type", "text/plain".to_owned()),
+            ("content-length", "3".to_owned()),
+        ]
+    };
+    let wrong_headers = headers(&account_token);
+    let wrong_headers: Vec<_> = wrong_headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    let wrong = raw(&sim, "POST", &path, &wrong_headers, b"abc".to_vec()).await;
+    assert_eq!(
+        (wrong.status().as_u16(), code(&wrong)),
+        (401, "bad_auth_token".into())
+    );
+    assert_eq!(
+        download(&sim, "file-token-bucket", "f", "GET", None)
+            .await
+            .status(),
+        404
+    );
+
+    let correct_headers = headers(&upload_token);
+    let correct_headers: Vec<_> = correct_headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    let accepted = raw(&sim, "POST", &path, &correct_headers, b"abc".to_vec()).await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn wrong_key_still_authorizes_documented_non_enforcement() {
     let sim = Simulator::new();
     let r = raw(
