@@ -138,6 +138,24 @@ async fn configured_simulator_client_checks_credential_order() {
     assert_eq!(error.status(), Some(401));
 }
 
+#[test]
+fn r1_documents_current_credential_tests() {
+    for doc in [
+        include_str!("../../docs/product-specs/features/client-simulator/spec.md"),
+        include_str!("../../docs/exec-plans/active/client-simulator/plan.md"),
+    ] {
+        for name in [
+            "configured_simulator_authorization_wire_response",
+            "simulator_rejects_swapped_basic_credentials",
+            "configured_simulator_client_checks_credential_order",
+        ] {
+            assert!(doc.contains(&format!("`{name}`")), "missing {name}");
+        }
+        assert!(!doc.contains("`client_authorizes_against_simulator`"));
+        assert!(!doc.contains("`configured_simulator_rejects_swapped_basic_credentials`"));
+    }
+}
+
 #[tokio::test]
 async fn simulator_rejects_swapped_basic_credentials() {
     let sim = Simulator::with_credentials("key-id", "secret");
@@ -321,16 +339,42 @@ async fn configured_simulator_rejects_account_token_for_file_upload() {
 }
 
 #[tokio::test]
-async fn simulator_rejects_upload_without_content_type() {
-    let sim = Simulator::new();
+async fn configured_simulator_rejects_upload_without_content_type() {
+    let sim = Simulator::with_credentials("key-id", "secret");
+    let account = raw(
+        &sim,
+        "GET",
+        "/b2api/v4/b2_authorize_account",
+        &[("authorization", "Basic a2V5LWlkOnNlY3JldA==")],
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(account.status(), StatusCode::OK);
+    let account_token = json_of(&account)["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let bucket = sim.seed("missing-content-type");
+    let endpoint = raw(
+        &sim,
+        "POST",
+        "/b2api/v4/b2_get_upload_url",
+        &[("authorization", &account_token)],
+        json!({"bucketId": bucket}).to_string(),
+    )
+    .await;
+    assert_eq!(endpoint.status(), StatusCode::OK);
+    let upload_token = json_of(&endpoint)["authorizationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let sha = hex_sha1(b"abc");
     let response = raw(
         &sim,
         "POST",
         &format!("/upload/file/{bucket}"),
         &[
-            ("authorization", UPLOAD_TOKEN),
+            ("authorization", &upload_token),
             ("x-bz-file-name", "f"),
             ("x-bz-content-sha1", &sha),
             ("content-length", "3"),

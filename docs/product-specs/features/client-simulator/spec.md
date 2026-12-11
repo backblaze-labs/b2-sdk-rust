@@ -63,7 +63,7 @@ Not for production use; the host allowlist override it needs is the `danger_`-pr
   existing tests, and `with_credentials(key_id, key)` requires the exact base64 `keyId:key` pair. Authorization
   returns a fixture-shaped nested `apiInfo.storageApi` session (`absoluteMinimumPartSize` 5,000,000,
   `recommendedPartSize` 100,000,000, an account token, `allowed.buckets` and `allowed.namePrefix` null).
-  — Verify: `client_authorizes_against_simulator`, `configured_simulator_rejects_swapped_basic_credentials`.
+  — Verify: `configured_simulator_authorization_wire_response`, `simulator_rejects_swapped_basic_credentials`, `configured_simulator_client_checks_credential_order`.
 - **R2.** A simple upload followed by a by-name download MUST round-trip the exact bytes, including SHA-1,
   content-length, `X-Bz-File-Id`, `X-Bz-File-Name` and `X-Bz-Info-*` headers; an upload whose `X-Bz-Content-Sha1`
   (or `hex_digits_at_end` trailer) does not match MUST fail with 400. Uploads MUST supply `Content-Type` and an
