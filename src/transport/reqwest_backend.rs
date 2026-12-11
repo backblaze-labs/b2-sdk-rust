@@ -189,7 +189,40 @@ struct PooledSender {
     epoch: tokio::time::Instant,
     idle_since: tokio::time::Instant,
 }
-type SenderPool = Arc<Mutex<HashMap<http::Uri, Vec<PooledSender>>>>;
+#[derive(Default)]
+struct SenderPoolState {
+    entries: HashMap<http::Uri, Vec<PooledSender>>,
+    janitor_running: bool,
+}
+type SenderPool = Arc<Mutex<SenderPoolState>>;
+
+fn return_sender(pool: &SenderPool, key: http::Uri, mut sender: PooledSender) {
+    let Ok(mut state) = pool.lock() else { return };
+    sender.idle_since = tokio::time::Instant::now();
+    state.entries.entry(key).or_default().push(sender);
+    if state.janitor_running {
+        return;
+    }
+    state.janitor_running = true;
+    let weak = Arc::downgrade(pool);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(POOL_IDLE_TIMEOUT).await;
+            let Some(pool) = weak.upgrade() else { break };
+            let Ok(mut state) = pool.lock() else { break };
+            state.entries.retain(|_, senders| {
+                senders.retain(|sender| {
+                    sender.idle_since.elapsed() < POOL_IDLE_TIMEOUT && !sender.sender.is_closed()
+                });
+                !senders.is_empty()
+            });
+            if state.entries.is_empty() {
+                state.janitor_running = false;
+                break;
+            }
+        }
+    });
+}
 
 struct PooledClient<C> {
     connector: C,
@@ -221,7 +254,7 @@ where
     fn new(connector: C) -> Self {
         Self {
             connector,
-            senders: Arc::new(Mutex::new(HashMap::new())),
+            senders: Arc::new(Mutex::new(SenderPoolState::default())),
         }
     }
 
@@ -256,6 +289,7 @@ where
             .senders
             .lock()
             .map_err(|_| TransportError::new("proxy connection pool unavailable"))?
+            .entries
             .get_mut(&pool_key)
             .and_then(|senders| {
                 while let Some(pooled) = senders.pop() {
@@ -327,12 +361,10 @@ where
                             (Some(body), sender),
                         )),
                         None => {
-                            if let Some(mut pooled) = sender
+                            if let Some(pooled) = sender
                                 && !pooled.sender.is_closed()
-                                && let Ok(mut pool) = senders.lock()
                             {
-                                pooled.idle_since = tokio::time::Instant::now();
-                                pool.entry(pool_key).or_default().push(pooled);
+                                return_sender(&senders, pool_key, pooled);
                             }
                             None
                         }
