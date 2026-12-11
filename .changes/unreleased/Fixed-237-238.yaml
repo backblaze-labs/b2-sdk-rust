@@ -1,0 +1,2 @@
+kind: Fixed
+body: Harden server error text and improve upload limits, token renewal, retry jitter, and download resume accounting.
